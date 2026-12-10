@@ -1,0 +1,96 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-11-01</div>
+    <h1>OIDC SSO + 本地测试 IdP</h1>
+    <p class="lede">
+      企业 SSO 登录打通：authorization code + PKCE(S256)，RS256 ID token 校验，
+      自动建档映射部门；附带一个可独立运行的本地测试 IdP，本地不出网即可验证全链路。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：143 项通过（新增 12）</span>
+      <span>架构：v52</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><code>webchat/oidc.py</code>：discovery / JWKS 缓存、PKCE 授权请求、token 交换、ID token 校验（iss/aud/exp/nonce，只收 RS256）。</li>
+      <li>state / nonce / verifier 存 HMAC 签名 HttpOnly Cookie（10 分钟 TTL），多 Worker 无共享内存也能工作。</li>
+      <li>路由：<code>GET /api/auth/oidc/login</code>、<code>GET /api/auth/oidc/callback</code>；未启用时 404；<code>/api/meta</code> 暴露 <code>sso.enabled</code>。</li>
+      <li>用户映射：<code>preferred_username</code>（email 兜底）→ 自动建档；部门 claim 必须在知识库部门白名单内，否则落默认部门。</li>
+      <li>SSO 建档用户的 <code>password_hash</code> 是不可校验标记，禁止本地密码登录；现有同名账号直接复用，不覆盖角色。</li>
+      <li><code>webchat/oidc_idp.py</code>：本地测试 IdP（authorize/token/jwks/discovery），code 单次使用 + 5 分钟过期，<code>python -m webchat.oidc_idp</code> 可跑。</li>
+      <li>登录页「使用 SSO 登录」按钮，由 meta 控制显隐；审计记录 <code>oidc_login</code> / <code>oidc_callback</code>。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>只支持 client_secret_post，不支持 private_key_jwt / Basic。</li>
+      <li>ID token 只收 RS256；未做 token 刷新（webchat 用自己的 session cookie，不需要 refresh token）。</li>
+      <li>本地测试 IdP 是开发/测试用途：自动同意、用户写死在参数里，不是生产 IdP。</li>
+      <li>logout 只清 webchat session，不做 IdP 端 RP-initiated logout。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>回调地址默认按请求 base_url 推导，反向代理场景必须显式配置 <code>WEBCHAT_OIDC_REDIRECT_URI</code>。</li>
+      <li>JWKS 缓存进程内常驻，IdP 换轮密钥需重启 webchat（或后续加 TTL 刷新）。</li>
+      <li>本地部署用 http，cookie 未开 Secure；上生产必须 TLS（下一个 P0）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">全链路（测试内真实 uvicorn IdP）:
+login → 302 authorize → code
+callback → token(PKCE) → id_token(RS256)
+→ 建档 carol/产品部 → session → /api/auth/me ✓
+部门 claim: david→研发部；财务部→回退默认产品部 ✓
+state 篡改 / Cookie 过期 / 缺失 → 400 ✓
+SSO 用户本地密码登录 → 401 ✓
+错误 verifier → 拒绝；code 复用 → 拒绝 ✓
+未启用 → 404，meta.sso.enabled=false ✓
+143 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>TLS / 密钥 / 安全基线（P0，下一轮优先）。</li>
+      <li>生产 IdP（如飞书 / 企业微信 / Keycloak）接入冒烟。</li>
+      <li>JWKS 定时刷新 + kid 缓存失效。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-11-oidc-sso.svg" alt="v52 oidc sso" />
+      <figcaption>v52：OIDC SSO 登录链路 + 本地测试 IdP。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">11 个已完成里程碑，7 个待办；本次属于 P0 认证。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>

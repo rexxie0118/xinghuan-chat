@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
@@ -44,6 +44,15 @@ from .config import Settings
 from .db import connect, database_url, init_db, is_integrity_error
 from .memory_semantic import LLMSemanticJudge
 from .observability import AuditLog, new_request_id, request_id_var, user_id_var
+from .oidc import (
+    OIDCClient,
+    OIDCError,
+    STATE_COOKIE,
+    STATE_TTL_SECONDS,
+    decode_state,
+    encode_state,
+    state_secret,
+)
 from .knowledge import KnowledgeRegistry, KnowledgeService
 from kb.ingest import SUPPORTED_SUFFIXES
 from .sandbox import build_sandbox_runner
@@ -282,6 +291,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seed_conn.close()
 
     registry = KnowledgeRegistry(settings)
+    oidc_client = OIDCClient(settings)
     sandbox = build_sandbox_runner(settings)
     container_runtime = AppleContainerRuntime(settings)
     container_pool = None
@@ -410,6 +420,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 except (asyncio.CancelledError, Exception):
                     pass
             tools.close()
+            oidc_client.close()
             if container_pool is not None:
                 container_pool.close()
 
@@ -518,6 +529,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "name": APP_NAME,
             "version": "0.1.0",
+            "sso": {"enabled": oidc_client.enabled},
             "agent_enabled": settings.agent_enabled,
             "agent_engine": "external" if settings.agent_enabled else "local",
             "sandbox": settings.sandbox,
@@ -629,6 +641,105 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/auth/me")
     def me(user: dict[str, Any] = User) -> dict[str, Any]:
         return {"user": user}
+
+    # ------------------------------------------------------------- oidc sso
+
+    def _oidc_redirect_uri(request: Request) -> str:
+        if settings.oidc_redirect_uri:
+            return settings.oidc_redirect_uri
+        return str(request.base_url).rstrip("/") + "/api/auth/oidc/callback"
+
+    @app.get("/api/auth/oidc/login")
+    def oidc_login(request: Request) -> Any:
+        if not oidc_client.enabled:
+            raise HTTPException(status_code=404, detail="SSO 未启用")
+        redirect_uri = _oidc_redirect_uri(request)
+        try:
+            auth = oidc_client.begin(redirect_uri)
+        except OIDCError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        payload = {
+            "state": auth.state,
+            "nonce": auth.nonce,
+            "verifier": auth.code_verifier,
+            "redirect_uri": redirect_uri,
+            "exp": time.time() + STATE_TTL_SECONDS,
+        }
+        response = RedirectResponse(auth.location, status_code=302)
+        response.set_cookie(
+            STATE_COOKIE,
+            encode_state(payload, state_secret(settings)),
+            max_age=STATE_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=settings.secure_cookie,
+            path="/",
+        )
+        audit.record(
+            event_type="auth",
+            component="auth",
+            action="oidc_login",
+            metadata={"issuer": settings.oidc_issuer},
+        )
+        return response
+
+    @app.get("/api/auth/oidc/callback")
+    def oidc_callback(
+        request: Request,
+        code: str = Query(default=""),
+        state: str = Query(default=""),
+    ) -> Any:
+        if not oidc_client.enabled:
+            raise HTTPException(status_code=404, detail="SSO 未启用")
+        payload = decode_state(request.cookies.get(STATE_COOKIE), state_secret(settings))
+        if payload is None:
+            raise HTTPException(status_code=400, detail="SSO 状态已过期，请重新登录")
+        if not state or payload.get("state") != state:
+            raise HTTPException(status_code=400, detail="SSO state 不匹配")
+        if not code:
+            raise HTTPException(status_code=400, detail="IdP 没有返回授权码")
+        try:
+            tokens = oidc_client.exchange(
+                code=code,
+                redirect_uri=str(payload["redirect_uri"]),
+                code_verifier=str(payload["verifier"]),
+            )
+            claims = oidc_client.verify_id_token(
+                str(tokens.get("id_token") or ""),
+                nonce=str(payload["nonce"]),
+            )
+        except OIDCError as exc:
+            audit.record(
+                event_type="auth",
+                component="auth",
+                action="oidc_callback",
+                status="error",
+                failure_class="oidc",
+                metadata={"detail": str(exc)},
+            )
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        db = connect(settings.db_path)
+        try:
+            user = oidc_client.upsert_user(
+                db,
+                claims=claims,
+                allowed_departments=registry.departments,
+            )
+            token = _new_session(db, user["id"], settings)
+        finally:
+            db.close()
+        response = RedirectResponse("/", status_code=302)
+        _set_cookie(response, token, settings)
+        response.delete_cookie(STATE_COOKIE, path="/")
+        audit.record(
+            event_type="auth",
+            component="auth",
+            action="oidc_callback",
+            status="ok",
+            user_id=user["id"],
+            metadata={"username": user["username"]},
+        )
+        return response
 
     # ------------------------------------------------------ knowledge bases
 

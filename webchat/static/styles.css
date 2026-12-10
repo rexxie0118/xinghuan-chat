@@ -370,6 +370,12 @@ ul { margin: 0; padding: 0; }
 }
 .field-control input::placeholder { color: var(--faint); }
 .auth-submit { width: 100%; height: 46px; margin-top: 4px; justify-content: space-between; padding: 0 17px; }
+.auth-sso { margin-top: 16px; display: grid; gap: 10px; }
+.auth-sso-btn {
+  width: 100%; height: 42px;
+  justify-content: center; gap: 8px;
+  font-size: 12.5px; text-decoration: none;
+}
 .form-error {
   margin: -3px 0 0; padding: 9px 12px;
   border-radius: 8px; border: 1px solid rgba(255, 132, 148, .26);

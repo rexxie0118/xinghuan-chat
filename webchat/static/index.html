@@ -117,6 +117,15 @@
           </button>
         </form>
 
+        <div id="sso-section" class="auth-sso" hidden>
+          <div class="divider-label">或</div>
+          <a id="sso-login" class="btn ghost auth-sso-btn" href="/api/auth/oidc/login">
+            <svg class="icon"><use href="#i-user"/></svg>
+            <span>使用 SSO 登录</span>
+            <svg class="icon"><use href="#i-arrow-right"/></svg>
+          </a>
+        </div>
+
         <form id="register-form" class="auth-form" autocomplete="on" hidden>
           <label class="field">
             <span>用户名</span>

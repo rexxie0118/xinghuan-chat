@@ -101,6 +101,14 @@ class Settings:
     s3_prefix: str = "artifacts"
     s3_endpoint: str = ""
     s3_region: str = ""
+    oidc_enabled: bool = False
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_scopes: str = "openid profile email"
+    oidc_default_department: str = "产品部"
+    oidc_department_claim: str = "department"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -176,6 +184,18 @@ class Settings:
             s3_prefix=(os.getenv("WEBCHAT_S3_PREFIX") or "artifacts").strip(),
             s3_endpoint=(os.getenv("WEBCHAT_S3_ENDPOINT") or "").strip(),
             s3_region=(os.getenv("WEBCHAT_S3_REGION") or "").strip(),
+            oidc_enabled=_env_bool("WEBCHAT_OIDC_ENABLED", False),
+            oidc_issuer=(os.getenv("WEBCHAT_OIDC_ISSUER") or "").strip().rstrip("/"),
+            oidc_client_id=(os.getenv("WEBCHAT_OIDC_CLIENT_ID") or "").strip(),
+            oidc_client_secret=(os.getenv("WEBCHAT_OIDC_CLIENT_SECRET") or "").strip(),
+            oidc_redirect_uri=(os.getenv("WEBCHAT_OIDC_REDIRECT_URI") or "").strip(),
+            oidc_scopes=(os.getenv("WEBCHAT_OIDC_SCOPES") or "openid profile email").strip(),
+            oidc_default_department=(
+                os.getenv("WEBCHAT_OIDC_DEFAULT_DEPARTMENT") or "产品部"
+            ).strip(),
+            oidc_department_claim=(
+                os.getenv("WEBCHAT_OIDC_DEPARTMENT_CLAIM") or "department"
+            ).strip(),
         )
         settings.ensure_dirs()
         return settings

@@ -1,7 +1,17 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2026-11-24",
+  "updated_at": "2026-12-11",
   "iterations": [
+    {
+      "id": "2026-12-11-01",
+      "title": "OIDC SSO + 本地测试 IdP",
+      "date": "2026-12-11",
+      "summary": "authorization code + PKCE + RS256 校验，自动建档映射部门；本地 IdP 可独立运行验证全链路。",
+      "record": "iterations/2026-12-11-01.html",
+      "diagrams": [
+        "architecture/2026-12-11-oidc-sso.svg"
+      ]
+    },
     {
       "id": "2026-11-25-05",
       "title": "版本规则推广到所有文档",
@@ -887,6 +897,13 @@
       "date": "2026-11-25",
       "src": "architecture/2026-11-25-all-doc-versions.svg",
       "note": "同族文档最新版本胜出；不同主题不误过滤。"
+    },
+    {
+      "id": "2026-12-11-v52",
+      "label": "v52 · OIDC SSO",
+      "date": "2026-12-11",
+      "src": "architecture/2026-12-11-oidc-sso.svg",
+      "note": "OIDC authorization code + PKCE + RS256；本地测试 IdP 可独立运行。"
     }
   ]
 }

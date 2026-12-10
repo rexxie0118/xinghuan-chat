@@ -411,6 +411,8 @@
     }
     renderDemoAccounts();
     renderDepartmentOptions();
+    const ssoSection = $("#sso-section");
+    if (ssoSection) ssoSection.hidden = !state.meta?.sso?.enabled;
   }
 
   function renderDepartmentOptions() {

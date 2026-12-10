@@ -70,6 +70,7 @@ python3 -m venv .venv
 - Agent 模式执行脚本，展示 stdout / stderr / exit code / 工具轨迹
 - RAG 混合检索 + 本体图谱 + 引用回查
 - 多用户、HttpOnly Session、SQLite 持久化
+- OIDC SSO 登录（authorization code + PKCE + RS256），附带本地测试 IdP
 - DeepSeek / ARK / OpenAI 兼容模型可配置
 - 执行层抽象为 `SandboxRunner`，后续可替换 Docker / K8s
 
@@ -83,6 +84,31 @@ python3 -m venv .venv
 ## 安全边界
 
 当前 Agent 脚本由服务端本地受限子进程执行，**不是强沙箱**。只应导入可信脚本；生产环境请使用 `SandboxRunner` 接入 Docker / Kubernetes / gVisor，并增加 artifact 存储、配额与审计。
+
+## SSO 登录（OIDC）
+
+配置环境变量后，登录页会出现「使用 SSO 登录」：
+
+```bash
+export WEBCHAT_OIDC_ENABLED=1
+export WEBCHAT_OIDC_ISSUER=http://127.0.0.1:9200      # IdP issuer
+export WEBCHAT_OIDC_CLIENT_ID=xinghuan-chat
+export WEBCHAT_OIDC_CLIENT_SECRET=xinghuan-dev-secret
+export WEBCHAT_OIDC_REDIRECT_URI=http://127.0.0.1:8787/api/auth/oidc/callback
+```
+
+本地起一个测试 IdP（自动同意，内置 carol / david 两个用户）：
+
+```bash
+.venv/bin/python -m webchat.oidc_idp --port 9200
+```
+
+说明：
+
+- ID token 只接受 RS256，校验 `iss` / `aud` / `exp` / `nonce`（JWKS）；
+- state / nonce / PKCE verifier 存 HMAC 签名 HttpOnly Cookie，多 Worker 无共享内存也可用；
+- SSO 自动建档：`preferred_username` 为用户名，部门 claim 不在白名单时落默认部门；
+- SSO 建档用户不能用本地密码登录；同名已有账号直接复用。
 
 ## License
 
