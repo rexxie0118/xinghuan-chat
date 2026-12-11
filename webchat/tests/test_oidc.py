@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import re
 import tempfile
 import threading
 import time
@@ -30,19 +31,20 @@ CLIENT_ID = "xinghuan-test"
 CLIENT_SECRET = "test-secret"
 
 IDP_USERS = {
-    "carol": {"sub": "idp-carol", "name": "Carol", "department": "产品部", "email": "carol@example.com"},
-    "david": {"sub": "idp-david", "name": "David", "department": "研发部", "email": "david@example.com"},
-    "erin": {"sub": "idp-erin", "name": "Erin", "department": "财务部", "email": "erin@example.com"},
+    "carol": {"sub": "idp-carol", "name": "Carol", "password": "carol-test-pw", "department": "产品部", "email": "carol@example.com"},
+    "david": {"sub": "idp-david", "name": "David", "password": "david-test-pw", "department": "研发部", "email": "david@example.com"},
+    "erin": {"sub": "idp-erin", "name": "Erin", "password": "erin-test-pw", "department": "财务部", "email": "erin@example.com"},
 }
 
 
-def start_idp(users=None, redirect_uris=None):
+def start_idp(users=None, redirect_uris=None, auto_consent=False):
     """后台线程里起真实 uvicorn IdP，端口随机，返回 (server, issuer)。"""
     app = create_idp(
         configured_client_id=CLIENT_ID,
         configured_client_secret=CLIENT_SECRET,
         redirect_uris=redirect_uris or [REDIRECT_URI],
         users=users,
+        auto_consent=auto_consent,
     )
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
@@ -79,6 +81,22 @@ def base_settings(tmp: Path, **overrides) -> Settings:
     return Settings(**values)
 
 
+def idp_form_post(location: str, username: str, password: str):
+    """走真实登录表单流程：GET 表单 → 带隐藏字段 POST 凭据 → 302。"""
+    authorize = httpx.get(location, follow_redirects=False, timeout=10)
+    assert authorize.status_code == 200  # 登录表单
+    hidden = dict(
+        re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', authorize.text)
+    )
+    assert "code_challenge" in hidden
+    return httpx.post(
+        location.split("?", 1)[0],
+        data={**hidden, "username": username, "password": password},
+        follow_redirects=False,
+        timeout=10,
+    )
+
+
 class OidcSsoTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -109,11 +127,7 @@ class OidcSsoTest(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         location = r.headers["location"]
         self.assertTrue(location.startswith(self.issuer))
-        sep = "&" if "?" in location else "?"
-        # username 参数是本地测试 IdP 的免登录便捷入口
-        authorize = httpx.get(
-            f"{location}{sep}username={username}", follow_redirects=False, timeout=10
-        )
+        authorize = idp_form_post(location, username, IDP_USERS[username]["password"])
         self.assertEqual(authorize.status_code, 302)
         callback = authorize.headers["location"]
         self.assertTrue(callback.startswith(REDIRECT_URI))
@@ -151,6 +165,16 @@ class OidcSsoTest(unittest.TestCase):
         self.assertEqual(local.status_code, 401)
         self.clear_cookies()
 
+    def test_wrong_idp_password_rejected(self):
+        self.clear_cookies()
+        r = self.web.get("/api/auth/oidc/login", follow_redirects=False)
+        location = r.headers["location"]
+        bad = idp_form_post(location, "carol", "wrong-password")
+        self.assertEqual(bad.status_code, 200)
+        self.assertIn("用户名或密码不正确", bad.text)
+        self.assertNotIn("code=", bad.headers.get("location", ""))
+        self.clear_cookies()
+
     def test_department_claim_mapping(self):
         self.clear_cookies()
         response = self.sso_login("david")
@@ -179,7 +203,7 @@ class OidcSsoTest(unittest.TestCase):
         self.clear_cookies()
         r = self.web.get("/api/auth/oidc/login", follow_redirects=False)
         location = r.headers["location"]
-        authorize = httpx.get(location, follow_redirects=False, timeout=10)
+        authorize = idp_form_post(location, "carol", IDP_USERS["carol"]["password"])
         callback = authorize.headers["location"]
         parts = urlsplit(callback)
         query = parse_qs(parts.query)
@@ -238,7 +262,9 @@ class OidcClientUnitTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.tmp = Path(tempfile.mkdtemp(prefix="webchat-oidc-unit-"))
-        cls.idp_server, cls.issuer = start_idp(redirect_uris=["https://app.test/callback"])
+        cls.idp_server, cls.issuer = start_idp(
+            redirect_uris=["https://app.test/callback"], auto_consent=True
+        )
         cls.settings = base_settings(
             cls.tmp,
             oidc_enabled=True,
@@ -264,7 +290,7 @@ class OidcClientUnitTest(unittest.TestCase):
         redirect_uri = "https://app.test/callback"
         # 错误的 verifier 应被 IdP 拒绝
         auth = self.client.begin(redirect_uri)
-        authorize = httpx.get(auth.location, follow_redirects=False, timeout=10)
+        authorize = idp_form_post(auth.location, "carol", "carol1234")
         self.assertEqual(authorize.status_code, 302)
         code = parse_qs(urlsplit(authorize.headers["location"]).query)["code"][0]
         with self.assertRaises(OIDCError):
@@ -275,7 +301,7 @@ class OidcClientUnitTest(unittest.TestCase):
             )
         # 正确 verifier 换 token，验证 nonce
         auth2 = self.client.begin(redirect_uri)
-        authorize = httpx.get(auth2.location, follow_redirects=False, timeout=10)
+        authorize = idp_form_post(auth2.location, "carol", "carol1234")
         self.assertEqual(authorize.status_code, 302)
         code2 = parse_qs(urlsplit(authorize.headers["location"]).query)["code"][0]
         tokens = self.client.exchange(

@@ -3,6 +3,16 @@
   "updated_at": "2026-12-11",
   "iterations": [
     {
+      "id": "2026-12-11-02",
+      "title": "IdP 登录页：公网 SSO 的前置门禁",
+      "date": "2026-12-11",
+      "summary": "authorize 需用户名密码校验后才签发 code；公网部署 issuer/回调切到正式域名。",
+      "record": "iterations/2026-12-11-02.html",
+      "diagrams": [
+        "architecture/2026-12-11-idp-login.svg"
+      ]
+    },
+    {
       "id": "2026-12-11-01",
       "title": "OIDC SSO + 本地测试 IdP",
       "date": "2026-12-11",
@@ -904,6 +914,13 @@
       "date": "2026-12-11",
       "src": "architecture/2026-12-11-oidc-sso.svg",
       "note": "OIDC authorization code + PKCE + RS256；本地测试 IdP 可独立运行。"
+    },
+    {
+      "id": "2026-12-11-v53",
+      "label": "v53 · IdP Login Gate",
+      "date": "2026-12-11",
+      "src": "architecture/2026-12-11-idp-login.svg",
+      "note": "authorize 需凭据校验；公网 SSO 走 idp 子域名。"
     }
   ]
 }

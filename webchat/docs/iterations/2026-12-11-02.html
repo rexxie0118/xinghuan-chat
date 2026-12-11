@@ -1,0 +1,79 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-11-02</div>
+    <h1>IdP 登录页：公网 SSO 的前置门禁</h1>
+    <p class="lede">
+      本地测试 IdP 从「免登录自动同意」升级为用户名密码表单；不带 auto_consent
+      时任何授权请求都必须先通过凭据校验，才允许把 SSO 暴露到公网。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：144 项通过（新增 1）</span>
+      <span>架构：v53</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><code>create_idp(auto_consent=False)</code> 默认要求登录：GET /authorize 渲染用户名密码表单，隐藏字段携带完整 OIDC 参数（state/nonce/PKCE 不落地服务端会话）。</li>
+      <li>POST /authorize 校验凭据：错误密码重新渲染表单并提示，绝不签发 code；正确则签发一次性 code 并 302 回调。</li>
+      <li>凭据比较用 <code>secrets.compare_digest</code>；HTML 输出全部 <code>html.escape</code>；表单页带 CSP meta。</li>
+      <li>部署入口：<code>WEBCHAT_IDP_USERS_JSON</code> 环境变量注入真实用户（含密码），<code>--client-secret</code> / <code>--redirect-uri</code> 覆盖默认值；<code>--auto-consent</code> 仅限本机测试。</li>
+      <li>公网部署改造：issuer=<code>https://idp.rexob.dpdns.org</code>，回调=<code>https://chat.rexob.dpdns.org/api/auth/oidc/callback</code>，IdP 走独立子域名进隧道。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>表单没有验证码 / 限速，公网可被暴力试密码——生产环境应换正式 IdP（Keycloak / 飞书 / 企业微信）。</li>
+      <li>code 仍绑定 PKCE + 5 分钟过期 + 单次使用；授权码流入无法绕过凭据。</li>
+      <li>本地开发默认用户密码（carol1234/david1234）只应跑在 loopback。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">GET /authorize → 200 登录表单（隐藏字段含 PKCE/state/nonce）
+POST 错误密码 → 200 表单 +「用户名或密码不正确」，无 code
+POST 正确凭据 → 302 callback?code=…&state=…
+webchat 全链路 → carol 建档登录 ✓
+错误 verifier / code 复用 → 拒绝 ✓
+144 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>DNS 增加 idp 子域名记录后，公网 SSO 全链路验证。</li>
+      <li>登录限速 / 审计；长期方向：替换为正式企业 IdP。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-11-idp-login.svg" alt="v53 idp login" />
+      <figcaption>v53：IdP 登录表单作为公网 SSO 门禁。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">12 个已完成里程碑，7 个待办；本次属于 P0 认证加固。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>
