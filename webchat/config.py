@@ -109,6 +109,10 @@ class Settings:
     oidc_scopes: str = "openid profile email"
     oidc_default_department: str = "产品部"
     oidc_department_claim: str = "department"
+    login_rate_limit: int = 5
+    login_rate_window: int = 900
+    register_rate_limit: int = 10
+    register_rate_window: int = 3600
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -196,6 +200,10 @@ class Settings:
             oidc_department_claim=(
                 os.getenv("WEBCHAT_OIDC_DEPARTMENT_CLAIM") or "department"
             ).strip(),
+            login_rate_limit=int(os.getenv("WEBCHAT_LOGIN_RATE_LIMIT", "5")),
+            login_rate_window=int(os.getenv("WEBCHAT_LOGIN_RATE_WINDOW", "900")),
+            register_rate_limit=int(os.getenv("WEBCHAT_REGISTER_RATE_LIMIT", "10")),
+            register_rate_window=int(os.getenv("WEBCHAT_REGISTER_RATE_WINDOW", "3600")),
         )
         settings.ensure_dirs()
         return settings

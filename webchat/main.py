@@ -43,6 +43,7 @@ from .connectors import ConnectorError, ConnectorService, known_for, parse_spec,
 from .config import Settings
 from .db import connect, database_url, init_db, is_integrity_error
 from .memory_semantic import LLMSemanticJudge
+from .ratelimit import SlidingWindowLimiter
 from .observability import AuditLog, new_request_id, request_id_var, user_id_var
 from .oidc import (
     OIDCClient,
@@ -219,6 +220,11 @@ def _chunks(text: str, size: int = 14) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
 
 
+def _client_ip(request: Request) -> str:
+    client = request.client
+    return client.host if client else "unknown"
+
+
 def _set_cookie(response: Response, token: str, settings: Settings) -> None:
     response.set_cookie(
         COOKIE_NAME,
@@ -292,6 +298,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     registry = KnowledgeRegistry(settings)
     oidc_client = OIDCClient(settings)
+    login_limiter = SlidingWindowLimiter(settings.login_rate_limit, settings.login_rate_window)
+    register_limiter = SlidingWindowLimiter(
+        settings.register_rate_limit, settings.register_rate_window
+    )
     sandbox = build_sandbox_runner(settings)
     container_runtime = AppleContainerRuntime(settings)
     container_pool = None
@@ -461,6 +471,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Strict-Transport-Security"] = "max-age=15552000; includeSubDomains"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = (
@@ -584,7 +597,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------------------------------------------------------------- auth
 
     @app.post("/api/auth/register")
-    def register(payload: RegisterIn, response: Response) -> dict[str, Any]:
+    def register(payload: RegisterIn, request: Request, response: Response) -> dict[str, Any]:
+        ip_key = _client_ip(request)
+        if register_limiter.blocked(ip_key):
+            audit.record(
+                event_type="auth",
+                component="auth",
+                action="register",
+                status="blocked",
+                metadata={"reason": "rate_limited", "retry_after": register_limiter.blocked_for(ip_key)},
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"注册尝试过于频繁，请 {register_limiter.blocked_for(ip_key)} 秒后再试",
+            )
+        register_limiter.record(ip_key)
         username = _clean_username(payload.username)
         display_name = (payload.display_name or username).strip()[:30] or username
         department = (payload.department or registry.default_department).strip()
@@ -613,12 +640,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"user": user}
 
     @app.post("/api/auth/login")
-    def login(payload: LoginIn, response: Response) -> dict[str, Any]:
+    def login(payload: LoginIn, request: Request, response: Response) -> dict[str, Any]:
+        attempt_key = f"{_client_ip(request)}:{payload.username.strip().lower()}"
+        if login_limiter.blocked(attempt_key):
+            retry_after = login_limiter.blocked_for(attempt_key)
+            audit.record(
+                event_type="auth",
+                component="auth",
+                action="login",
+                status="blocked",
+                metadata={"reason": "rate_limited", "retry_after": retry_after},
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"尝试过于频繁，请 {retry_after} 秒后再试",
+            )
         db = connect(settings.db_path)
         try:
             row = repo.find_user_by_username(db, payload.username.strip())
             if row is None or not verify_password(payload.password, row["password_hash"]):
+                login_limiter.record(attempt_key)
+                audit.record(
+                    event_type="auth",
+                    component="auth",
+                    action="login",
+                    status="error",
+                    failure_class="invalid_credentials",
+                metadata={"failures": login_limiter.count(attempt_key)},
+                )
                 raise HTTPException(status_code=401, detail="用户名或密码不正确")
+            login_limiter.reset(attempt_key)
             user = repo.user_public(row)
             token = _new_session(db, user["id"], settings)
         finally:

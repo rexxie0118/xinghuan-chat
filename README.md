@@ -71,6 +71,7 @@ python3 -m venv .venv
 - RAG 混合检索 + 本体图谱 + 引用回查
 - 多用户、HttpOnly Session、SQLite 持久化
 - OIDC SSO 登录（authorization code + PKCE + RS256），附带本地测试 IdP
+- 登录/注册限速 + Secure Cookie + HSTS 等安全响应头
 - DeepSeek / ARK / OpenAI 兼容模型可配置
 - 执行层抽象为 `SandboxRunner`，后续可替换 Docker / K8s
 

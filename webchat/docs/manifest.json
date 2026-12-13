@@ -3,6 +3,16 @@
   "updated_at": "2026-12-11",
   "iterations": [
     {
+      "id": "2026-12-11-03",
+      "title": "安全基线：限速 + Secure Cookie + 安全响应头",
+      "date": "2026-12-11",
+      "summary": "登录/注册滑动窗口限速、Secure Cookie、HSTS/Permissions-Policy/COOP 补齐。",
+      "record": "iterations/2026-12-11-03.html",
+      "diagrams": [
+        "architecture/2026-12-11-security-baseline.svg"
+      ]
+    },
+    {
       "id": "2026-12-11-02",
       "title": "IdP 登录页：公网 SSO 的前置门禁",
       "date": "2026-12-11",
@@ -921,6 +931,13 @@
       "date": "2026-12-11",
       "src": "architecture/2026-12-11-idp-login.svg",
       "note": "authorize 需凭据校验；公网 SSO 走 idp 子域名。"
+    },
+    {
+      "id": "2026-12-11-v54",
+      "label": "v54 · Security Baseline",
+      "date": "2026-12-11",
+      "src": "architecture/2026-12-11-security-baseline.svg",
+      "note": "限速 + Secure Cookie + HSTS 等安全响应头。"
     }
   ]
 }

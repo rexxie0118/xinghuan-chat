@@ -1,0 +1,93 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-11-03</div>
+    <h1>安全基线：限速 + Secure Cookie + 安全响应头</h1>
+    <p class="lede">
+      公网暴露后的第一道加固：登录/注册滑动窗口限速、会话 Cookie 强制 Secure、
+      HSTS / Permissions-Policy / COOP 响应头补齐，密钥继续走环境注入。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：150 项通过（新增 6）</span>
+      <span>架构：v54</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><code>webchat/ratelimit.py</code>：滑动窗口限速器（monotonic 时钟，自动过期，失败计数）。</li>
+      <li>登录限速：key = (client_ip, username)，默认 5 次失败 / 15 分钟 → 429 + 剩余秒数；成功登录清零，不影响同 IP 其他用户。</li>
+      <li>注册限速：按 IP，默认 10 次 / 小时 → 429；每次尝试都计数。</li>
+      <li>429 / 401 全部写审计（audit_events），429 标记 status=blocked。</li>
+      <li>响应头补齐：Strict-Transport-Security（max-age=15552000; includeSubDomains）、Permissions-Policy（camera/mic/geo 全禁）、Cross-Origin-Opener-Policy=same-origin；原有 CSP / X-Frame-Options / nosniff / Referrer-Policy 保留。</li>
+      <li>部署开启 WEBCHAT_SECURE_COOKIE=1：会话 Cookie 仅经 HTTPS 传输（公网经 Cloudflare 边缘 TLS）。</li>
+      <li>限速参数可调：WEBCHAT_LOGIN_RATE_LIMIT/WINDOW、WEBCHAT_REGISTER_RATE_LIMIT/WINDOW。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>TLS / 密钥基线现状</h2>
+    <ul>
+      <li>公网链路：Cloudflare 边缘 TLS 终止（HSTS 已由应用下发）；cloudflared ↔ localhost 为环回明文，不出机器。</li>
+      <li>密钥：DB 密码 scrypt；session 为 256-bit 不透明 token 且库内存 sha256；OIDC state 用 HMAC 签名 Cookie；生产 secrets 全部走 launchd 环境注入，不在仓库。</li>
+      <li>本地测试 IdP 密码与 client secret 均为随机值，未入代码库。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>限速为进程内存态：多 Worker 部署时配额按进程数放大；持久封禁需 Redis 版本（待办）。</li>
+      <li>proxy_headers 信任 127.0.0.1（cloudflared 从环回连入），X-Forwarded-For 还原真实 IP——若未来反向代理链变化需同步调整 forwarded_allow_ips。</li>
+      <li>无 WAF / 验证码；IdP 表单同样无限速（复用本模块待办）。</li>
+      <li>本地 127.0.0.1 走 http 时 HSTS 被浏览器忽略，不影响开发。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">登录失败 ×5 → 第 6 次 429（含剩余秒数）
+正确密码在封禁期内 → 429；窗口过期 → 200
+同 IP 不同用户名 → 不受影响
+注册第 N+1 次 → 429
+/api/meta 头：HSTS / Permissions-Policy / COOP ✓
+secure_cookie=True → Set-Cookie: Secure; HttpOnly; SameSite=lax ✓
+150 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>限速状态持久化到 Redis（多 Worker 生效）。</li>
+      <li>IdP 登录表单复用限速模块。</li>
+      <li>Postgres 备份恢复 / 高可用（下一个 P0）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-11-security-baseline.svg" alt="v54 security baseline" />
+      <figcaption>v54：限速 + Secure Cookie + 安全响应头。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">13 个已完成里程碑，6 个待办；本次属于 P0 安全。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>
