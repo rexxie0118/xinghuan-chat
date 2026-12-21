@@ -1,0 +1,82 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-22-01</div>
+    <h1>selfiter 切换 pi 后端：专用任务 RPC、配额护栏与 mini fallback</h1>
+    <p class="lede">
+      v62 把 <code>PiImplementerBackend</code> 从 stub 升级为可执行引擎。每个自主任务启动一个专用本地 pi RPC 进程，
+      cwd 指向隔离 worktree，会话与轨迹写入 <code>data/runs/selfiter/&lt;run_id&gt;</code>。任务级 120k TokenBudget
+      与 pi 24h 窗口配额双层拦截；pi 引擎不可用时回退 mini，并在 TrackResult 显式 warning。
+      默认后端仍是 mini，行为零变化。
+    </p>
+    <div class="meta-row">
+      <span>状态：代码完成，真跑待合并后</span>
+      <span>测试：232 项通过</span>
+      <span>架构：v62 · Selfiter pi Backend</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>形式化 <code>ImplementerBackend</code> Protocol，script / mini / pi 继续作为并列实现；<code>run_track</code> 五闸门不变。</li>
+      <li><code>TrackResult</code> 新增 <code>warning</code> 并进入 result JSON；pi→mini fallback 的提示会保留到 committed / failed_test 产物。</li>
+      <li>新增 <code>WEBCHAT_SELFITER_BACKEND=mini|pi</code>（默认 mini）和 CLI <code>--backend</code>；旧 <code>--implementer script/noop/mini</code> 仍可显式覆盖。</li>
+      <li><code>PiImplementerBackend</code> 每任务创建独立 <code>PiRpcClient</code>：<code>cwd=worktree</code>、session id <code>selfiter-&lt;task&gt;</code>、session dir <code>data/runs/selfiter/&lt;task&gt;</code>，进程 prompt 结束后关闭。</li>
+      <li>pi argv 沿用 chat 安全画像：<code>--no-approve --no-extensions --no-mcp --no-skills --no-context-files</code>，工具白名单默认 <code>read,edit,write,bash</code>；本地模式无容器边界。</li>
+      <li>prompt 写入 mini 硬教训：只运行目标测试、禁止自主跑全量套件、禁止 git add/commit/stash/push 等写操作；全量门禁和分支 commit 仍由 selfiter 执行。</li>
+      <li>每次 prompt 后从 pi usage event 精确入账，缺失 usage 用现有保守估算；写入 <code>pi_usage_events</code>，user_id 默认 CLI 用户/环境覆盖，conversation_id 为 track id。</li>
+      <li>启动前检查 pi 24h 窗口 token/cost 配额；任务级 <code>TokenBudget</code> 默认 120k，不足或超限映射为 <code>phase=cost_guard</code>，不回退 mini。</li>
+      <li><code>PiProcessError</code> bounded restart（默认 3 次、指数 backoff）；总 deadline 900s 覆盖所有尝试。pi binary/process/protocol/timeout 失败才回退 mini。</li>
+      <li>bash 工具事件逐条审计并脱敏（key/token/password/Bearer），保存 redacted command + sha256 + tool call id；<code>trajectory.jsonl</code> 另存重启、events、usage 与最终输出，写入前递归脱敏。</li>
+      <li><code>/api/meta</code> 暴露 <code>selfiter.backend</code> 与任务 token 上限，配置不再只在环境变量里。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">Fake process / client coverage:
+- task-local config: cwd worktree, session dir/id, no extensions/MCP/context files
+- one dedicated process closed after run
+- bounded crash restart keeps same session config and writes error + run trajectory
+- unavailable pi falls back to mini and TrackResult carries warning
+- task TokenBudget records actual usage then hard-stops as cost_guard
+- pi 24h quota blocks before model call
+- bash audit is redacted, hashed and attributed to track id
+
+Real full-gate fake e2e:
+fake pi-style implementation → diff guard → full suite → branch commit
+TrackResult.phase=committed, warning preserved, worktree removed
+
+.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 232 tests ... OK</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>自主跑仍在本机 worktree 执行，没有容器边界；隔离继续依赖 selfiter 五闸门、审计与单用户前提。容器化按 M1.5 真实验证后另行评估。</li>
+      <li>pi timeout/protocol failure 会回退 mini，最坏情况下两类引擎的总时间上限相加；这是可用性优先的取舍，不额外消耗已配额超限后的成本。</li>
+      <li>usage row 保持 narrow，不落 prompt/output；trajectory 是本地审计物，包含模型输出与脱敏工具事件，不能放入 git。</li>
+      <li>真实 token 计量依赖 pi provider usage event；若某次缺失，则该次按估算入账并在 budget 标记 estimated。</li>
+      <li>DeepSeek 余额预检是 CLI 启动层 best effort；pi 引擎真正返回 provider 402/429 时会表现为 engine failure，后续如需结构化映射再在 pi provider 层补齐。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>合并后旗舰验收</h2>
+    <ul>
+      <li>从 backlog 选一个小任务，用 <code>--backend pi</code> 跑完整闭环：实现 → 门禁 → 分支 commit → 人工审 diff。</li>
+      <li>核对 <code>pi_usage_events</code> 的 user/task attribution、session file 与真实成本。</li>
+      <li>核对 <code>trajectory.jsonl</code> 与 bash audit 数量、redaction 和 branch-only 改动。</li>
+      <li>真跑成功后评估是否把默认 backend 翻转为 pi；翻转前继续 mini 零变化。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-22-selfiter-pi-backend.svg" alt="v62 selfiter pi backend architecture" />
+      <figcaption>v62：五闸门前置不变，pi 后端负责实现段；预算/24h配额是硬停，engine failure 才可回退 mini。</figcaption>
+    </figure>
+  </section>
+</article>

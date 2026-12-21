@@ -1,7 +1,17 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2026-12-21",
+  "updated_at": "2026-12-22",
   "iterations": [
+    {
+      "id": "2026-12-22-01",
+      "title": "selfiter 切换 pi 后端：专用任务 RPC、配额护栏与 mini fallback",
+      "date": "2026-12-22",
+      "summary": "PiImplementerBackend 支持每任务本地 RPC/session、900s deadline、bounded restart、task+24h 双层预算、bash 审计与轨迹；pi 不可用回退 mini，默认仍 mini。",
+      "record": "iterations/2026-12-22-01.html",
+      "diagrams": [
+        "architecture/2026-12-22-selfiter-pi-backend.svg"
+      ]
+    },
     {
       "id": "2026-12-21-11",
       "title": "Docker runtime 适配：Intel Mac 下的 pi 常驻容器路径",
@@ -1125,6 +1135,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-docker-m15.svg",
       "note": "Intel Mac/Colima target; Docker exec + volume + unprivileged pi image, fake-CLI verified."
+    },
+    {
+      "id": "2026-12-22-v62-selfiter-pi",
+      "label": "v62 · Selfiter pi Backend",
+      "date": "2026-12-22",
+      "src": "architecture/2026-12-22-selfiter-pi-backend.svg",
+      "note": "Dedicated task-local pi RPC engine with worktree cwd, persisted JSONL, cost/quota hard stops and mini fallback; default backend remains mini."
     }
   ]
 }
