@@ -1,0 +1,107 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-11</div>
+    <h1>Docker runtime 适配：Intel Mac 下的 pi 常驻容器路径</h1>
+    <p class="lede">
+      因 Apple <code>container</code> CLI 只支持 Apple Silicon，本机 Intel Mac 无法完成原 M1 真实容器验收。
+      M1.5 增加 <code>docker/apple/local</code> runtime 选择、Docker 生命周期/exec adapter、key-scoped volume 和
+      pinned <code>node:22-bookworm</code> pi 镜像。fake Docker CLI 覆盖生命周期与安全参数；真实 Colima 验证仍待环境。
+    </p>
+    <div class="meta-row">
+      <span>状态：M1.5 代码完成</span>
+      <span>测试：227 项通过</span>
+      <span>架构：v61 · Docker Runtime</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>WEBCHAT_PI_CONTAINER_RUNTIME</code>：<code>docker</code> 默认、<code>apple</code> 保留、<code>local</code> 兜底；manager 按同一 runtime 选择 workspace service 和 process factory。</li>
+      <li>新增 <code>DockerContainerRuntime</code>，接口对齐现有持久 runtime 所需子集：<code>ensure/info/start/stop/delete/exec</code>。容器和卷名由 runtime key hash 生成：<code>xh-pi-&lt;hash&gt;</code>、<code>xh-pi-vol-&lt;hash&gt;</code>。</li>
+      <li>Docker 生命周期使用 volume inspect/create/rm、container inspect/run/start、<code>stop --time 5</code> 和 <code>rm --force</code>；创建参数包含 <code>--security-opt no-new-privileges</code> 与 <code>--cap-drop ALL</code>。</li>
+      <li>新增 <code>DockerContainerRuntime.exec</code>：组装 <code>docker exec</code>，支持 env/workdir；DeepSeek key 只作为 <code>-e</code> 参数进入容器，host <code>Popen</code> env 只保留 PATH/HOME。</li>
+      <li>新增 <code>webchat/sandbox/docker/pi.Dockerfile</code>：<code>--platform linux/amd64</code> 的 <code>node:22-bookworm</code>，通过 npm 安装 pinned <code>@earendil-works/pi-coding-agent@1.9.1</code>，安装 bash/coreutils/gosu，构建时校验 <code>pi --version</code>。</li>
+      <li>容器内使用 UID/GID 10001；首次启动 chown 挂载卷后通过 gosu 降权。<code>docker exec</code> 的 pi RPC 进程显式 <code>--user 10001:10001</code>；workspace mkdir 与 HANDOFF 写入先以 root 初始化再 chown 给 pi。</li>
+      <li>fake Docker CLI 测试覆盖 deterministic naming、volume/container lifecycle、exec env/workdir/user、mkdir chown 转换和 delete/purge。</li>
+      <li>Docker process factory 单测确认 argv 以 <code>docker exec --user</code> 开头，secret 不在 host Popen env。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>运行口径</h2>
+    <pre class="record-pre">runtime selection:
+  WEBCHAT_PI_CONTAINER_RUNTIME=docker   # Colima-compatible default
+  WEBCHAT_PI_CONTAINER_CLI=docker
+  WEBCHAT_PI_CONTAINER_IMAGE=xinghuan/pi-agent:1.9.1-node22-bookworm
+  WEBCHAT_PI_CONTAINER_CPUS=2
+  WEBCHAT_PI_CONTAINER_MEMORY=2G
+  WEBCHAT_PI_CONTAINER_NETWORK=default
+
+build:
+  docker build --platform linux/amd64 \
+    -f webchat/sandbox/docker/pi.Dockerfile \
+    -t xinghuan/pi-agent:1.9.1-node22-bookworm .
+
+security:
+  VM/container double boundary
+  volume: xh-pi-vol-&lt;hash&gt; → /workspace
+  RPC process user: 10001:10001
+  no-new-privileges + cap-drop ALL
+  key only in docker exec -e, not host Popen env</pre>
+  </section>
+
+  <section>
+    <h2>未做 / 待真实环境</h2>
+    <ul>
+      <li>本机尚未安装 Colima/Docker CLI，未执行真实 image build。</li>
+      <li>未执行真实 Docker exec prompt/resume；fake CLI 和 fake Popen 覆盖参数与生命周期，不等同网络/卷权限验收。</li>
+      <li>未执行容器内 idle stop/resume。</li>
+      <li>未执行提示注入演练；local 模式无容器边界，不能替代。</li>
+      <li>这些项目继续挂在 Rex 安装 Colima 后的回填清单中。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>Colima 的 CPU/memory flag 语义依赖 Docker CLI 实现；真实启动若拒绝参数，需要按 Colima VM 配额调整。</li>
+      <li>named volume 首次 chown 依赖 root init command；如果部署禁用 root init，需要改用 UID-matching volume 或 init job。</li>
+      <li>default network 允许访问 DeepSeek API；更强隔离需自定义 network 并显式放行出口。</li>
+      <li>npm install 的 transitively dependencies 需要在真实构建时保留 lockfile/摘要审计，当前 Dockerfile pin 了 pi 主包版本。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 227 tests ... OK
+
+新增覆盖：
+- deterministic Docker container/volume names
+- fake CLI volume inspect/create/rm
+- container inspect/run/start/stop/rm lifecycle
+- docker exec env/workdir/user and mkdir chown
+- Docker process factory argv and host-env isolation
+- pinned amd64 pi.Dockerfile + build README
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>Rex 安装 Colima 并构建镜像；回填真实 build/exec/idle/injection 结论。</li>
+      <li>若真实 Docker 验证通过，再评估 PiImplementerBackend 从 stub 转 active。</li>
+      <li>非 admin 灰度继续等待真实容器安全验收。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-pi-docker-m15.svg" alt="v61 M1.5 Docker runtime architecture" />
+      <figcaption>v61 M1.5：pi 默认 runtime 切到 Docker/Colima-compatible，保留 Apple/local，fake CLI 先行覆盖。</figcaption>
+    </figure>
+  </section>
+</article>

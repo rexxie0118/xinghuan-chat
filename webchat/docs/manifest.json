@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-11",
+      "title": "Docker runtime 适配：Intel Mac 下的 pi 常驻容器路径",
+      "date": "2026-12-21",
+      "summary": "新增 docker/apple/local runtime 选择、DockerContainerRuntime lifecycle/exec、key-scoped volume、unprivileged pi 镜像；fake CLI 通过，真实 Colima 验收待回填。",
+      "record": "iterations/2026-12-21-11.html",
+      "diagrams": [
+        "architecture/2026-12-21-pi-docker-m15.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-10",
       "title": "mini → pi 动态升级：交接包、一次性额度与 one-way routing",
       "date": "2026-12-21",
@@ -1108,6 +1118,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-dynamic-routing-m3.svg",
       "note": "mini escalation gates → trajectory handoff → persisted one-way pi continuation。"
+    },
+    {
+      "id": "2026-12-21-v61-m15",
+      "label": "v61 M1.5 · Docker Runtime",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-pi-docker-m15.svg",
+      "note": "Intel Mac/Colima target; Docker exec + volume + unprivileged pi image, fake-CLI verified."
     }
   ]
 }
