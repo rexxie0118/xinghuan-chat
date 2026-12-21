@@ -56,6 +56,7 @@ def build_provider(config: Mapping[str, Any]) -> Provider:
             max_retries=int(prov.get("max_retries") or 3),
             batch_size=int(prov.get("batch_size") or 16),
             embedding_dim=prov.get("embedding_dim"),
+            chat_extra=prov.get("chat_extra") or None,
         )
         # embedding_kind 覆盖：embedding 无配额时可用 mock 向量降级，
         # 保留真实 chat（mini agent / 工具循环依赖它）。向量质量由 FTS + 图谱兜底。

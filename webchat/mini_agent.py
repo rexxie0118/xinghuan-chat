@@ -201,7 +201,7 @@ class MiniAgentRunner:
                 break
 
             status("mini agent", f"第 {self.api_calls + 1}/{self.config.max_steps} 步")
-            reply = str(self.chat(SYSTEM_PROMPT, self._render_history(), max_tokens=1200) or "").strip()
+            reply = str(self.chat(SYSTEM_PROMPT, self._render_history(), max_tokens=3000) or "").strip()
             self.api_calls += 1
 
             # --- parse ---

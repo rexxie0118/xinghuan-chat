@@ -28,6 +28,7 @@ class OpenAICompatProvider:
         max_retries: int = 3,
         batch_size: int = 16,
         embedding_dim: int | None = None,
+        chat_extra: dict[str, Any] | None = None,
     ) -> None:
         if not api_key:
             raise ProviderError(
@@ -41,6 +42,7 @@ class OpenAICompatProvider:
         self.max_retries = max(1, max_retries)
         self.batch_size = max(1, batch_size)
         self._dim = embedding_dim
+        self.chat_extra: dict[str, Any] = dict(chat_extra or {})
 
     # ------------------------------------------------------------ 基础 HTTP
 
@@ -122,6 +124,7 @@ class OpenAICompatProvider:
             ],
             "temperature": 0,
             "max_tokens": max_tokens,
+            **self.chat_extra,
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
