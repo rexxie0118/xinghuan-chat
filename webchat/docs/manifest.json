@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-05",
+      "title": "切换 chat 到 DeepSeek：更快、更便宜、零格式错误",
+      "date": "2026-12-21",
+      "summary": "两个智谱 key 同账号无 embedding 额度、DeepSeek 无 embeddings 接口；chat 纯配置切到 deepseek-chat，mini 一次跑通 0.9s，RAG 带引用且正确弃答。",
+      "record": "iterations/2026-12-21-05.html",
+      "diagrams": [
+        "architecture/2026-12-21-deepseek-provider.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-04",
       "title": "自主迭代闭环首跑：星环自己完成了 P1 任务",
       "date": "2026-12-21",
@@ -1006,6 +1016,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-autonomous-loop.svg",
       "note": "首个自主完成的 backlog 任务 + 检索评测基线。"
+    },
+    {
+      "id": "2026-12-21-v59",
+      "label": "v59 · DeepSeek Provider",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-deepseek-provider.svg",
+      "note": "chat 切 DeepSeek（GLM 保留 fallback），向量仍 mock；mini 2 步 0.9s 零格式错误。"
     }
   ]
 }

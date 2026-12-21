@@ -1,0 +1,70 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-05</div>
+    <h1>切换 chat 到 DeepSeek：更快、更便宜、零格式错误</h1>
+    <p class="lede">
+      用户先后给了两个 key：第二个智谱 key 与第一个同账号（embedding 依旧 1113 无余额），
+      DeepSeek key 则确认没有 /embeddings 接口（404）。chat 切到 deepseek-chat（→ deepseek-flash）：
+      纯配置切换、不动代码；mini agent 一次跑通零格式错误，RAG 回答带引用且正确弃答。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：176 项通过（无新增）</span>
+      <span>架构：v59</span>
+    </div>
+  </header>
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>key 探测（不回显）：新智谱 key 与旧 key 指纹不同但错误码一致（flash 1309 套餐过期 / embedding 1113），判定同账号，未切换。DeepSeek：models=deepseek-flash,deepseek-v4-pro；余额 ¥8.25；<code>/embeddings</code> 404——<strong>没有任何云端 key 能免费解决 embedding</strong>。</li>
+      <li>chat 切 DeepSeek，走 v57 的 <code>openai-compatible</code> 通用路径，只改 <code>kb.config.local.json</code> 三个字段（base_url / api_key_env / chat_model），去掉 GLM 专用 <code>chat_extra.thinking</code>（DeepSeek 接受该参数但无意义）。</li>
+      <li>密钥注入与 GLM 同模式：<code>~/.zshrc</code>（shell 用）+ launchd plist（服务用）各写一份 <code>DEEPSEEK_API_KEY</code>，全程指纹校验不回显；ZHIPU_API_KEY 保留在 env，切回只需改 3 个字段。</li>
+      <li>端到端验证（复用现有 admin session）：KB overview 报 chat_model=deepseek-chat · embedding=mock-hash-256 · warning=None；mini agent 真实执行 bash（returncode 0，输出落 trajectory.json）；RAG 两种场景均正确。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>实测对比（同一任务，GLM-4.6 vs deepseek-flash）</h2>
+    <table class="todo-table">
+      <thead><tr><th>场景</th><th>GLM-4.6（v57/58）</th><th>deepseek-chat（v59）</th></tr></thead>
+      <tbody>
+        <tr><td>mini agent 首跑</td><td>空回复 ×3（thinking 烧光 token）→ 加 chat_extra；第二次 14 步耗尽；第三次 5 步 64s</td><td><strong>2 步 0.9s，一次跑通</strong>，bash 真实执行</td></tr>
+        <tr><td>RAG（HR 库问年假）</td><td>正确，带引用</td><td>正确 1.7s，带 [1][2] 引用，指出两份文档表述差异</td></tr>
+        <tr><td>RAG（产品库问年假）</td><td>正确弃答</td><td>正确弃答：「这是通用知识，不是知识库结论」+ 法定参考 + 建议查 HR</td></tr>
+        <tr><td>单次 chat 延迟</td><td>~1.2s</td><td>~0.25s</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li><strong>余额 ¥8.25</strong>：flash 便宜，但 selfiter 自主跑（一次 v58 三跑）会持续消耗；配额护栏（成本上限）优先级上升。</li>
+      <li>embedding 仍是 mock hash：检索靠 FTS + 图谱。换 key 解决不了，路径只剩两条——本地 embedder（零成本、与余额解耦）或充值后重建索引。</li>
+      <li><code>kind: "deepseek"</code> 的一等路径（<code>_deepseek_provider</code>，会关闭 LLM extraction）未启用；本次走通用路径保持与 v57 行为一致（ingestion 时 extraction 仍可用）。</li>
+      <li>两个 key 均以明文出现在聊天记录里：DeepSeek key 建议用完轮换；智谱新 key 未写入任何文件。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">key 探测: deepseek-chat ✓ 200 · embeddings ✗ 404 · balance ¥8.25 · thinking 参数被接受
+meta: provider=openai-compatible · chat_model=deepseek-chat · embedding=mock-hash-256 · warning=None
+mini agent E2E: 2 步 0.9s · api_calls=2 · 轨迹 4 条线性消息 · &lt;returncode&gt;0&lt;/returncode&gt; 真实执行 ✓
+RAG hr: 年假 10/12/15 天 + 次年 3.31 ✓ 引用 [1][2]
+RAG product(跨库): 正确弃答，不编造公司制度 ✓
+176 tests passed</pre>
+  </section>
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>本地 embedder（bge-small ONNX 或 macOS NLEmbedding）替换 mock 向量——零成本、与任何云余额解耦，可作为下一个让星环自主实现的 backlog 任务。</li>
+      <li>成本护栏：selfiter / mini 循环加 token 配额上限，余额低于阈值告警。</li>
+      <li>知识库路由策略（评测暴露的最痛问题，见 v58）。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-deepseek-provider.svg" alt="v59 deepseek provider" />
+      <figcaption>v59：chat 由 DeepSeek 驱动（GLM 保留为 fallback），向量仍为 mock。</figcaption>
+    </figure>
+  </section>
+</article>
