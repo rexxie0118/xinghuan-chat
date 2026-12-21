@@ -327,3 +327,67 @@ class PiAgentManagerTest(unittest.TestCase):
                 "/usr/local/bin/pi", "--mode", "rpc",
             ],
         )
+
+
+class ContainerPiProcessFactoryTest(unittest.TestCase):
+    def test_factory_builds_container_exec_and_keeps_secret_out_of_host_env(self):
+        import os
+        from types import SimpleNamespace
+
+        from webchat.pi_agent import ContainerPiProcessFactory, PopenPiProcess
+
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        stdin_r, stdin_w = os.pipe()
+        captured = {}
+
+        class FakeRawProcess:
+            def __init__(self):
+                self.stdin = os.fdopen(stdin_w, "wb")
+                self.stdout = os.fdopen(out_r, "rb")
+                self.stderr = os.fdopen(err_r, "rb")
+                self.terminated = False
+                self.returncode = 0
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+
+            def kill(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                try:
+                    self.stdout.close()
+                    self.stderr.close()
+                except OSError:
+                    pass
+                return 0
+
+        def fake_popen(command, *, cwd=None, env=None, **kwargs):
+            os.close(out_w)
+            os.close(err_w)
+            os.close(stdin_r)
+            captured.update(command=command, cwd=cwd, env=env)
+            return FakeRawProcess()
+
+        runtime = SimpleNamespace(
+            ensure=lambda _key: SimpleNamespace(
+                state="running", container_id="xh-rt-test", name="xh-rt-test"
+            )
+        )
+        factory = ContainerPiProcessFactory(runtime, "user:1", popen_factory=fake_popen)
+        process = factory(
+            ["/usr/local/bin/pi", "--mode", "rpc"],
+            "/workspace/sessions/c1",
+            {"DEEPSEEK_API_KEY": "runtime-only"},
+        )
+        self.assertIsInstance(process, PopenPiProcess)
+        self.assertIn("-e", captured["command"])
+        self.assertIn("DEEPSEEK_API_KEY=runtime-only", captured["command"])
+        self.assertEqual(captured["cwd"], None)
+        self.assertEqual(captured["env"], {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root"})
+        self.assertNotIn("DEEPSEEK_API_KEY", captured["env"])
+        process.close(force=True)

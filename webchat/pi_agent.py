@@ -73,7 +73,7 @@ class PopenPiProcess:
         popen_env: dict[str, str] | None = None,
     ) -> None:
         try:
-            self._proc = subprocess.Popen(
+            self._proc = (popen_factory or subprocess.Popen)(
                 argv,
                 cwd=cwd,
                 env=popen_env if popen_env is not None else env,
@@ -89,6 +89,18 @@ class PopenPiProcess:
         self._closed = False
         self._start_reader()
         self._start_stderr_reader()
+
+    @classmethod
+    def attach(cls, proc: subprocess.Popen[bytes]) -> "PopenPiProcess":
+        """Wrap an already-spawned process; useful for container exec fakes."""
+        instance = cls.__new__(cls)
+        instance._proc = proc
+        instance._lines = queue.Queue()
+        instance._stderr = deque(maxlen=40)
+        instance._closed = False
+        instance._start_reader()
+        instance._start_stderr_reader()
+        return instance
 
     def _start_reader(self) -> None:
         assert self._proc.stdout is not None
@@ -216,14 +228,16 @@ class ContainerPiProcessFactory:
             env=env,
             workdir=cwd,
         )
-        return PopenPiProcess(
+        popen_env = {
+            "PATH": os.getenv("PI_CONTAINER_CLI_PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": "/root",
+        }
+        proc = self._popen(
             command,
-            env=env,
-            popen_env={
-                "PATH": os.getenv("PI_CONTAINER_CLI_PATH", "/usr/local/bin:/usr/bin:/bin"),
-                "HOME": "/root",
-            },
+            cwd=None,
+            env=popen_env,
         )
+        return PopenPiProcess.attach(proc)
 
 
 @dataclass(frozen=True)
