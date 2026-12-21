@@ -78,6 +78,21 @@ Phase 2（可选）：按 pi session-format 把轨迹转 JSONL，`importFromJson
 **验收**：admin 单用户端到端——web 发消息 → pi 流式回答 → 容器 idle 回收 → 再发消息自动 resume；
 轨迹/会话文件落用户卷；176+ 测试全绿（新增 PiRpcClient 单测：fake pi 进程回放 JSONL）。
 
+### M1.5 · Docker 适配器（追加 2026-12-21：硬件约束变更）
+
+**背景**：开发机为 Intel Mac（i7-9750H/16GB），Apple `container` CLI 仅支持 Apple Silicon，永远不可用。
+改用 **Colima + Docker**（`brew install colima docker`，VM 分配 2c/4GB，镜像 `linux/amd64` 原生）。
+隔离语义：VM + 容器双层边界，对宿主 macOS 的隔离强于 Apple container，不打折。
+
+范围：
+1. `pi_container_runtime` 配置项（`docker` 默认 / `apple` 保留 / `local` 兜底），选择进程工厂。
+2. Docker 进程工厂：argv 组装 `docker exec -e DEEPSEEK_API_KEY=… <ctr> pi --mode rpc …`；
+   容器生命周期 `docker run -d --name … / stop / rm`（对齐 AppleContainerRuntime 的 ensure/inspect/stop 接口）。
+3. 镜像：`node:22-bookworm`（amd64）+ 预装 pi CLI（npm，pin 版本）+ bash；构建脚本进仓库（`webchat/sandbox/docker/pi.Dockerfile`）。
+4. fake docker CLI 单测（同 M1 fake 模式）；真实容器验证三项（exec / idle 停复 / 注入演练）等 Colima 就位后在本机执行。
+
+**验收**：开关切 `docker` 后 fake e2e 全绿；Colima 就位后真实容器内跑通 prompt + resume + 注入演练并回填结论。
+
 ### M2 · 成本与安全加固（2–3 天，依赖 v60）
 usage 计量入库（user_id 归因）、配额拦截、升级预算规则、权限画像、审计日志（pi 每条 bash 命令落 audit）。
 **验收**：配额超限时优雅拒绝；注入演练（工作区放恶意指令文件）不逃逸容器；admin 面板可见每用户消耗。
