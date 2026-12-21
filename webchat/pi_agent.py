@@ -200,6 +200,7 @@ class LocalPiProcess(PopenPiProcess):
 def container_exec_argv(
     *,
     binary: str = "container",
+    user: str | None = None,
     container_id: str,
     argv: list[str],
     env: dict[str, str],
@@ -207,6 +208,8 @@ def container_exec_argv(
 ) -> list[str]:
     """Build Apple Container exec args without exposing secret values in logs."""
     command = [binary, "exec"]
+    if user:
+        command += ["--user", user]
     for name, value in env.items():
         command += ["-e", f"{name}={value}"]
     if workdir:
@@ -229,11 +232,13 @@ class ContainerPiProcessFactory:
         key: str,
         *,
         binary: str = "container",
+        user: str | None = None,
         popen_factory: Callable[..., Any] | None = None,
     ) -> None:
         self.runtime = runtime
         self.key = key
         self.binary = binary
+        self.user = user
         self._popen = popen_factory or subprocess.Popen
 
     def __call__(self, argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
@@ -242,6 +247,7 @@ class ContainerPiProcessFactory:
             raise PiProcessError(f"pi 容器未运行（state={info.state}）")
         command = container_exec_argv(
             binary=self.binary,
+            user=self.user,
             container_id=str(info.container_id or info.name),
             argv=argv,
             env=env,
@@ -688,8 +694,9 @@ class PiAgentManager:
                 if runtime_kind == "docker"
                 else str(getattr(self.settings, "apple_container_bin", "container"))
             )
+            user = "10001:10001" if runtime_kind == "docker" else None
             factory = ContainerPiProcessFactory(
-                self.runtime, key, binary=binary
+                self.runtime, key, binary=binary, user=user
             )
             return PiRpcClient(config, process_factory=factory)
 
@@ -921,7 +928,10 @@ class PiAgentManager:
             key = str(mapping.get("runtime_key") or f"user:{user_id}")
             workspace_path = str(mapping.get("workspace_path") or "/workspace/sessions/default")
             handoff_path = f"{workspace_path.rstrip('/')}/{HANDOFF_FILENAME}"
-            command = f"printf %s '{encoded}' | base64 -d > '{handoff_path}'"
+            command = (
+            f"printf %s '{encoded}' | base64 -d > '{handoff_path}' "
+            f"&& chown -R pi:pi '{handoff_path}'"
+        )
             self.runtime.exec(key, ["sh", "-c", command], timeout=20)
             self._audit(
                 event_type="pi_handoff",

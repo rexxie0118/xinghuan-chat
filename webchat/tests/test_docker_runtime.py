@@ -119,16 +119,20 @@ class DockerRuntimeTest(unittest.TestCase):
         cli = FakeDockerCLI()
         runtime = DockerContainerRuntime(self.settings(), runner=cli)
         runtime.ensure("user:u1")
+        mkdir = runtime.exec("user:u1", ["mkdir", "-p", "/workspace/sessions/new"])
+        self.assertEqual(mkdir.returncode, 0)
+        self.assertIn("--user", cli.exec_calls[-1])
+        self.assertIn("chown -R pi:pi '/workspace/sessions/new'", cli.exec_calls[-1][-1])
         proc = runtime.exec(
             "user:u1", ["/usr/local/bin/pi", "--version"],
             env={"DEEPSEEK_API_KEY": "runtime-only"},
             workdir="/workspace/sessions/c1", timeout=20,
         )
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("-e", cli.exec_calls[0])
-        self.assertIn("DEEPSEEK_API_KEY=runtime-only", cli.exec_calls[0])
-        self.assertIn("-w", cli.exec_calls[0])
-        self.assertIn("/workspace/sessions/c1", cli.exec_calls[0])
+        self.assertIn("-e", cli.exec_calls[1])
+        self.assertIn("DEEPSEEK_API_KEY=runtime-only", cli.exec_calls[1])
+        self.assertIn("-w", cli.exec_calls[1])
+        self.assertIn("/workspace/sessions/c1", cli.exec_calls[1])
         stopped = runtime.stop("user:u1")
         self.assertEqual(stopped.state, "exited")
         self.assertTrue(runtime.delete("user:u1", delete_volume=True))

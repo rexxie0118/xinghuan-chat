@@ -156,7 +156,10 @@ class DockerContainerRuntime:
     ) -> ContainerInfo:
         name, volume = self.names_for(key)
         image = image or self.image
-        command = command or ["sleep", "infinity"]
+        command = command or [
+            "sh", "-c",
+            "chown -R pi:pi /workspace && exec gosu pi sleep infinity",
+        ]
         current = self.info(key)
         if current.state == "running":
             return current
@@ -219,6 +222,13 @@ class DockerContainerRuntime:
         if current.state != "running":
             raise DockerRuntimeError(f"runtime {key!r} 未运行")
         args = ["exec"]
+        if command and command[0] == "mkdir":
+            path = command[-1]
+            args.extend([
+                "--user", "0:0", "sh", "-c",
+                f"mkdir -p '{path}' && chown -R pi:pi '{path}'",
+            ])
+            return self._run(args, timeout=timeout)
         for name, value in (env or {}).items():
             args.extend(["-e", f"{name}={value}"])
         if workdir:

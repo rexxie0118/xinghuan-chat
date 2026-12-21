@@ -378,7 +378,7 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
                 state="running", container_id="xh-rt-test", name="xh-rt-test"
             )
         )
-        factory = ContainerPiProcessFactory(runtime, "user:1", binary="docker", popen_factory=fake_popen)
+        factory = ContainerPiProcessFactory(runtime, "user:1", binary="docker", user="10001:10001", popen_factory=fake_popen)
         process = factory(
             ["/usr/local/bin/pi", "--mode", "rpc"],
             "/workspace/sessions/c1",
@@ -386,6 +386,9 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
         )
         self.assertIsInstance(process, PopenPiProcess)
         self.assertEqual(captured["command"][0], "docker")
+        self.assertEqual(captured["command"][1], "exec")
+        self.assertEqual(captured["command"][2], "--user")
+        self.assertEqual(captured["command"][3], "10001:10001")
         self.assertIn("-e", captured["command"])
         self.assertIn("DEEPSEEK_API_KEY=runtime-only", captured["command"])
         self.assertEqual(captured["cwd"], None)
