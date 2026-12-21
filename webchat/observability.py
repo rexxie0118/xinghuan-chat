@@ -1,7 +1,9 @@
 """Request correlation and audit events.
 
-Audit rows intentionally store metadata only: no prompts, tool arguments, model
-outputs or secrets. Tool calls record the tool name and argument keys only.
+Audit rows intentionally store metadata only: no prompts, model outputs or
+secrets. Generic tool calls record the tool name and argument keys only. The
+pi security audit is an explicit exception: each bash command is stored in
+redacted form (plus a hash) so destructive commands can be reviewed later.
 """
 
 from __future__ import annotations

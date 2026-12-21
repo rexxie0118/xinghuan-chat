@@ -1,0 +1,112 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-09</div>
+    <h1>pi M2：用户级成本计量、配额硬拦截与 bash 审计</h1>
+    <p class="lede">
+      M2 把 v60 的 run 级预算接入常驻 pi 链路：每次 run 预检用户窗口用量，完成后先入库再复检；
+      超配额时优雅拒绝，不再自动回退烧钱。权限画像保留 no-extensions/no-MCP/no-trust，并新增工具白名单；
+      每条 pi bash 命令写安全审计，命令先脱敏并附 hash。升级预算只做 M3 地基，未接入路由。
+    </p>
+    <div class="meta-row">
+      <span>状态：M2 代码完成</span>
+      <span>测试：210 项通过（M2 新增 8 项）</span>
+      <span>架构：v61 · Cost &amp; Security M2</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>pi_usage_events</code> 表和 <code>PiUsageStore</code>：每条记录归因 <code>user_id</code>、<code>conversation_id</code>、session、provider/model、input/output/cache/total tokens、provider cost 和状态；不保存 prompt 或模型输出。</li>
+      <li><code>PiAgentManager</code> 在发送前检查 24 小时窗口 token/cost 配额，用 KB 同款 token estimator 估算 prompt；发送前再套 v60 <code>TokenBudget</code>，预留 prompt + output reserve。</li>
+      <li>完成后将 provider usage 或 fallback 估算入库，然后复检窗口配额；即使本次完成后越过上限，也已如实计费入库，后续 run 会被阻断。</li>
+      <li>配额不足和 run 预算超限分别返回 <code>pi_quota_blocked</code> / <code>pi_budget_blocked</code> 的 AgentResult，状态提示“未发送到模型”或“已停止”，不触发 mini/tool fallback。</li>
+      <li>新增 escalation budget API：<code>request_escalation_budget</code> 每会话最多一次，默认追加 100,000 tokens；不清零已耗用量，只扩大窗口上限。这是 M3 动态升级的预算地基。</li>
+      <li>权限画像默认 <code>--tools read,edit,write,bash</code>，同时保留 <code>--no-approve</code>、<code>--no-extensions</code>、<code>--no-mcp</code>、<code>--no-skills</code>、<code>--no-prompt-templates</code>、<code>--no-context-files</code>；空白名单显式 <code>--no-tools</code>。</li>
+      <li>每条 <code>toolName=bash</code> 的 <code>tool_execution_start</code> 写 <code>pi_bash_command</code> 审计。命令先脱敏 <code>sk/API_KEY/TOKEN/Bearer</code> 模式，再保存截断命令、SHA-256 和 tool call id。</li>
+      <li>新增 admin <code>/api/admin/pi/usage</code> 与用户 <code>/api/pi/usage</code>；admin 面板新增 24h 用户 runs/tokens/cost 表和工具/上限摘要。member 不能访问 admin aggregate。</li>
+      <li>默认限额：窗口 24h、500,000 tokens、¥1；单 run 120,000 tokens、output reserve 4,000；升级最多 1 次、追加 100,000 tokens。0 显式关闭对应限制。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验收自查</h2>
+    <pre class="record-pre">usage persistence:
+  completed run → pi_usage_events(user_id, conversation_id, session, tokens, cost) ✓
+  provider usage preferred; text-only fallback estimated ✓
+
+quota:
+  preflight projected block before client.prompt ✓
+  post-run persist + re-check blocks next run ✓
+  v60 TokenBudget run reserve/stop mapped to graceful result ✓
+  escalation extra_tokens accumulate without resetting usage ✓
+
+permission / audit:
+  tool whitelist rendered as --tools ✓
+  empty whitelist rendered as --no-tools ✓
+  extensions/MCP/skills/context files remain disabled ✓
+  bash command audit redaction + hash + tool_call_id ✓
+
+admin:
+  /api/admin/pi/usage aggregates per user ✓
+  /api/pi/usage returns own summary/recent ✓
+  admin panel usage table + limits visible ✓
+  member access to admin endpoint = 403 ✓</pre>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>真实容器注入演练仍未执行；本环境没有 Apple Container CLI，权限画像只能做参数和 fake exec 断言。</li>
+      <li>pi 目前未灰度非 admin；工具链仍保留 read/edit/write/bash，真正的文件写入风险要等容器注入验收后再评估。</li>
+      <li>成本使用 pi/provider 返回值；跨 provider 的统一计价、折扣和缓存费率策略还没有落地。</li>
+      <li>升级预算 API 未被 mini/AgentRunner 动态路由调用；M3 才做 <code>ESCALATE:</code>、6-step 和 token threshold 升级。</li>
+      <li>审计脱敏只覆盖常见 key/token/password/Bearer 形态；如果用户在命令中硬编码非标记形式的 secret，无法静态保证完全识别。</li>
+      <li>usage estimate 在 provider 不给 usage 时只能近似；真实账单仍以 provider usage/账单为准。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>窗口 quota 用本地入库时区字符串比较；应用时钟回拨会短暂影响 cutoff。</li>
+      <li>run 预算使用 prompt estimate + output reserve，不使用完整 tokenizer；极端 provider usage 可能超出估算但仍会被完成后复检捕获。</li>
+      <li>bash audit 命令可能包含用户数据，已做常见 secret 脱敏与截断，但审计保留本身需要 admin 权限边界。</li>
+      <li>工具白名单包含 bash；在真实容器验收完成前不应把 admin-only 默认改成用户开放。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 210 tests ... OK
+
+覆盖新增：
+- PiUsageStore record/window/per-user aggregate/quota projection
+- manager preflight block，completed usage persist + next-run block
+- escalation budget one-shot accumulation
+- bash audit redaction/hash/tool_call_id
+- quota/run-budget AgentResult graceful block
+- admin/member pi usage API
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>M3：实现 mini <code>ESCALATE:</code>、LimitsExceeded 和 token threshold 升级协议；调用 M2 escalation budget 并生成交接包。</li>
+      <li>M3：<code>MiniAgentImplementer</code> 抽出 <code>ImplementerBackend</code>，pi selfiter 后端先 stub。</li>
+      <li>Rex 容器环境：真实注入演练、bash audit 采样、idle/容器回收后的 quota 与 session resume。</li>
+      <li>后续：成本报表按 provider/model 聚合，并把 audit prune 与安全保留期策略区分开。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-pi-cost-security-m2.svg" alt="v61 M2 pi cost and security architecture" />
+      <figcaption>v61 M2：用户窗口配额 + v60 run TokenBudget 双层拦截；usage 按用户入库，bash 命令脱敏审计。</figcaption>
+    </figure>
+  </section>
+</article>

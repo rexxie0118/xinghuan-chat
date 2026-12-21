@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-09",
+      "title": "pi M2：用户级成本计量、配额硬拦截与 bash 审计",
+      "date": "2026-12-21",
+      "summary": "pi usage 按用户/会话入库；窗口配额与 v60 run TokenBudget 双层拦截，超限优雅拒绝；工具白名单与 bash 脱敏审计落库，admin 面板可见消耗。",
+      "record": "iterations/2026-12-21-09.html",
+      "diagrams": [
+        "architecture/2026-12-21-pi-cost-security-m2.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-08",
       "title": "pi 常驻进程 M1：容器 exec 适配、SSE 流式与生命周期",
       "date": "2026-12-21",
@@ -1074,6 +1084,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-resident-m1.svg",
       "note": "admin-only resident pi manager + container exec adapter + SSE mapping；真实 Apple 部署待环境验收。"
+    },
+    {
+      "id": "2026-12-21-v61-m2",
+      "label": "v61 M2 · Cost & Security",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-pi-cost-security-m2.svg",
+      "note": "per-user usage + quota hard stop + tool whitelist + redacted bash audit；escalation budget groundwork。"
     }
   ]
 }
