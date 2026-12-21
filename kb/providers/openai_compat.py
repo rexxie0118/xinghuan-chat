@@ -43,6 +43,7 @@ class OpenAICompatProvider:
         self.batch_size = max(1, batch_size)
         self._dim = embedding_dim
         self.chat_extra: dict[str, Any] = dict(chat_extra or {})
+        self._last_chat_usage: dict[str, int] | None = None
 
     # ------------------------------------------------------------ 基础 HTTP
 
@@ -65,9 +66,18 @@ class OpenAICompatProvider:
                     body = exc.read().decode("utf-8", "replace")[:400]
                 except Exception:  # noqa: BLE001 - 读取失败不应掩盖原始错误
                     pass
-                last_err = ProviderError(f"HTTP {exc.code} {url}: {body}")
+                last_err = ProviderError(
+                    f"HTTP {exc.code} {url}: {body}", status_code=exc.code
+                )
                 if exc.code in (408, 409, 429) or exc.code >= 500:
-                    time.sleep(min(8.0, 0.8 * 2**attempt))
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    delay = min(8.0, 0.8 * 2**attempt)
+                    if exc.code == 429 and retry_after:
+                        try:
+                            delay = min(8.0, max(0.0, float(retry_after)))
+                        except ValueError:
+                            pass
+                    time.sleep(delay)
                     continue
                 raise last_err from exc
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
@@ -136,6 +146,7 @@ class OpenAICompatProvider:
                 raise
             payload.pop("response_format", None)
             resp = self._post("/chat/completions", payload)
+        self._last_chat_usage = self._normal_usage(resp.get("usage"))
         choices = resp.get("choices") or []
         if not choices:
             raise ProviderError(f"chat 返回为空：{json.dumps(resp)[:300]}")
@@ -146,6 +157,22 @@ class OpenAICompatProvider:
                 part.get("text", "") for part in content if isinstance(part, dict)
             )
         return (content or "").strip()
+
+    @staticmethod
+    def _normal_usage(raw: Any) -> dict[str, int] | None:
+        if not isinstance(raw, dict):
+            return None
+        usage: dict[str, int] = {}
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = raw.get(name)
+            if isinstance(value, int):
+                usage[name] = value
+        return usage or None
+
+    def take_last_chat_usage(self) -> dict[str, int] | None:
+        usage = self._last_chat_usage
+        self._last_chat_usage = None
+        return usage
 
     def complete_with_tools(
         self,
@@ -165,6 +192,7 @@ class OpenAICompatProvider:
             "tool_choice": tool_choice,
         }
         resp = self._post("/chat/completions", payload)
+        self._last_chat_usage = self._normal_usage(resp.get("usage"))
         choices = resp.get("choices") or []
         if not choices:
             raise ProviderError(f"chat 返回为空：{json.dumps(resp)[:300]}")
