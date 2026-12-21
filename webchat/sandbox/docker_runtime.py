@@ -30,6 +30,7 @@ class ContainerInfo:
     image: str
     state: str = "missing"
     container_id: str = ""
+    container_user: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
@@ -39,6 +40,7 @@ class ContainerInfo:
             "image": self.image,
             "state": self.state,
             "container_id": self.container_id,
+            "container_user": self.container_user,
         }
 
 
@@ -144,6 +146,7 @@ class DockerContainerRuntime:
             image=str((item.get("Config") or {}).get("Image") or self.image),
             state=str((item.get("State") or {}).get("Status") or "unknown"),
             container_id=str(item.get("Id") or name),
+            container_user=str((item.get("Config") or {}).get("User") or ""),
         )
 
     def ensure(
@@ -161,6 +164,14 @@ class DockerContainerRuntime:
             "chown -R pi:pi /workspace && exec gosu pi sleep infinity",
         ]
         current = self.info(key)
+        # Earlier builds created the container with --user 10001:10001. That
+        # user also applied to init, so chown could not prepare the volume.
+        # Re-create such stale containers; new runs always init as root and the
+        # image's gosu command drops to pi. RPC exec keeps --user 10001:10001.
+        if current.container_user:
+            if current.state not in {"missing", "unknown"}:
+                self._run(["rm", "--force", current.container_id or current.name], timeout=60)
+            current = self.info(key)
         if current.state == "running":
             return current
         self.ensure_volume(volume)

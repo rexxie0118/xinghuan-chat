@@ -12,6 +12,8 @@ class FakeDockerCLI:
     def __init__(self):
         self.volumes: set[str] = set()
         self.containers: dict[str, dict] = {}
+        self.run_calls: list[list[str]] = []
+        self.rm_calls: list[list[str]] = []
         self.exec_calls: list[list[str]] = []
         self.next_exec = (0, "", "")
 
@@ -36,6 +38,7 @@ class FakeDockerCLI:
                 return self.result(args, 1, "[]", "No such object")
             return self.result(args, 0, json.dumps([item]))
         if args[:1] == ["run"]:
+            self.run_calls.append(args)
             values = {}
             for index, value in enumerate(args):
                 if value in {"--name", "--label"}:
@@ -48,9 +51,10 @@ class FakeDockerCLI:
             self.containers[values["name"]] = {
                 "Id": "docker-id-123",
                 "State": {"Status": "running"},
-                "Config": {"Image": args[args.index("xinghuan/pi-agent:1.9.1-node22-bookworm")]}
-                if False
-                else {"Image": "xinghuan/pi-agent:1.9.1-node22-bookworm"},
+                "Config": {
+                    "Image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
+                    "User": "",
+                },
             }
             return self.result(args, 0, values["name"])
         if args[:1] == ["start"]:
@@ -64,6 +68,7 @@ class FakeDockerCLI:
                     item["State"]["Status"] = "exited"
             return self.result(args)
         if args[:2] == ["rm", "--force"]:
+            self.rm_calls.append(args)
             target = args[2]
             self.containers = {
                 name: item for name, item in self.containers.items()
@@ -109,9 +114,34 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertEqual(info.state, "running")
         self.assertEqual(info.container_id, "docker-id-123")
         self.assertTrue(any(name.startswith("xh-pi-vol-") for name in cli.volumes))
-        # No direct run args retained by fake, but a second ensure is a no-op.
+        # The image init runs as root, chowns the volume, then gosu drops to pi.
         second = runtime.ensure("user:u1")
         self.assertEqual(second.state, "running")
+        self.assertEqual(len(cli.run_calls), 1)
+        self.assertNotIn("--user", cli.run_calls[0])
+
+    def test_ensure_recreates_stale_container_with_container_level_user(self):
+        from webchat.sandbox.docker_runtime import DockerContainerRuntime
+
+        cli = FakeDockerCLI()
+        name, volume = DockerContainerRuntime.names_for("user:legacy")
+        cli.volumes.add(volume)
+        cli.containers[name] = {
+            "Id": "legacy-id",
+            "State": {"Status": "exited"},
+            "Config": {
+                "Image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
+                "User": "10001:10001",
+            },
+        }
+        runtime = DockerContainerRuntime(self.settings(), runner=cli)
+        info = runtime.ensure("user:legacy")
+
+        self.assertEqual(info.state, "running")
+        self.assertEqual(info.container_user, "")
+        self.assertEqual(len(cli.run_calls), 1)
+        self.assertNotIn("--user", cli.run_calls[0])
+        self.assertEqual(cli.rm_calls, [["rm", "--force", "legacy-id"]])
 
     def test_stop_delete_and_exec(self):
         from webchat.sandbox.docker_runtime import DockerContainerRuntime
