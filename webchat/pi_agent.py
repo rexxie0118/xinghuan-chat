@@ -656,7 +656,11 @@ class PiAgentManager:
                 return entry
             factory = self._external_client_factory or self._default_client_factory
             client = factory(user_id, conversation_id)
-            client.start()
+            try:
+                client.start()
+            except Exception:
+                client.close(force=True)
+                raise
             entry = ManagedPiSession(client=client, last_active=time.time())
             self._sessions[key] = entry
             return entry

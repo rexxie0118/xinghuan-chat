@@ -61,6 +61,7 @@ from .sandbox.apple_runtime import AppleContainerRuntime, ContainerRuntimeError
 from .sandbox.apple_pool import AppleContainerPool
 from .sandbox.apple_network import network_policy
 from .container_workspaces import ContainerWorkspaceService, RuntimeReaper
+from .pi_agent import PiAgentIdleReaper, PiAgentManager
 from .tools import ToolError, build_tool_registry
 from .websearch import register_web_tools
 from .user_memory import MemoryConflict, UserMemoryService
@@ -331,7 +332,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             semantic_judge = LLMSemanticJudge(judge_service.provider.chat)
             LOG.info("semantic memory merge enabled (LLM judge)")
     memory_store = UserMemoryService(settings.db_path, semantic_judge=semantic_judge)
-    runner = AgentRunner(settings, sandbox, tools, memory_store=memory_store)
+    pi_agent_manager = PiAgentManager(
+        settings,
+        workspace_service=workspace_service,
+        runtime=container_runtime,
+    )
+    runner = AgentRunner(
+        settings,
+        sandbox,
+        tools,
+        memory_store=memory_store,
+        pi_agent_manager=pi_agent_manager,
+    )
     kernel = AgentKernel(settings, runner)
     plugin_host = load_plugin_host(
         settings, kernel, tools, services={"tools": tools}
@@ -388,6 +400,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         LOG.info("星环 Chat ready at %s", settings.db_path)
         reaper_task = None
         reaper_stop = None
+        pi_reaper_task = None
+        pi_reaper_stop = None
         memory_stop = asyncio.Event()
         memory_task = asyncio.create_task(memory_consolidation_loop(memory_stop))
         if container_pool is not None:
@@ -411,11 +425,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 settings.runtime_idle_delete_seconds,
                 settings.runtime_idle_purge_seconds,
             )
+        if settings.pi_agent_enabled:
+            pi_reaper_stop = asyncio.Event()
+            pi_reaper = PiAgentIdleReaper(
+                pi_agent_manager,
+                interval_seconds=settings.runtime_reap_interval,
+            )
+            pi_reaper_task = asyncio.create_task(pi_reaper.run(pi_reaper_stop))
+            LOG.info(
+                "pi agent idle reaper started: close=%ss",
+                settings.pi_agent_idle_close_seconds,
+            )
         try:
             yield
         finally:
             if reaper_stop is not None:
                 reaper_stop.set()
+            if pi_reaper_stop is not None:
+                pi_reaper_stop.set()
             memory_stop.set()
             if memory_task is not None:
                 memory_task.cancel()
@@ -429,6 +456,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await reaper_task
                 except (asyncio.CancelledError, Exception):
                     pass
+            if pi_reaper_task is not None:
+                pi_reaper_task.cancel()
+                try:
+                    await pi_reaper_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            pi_agent_manager.close()
             tools.close()
             oidc_client.close()
             if container_pool is not None:
@@ -449,6 +483,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.container_runtime = container_runtime
     app.state.container_pool = container_pool
     app.state.workspace_service = workspace_service
+    app.state.pi_agent_manager = pi_agent_manager
     app.state.active_runs = active_runs
     app.state.gate = gate
     app.state.user_memory = memory_store
@@ -548,6 +583,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "max_steps": settings.mini_agent_max_steps,
                 "max_total_tokens": settings.mini_agent_max_total_tokens,
             },
+            "pi_agent": pi_agent_manager.status(),
             "agent_enabled": settings.agent_enabled,
             "agent_engine": "external" if settings.agent_enabled else "local",
             "sandbox": settings.sandbox,
@@ -1891,6 +1927,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         kb=service,
                         imported_agent=imported_agent,
                         on_status=status,
+                        on_event=emit,
                         live=payload.live,
                         cancel_token=cancel_token,
                     )

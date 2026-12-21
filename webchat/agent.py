@@ -113,11 +113,13 @@ class AgentRunner:
         sandbox: SandboxRunner,
         tool_registry: ToolRegistry | None = None,
         memory_store: UserMemoryService | None = None,
+        pi_agent_manager: Any | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
         self.tool_registry = tool_registry
         self.memory_store = memory_store
+        self.pi_agent_manager = pi_agent_manager
         self.plugin_host = None
         self.hooks: HookBus | None = None
         self.hook_context: HookContext | None = None
@@ -165,6 +167,7 @@ class AgentRunner:
         kb: KnowledgeService,
         imported_agent: ImportedAgent | None = None,
         on_status: StatusFn | None = None,
+        on_event: Callable[[str, dict[str, Any]], None] | None = None,
         live: bool = False,
         cancel_token: CancellationToken | None = None,
     ) -> AgentResult:
@@ -357,6 +360,19 @@ class AgentRunner:
 
         if (mode == "agent" or live) and imported_agent is None:
             self._check_cancel(cancel_token)
+            pi_result = self._run_pi_agent(
+                question=question,
+                result=result,
+                history=history,
+                memories=memories,
+                user=user,
+                conversation=conversation,
+                status=status,
+                on_event=on_event,
+                cancel_token=cancel_token,
+            )
+            if pi_result is not None:
+                return pi_result
             if self.settings.mini_agent_enabled:
                 mini_result = self._run_mini_loop(
                     question=question,
@@ -597,6 +613,7 @@ class AgentRunner:
             cancel_token=cancel_token,
             on_status=status,
         )
+
         warnings: list[str] = []
         if mini.exit_status != "Submitted":
             warnings.append(f"mini agent 提前结束：{mini.exit_status}")
@@ -625,6 +642,138 @@ class AgentRunner:
             },
         )
 
+    def _run_pi_agent(
+        self,
+        *,
+        question: str,
+        result: dict[str, Any],
+        history: list[dict[str, str]],
+        memories: list[dict[str, Any]],
+        user: dict[str, Any],
+        conversation: dict[str, Any],
+        status: StatusFn,
+        on_event: Callable[[str, dict[str, Any]], None] | None,
+        cancel_token: CancellationToken | None,
+    ) -> AgentResult | None:
+        """Route an eligible admin agent request to the resident pi engine."""
+        manager = self.pi_agent_manager
+        if (
+            manager is None
+            or not getattr(self.settings, "pi_agent_enabled", False)
+            or result.get("hits") is None
+        ):
+            return None
+        if getattr(self.settings, "pi_agent_admin_only", True) and user.get("role") != "admin":
+            return None
+
+        prompt_blocks = [f"用户问题：{question}"]
+        if history:
+            history_text = "\n".join(
+                f"{'用户' if item.get('role') == 'user' else '助手'}："
+                + " ".join(str(item.get("content") or "").split())[:500]
+                for item in history[-6:]
+                if item.get("content")
+            )
+            if history_text:
+                prompt_blocks.append("对话历史：\n" + history_text)
+        evidence_lines: list[str] = []
+        for index, hit in enumerate((result.get("hits") or [])[:4], 1):
+            text = " ".join(str(hit.get("text") or "").split())[:700]
+            if text:
+                evidence_lines.append(f"[{index}] 《{hit.get('doc_title', '')}》 {text}")
+        if evidence_lines:
+            prompt_blocks.append(
+                "知识库证据（可能相关，不要伪造引用）：\n" + "\n".join(evidence_lines)
+            )
+        if memories:
+            memory_lines = [
+                f"- [{item.get('kind', 'fact')}] {item.get('content', '')}"
+                for item in memories[:3]
+                if item.get("content")
+            ]
+            if memory_lines:
+                prompt_blocks.append("用户长期记忆（背景参考）：\n" + "\n".join(memory_lines))
+        prompt_blocks.append("请用中文简洁、准确地回答。不要执行破坏性命令。")
+        prompt = "\n\n".join(prompt_blocks)
+
+        delta_index = 0
+
+        def forward_pi_event(record: dict[str, Any]) -> None:
+            nonlocal delta_index
+            if on_event is None:
+                return
+            kind = record.get("type")
+            if kind == "message_update":
+                nested = record.get("assistantMessageEvent")
+                if isinstance(nested, dict) and nested.get("type") == "text_delta":
+                    delta = nested.get("delta")
+                    if isinstance(delta, str) and delta:
+                        on_event("delta", {"text": delta, "index": delta_index})
+                        delta_index += 1
+            elif kind in {"tool_execution_start", "tool_execution_update", "tool_execution_end"}:
+                tool_name = str(record.get("toolName") or "tool")
+                on_event(
+                    "status",
+                    {"title": "pi 正在执行工具", "detail": tool_name},
+                )
+            elif kind == "agent_settled":
+                on_event(
+                    "status",
+                    {
+                        "title": "pi 完成",
+                        "detail": "aborted" if record.get("aborted") else "已等待到 settled",
+                    },
+                )
+
+        status("切换 pi Agent", "使用常驻 pi 进程处理本次请求")
+        started = time.perf_counter()
+        try:
+            run = manager.run_prompt(
+                user_id=str(user.get("id") or ""),
+                conversation_id=str(conversation.get("id") or ""),
+                prompt=prompt,
+                on_event=forward_pi_event,
+            )
+        except Exception as exc:  # noqa: BLE001 - fall through to the existing chain
+            status("pi 不可用", "回退到现有 agent 引擎")
+            LOG.warning("pi agent failed: %s", exc)
+            return None
+        self._check_cancel(cancel_token)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        warnings: list[str] = []
+        if run.aborted:
+            warnings.append("pi run 被 abort")
+        if not run.text:
+            warnings.append("pi 没有返回文本，已回退到现有 agent 引擎")
+            return None
+        trace = [
+            _step(
+                "pi 常驻 Agent",
+                f"session={run.session_id} · {duration_ms}ms",
+                kind="agent",
+                duration_ms=duration_ms,
+                data={
+                    "session_id": run.session_id,
+                    "session_file": run.session_file,
+                    "usage": run.usage.public() if run.usage else {},
+                },
+            )
+        ]
+        return AgentResult(
+            answer=run.text,
+            citations=[],
+            trace=trace,
+            engine="pi-rpc",
+            mode="agent",
+            warnings=warnings,
+            meta={
+                "answer_mode": "pi_agent",
+                "session_id": run.session_id,
+                "session_file": run.session_file,
+                "token_usage": run.usage.public() if run.usage else {},
+                "kb_id": getattr(result.get("kb"), "id", "") if hasattr(result.get("kb"), "id") else "",
+            },
+        )
     def _run_tool_loop(
         self,
         *,
