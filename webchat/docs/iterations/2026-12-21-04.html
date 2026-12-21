@@ -1,0 +1,102 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-04</div>
+    <h1>自主迭代闭环首跑：星环自己完成了 P1 任务</h1>
+    <p class="lede">
+      GLM 驱动 MiniAgentImplementer + selfiter 五闸门轨道 + 冒烟，星环首次
+      自主实现 backlog 任务「中文 KB 检索评测 v1」：两次失败后修正轨道，
+      第三跑 5 步完成、门禁 176 项全绿、合并进 main。评测基线同时暴露
+      了知识库路由与文档覆盖问题。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：176 项通过</span>
+      <span>架构：v58</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>三次跑的完整过程</h2>
+    <pre class="record-pre">v1 失败：glm-4.6 思考模式烧尽 max_tokens → 空回复 → RepeatedFormatError
+  修复：provider.chat_extra={"thinking":disabled} + mini 循环 3000 tokens
+v2 失败：模型在循环里跑全量套件（门禁环境外）→ 嵌套轨道测试
+  + 并发 sqlite → disk I/O error 连环 → 14 步耗尽
+  修复：指令改为"只跑自己的测试文件"+ 禁止 git 写操作
+v3 成功：5 步完成（写模块→写测试→跑测试→FINAL）
+  门禁 176 项全绿 → commit selfiter/kb-cn-eval-v3 → 人工审核通过 → 合并 main</pre>
+  </section>
+
+  <section>
+    <h2>星环自己写了什么</h2>
+    <ul>
+      <li><code>webchat/evals_kb_cn.py</code>：10 条中文企业制度评测样例（年假/报销/考勤/入职/会议室/远程/转正/调休）+ evaluate()（hit/rank/MRR/hit_rate）。</li>
+      <li><code>webchat/tests/test_evals_kb_cn.py</code>：4 个用例（全中/次位/MRR=0.5/未命中），fake retriever 不依赖真实库。</li>
+      <li>额外加分：主动补了 <code>webchat/tests/__init__.py</code>。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>评测基线（工具立即产生洞察）</h2>
+    <pre class="record-pre">hr  知识库: hit_rate=0.8  mrr=0.75（8/10，缺会议室预定/加班调休文档）
+common    : hit_rate=0.2
+engineering: hit_rate=0.2
+product   : hit_rate=0.0（HR 类查询本来就不属于这里 → 部门隔离在起作用）
+
+两个真实发现：
+1. 产品部用户问 HR 问题默认落产品库 → 全灭（路由策略待优化）
+2. 公共知识库缺 HR 高频制度文档 → 跨部门查询命中率低</pre>
+  </section>
+
+  <section>
+    <h2>端到端对话验证（GLM 接管后）</h2>
+    <pre class="record-pre">mini agent（产品库默认路由）问年假 → 正确弃答 + 通用知识提示 ✓
+rag 显式 hr 知识库 → 正确引用 [1,2]：第一年 10 天/满三年 12/满五年 15，
+  未休延至次年 3-31，并指出两份文档表述差异 ✓</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>自主实现的指令敏感：任务规格越明确成功率越高；指令工程是新的"编程"。</li>
+      <li>mini 循环内禁止跑全量套件（嵌套轨道无 GATE_ENV 保护）——已写进实现者提示。</li>
+      <li>mock 向量下 hit_rate 0.8 主要靠 FTS；真向量恢复后预期更高。</li>
+      <li>每次自主跑消耗 GLM chat 额度（本次 3 跑约 30 次调用）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>知识库路由：跨部门高频问题默认落 common 或智能路由。</li>
+      <li>补 common 库的 HR 高频制度文档；补 HR 库会议室/调休文档。</li>
+      <li>恢复真向量后重跑基线对比（评测的价值就在这里）。</li>
+      <li>自主跑的配额控制（每任务 max API calls / 成本上限）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-autonomous-loop.svg" alt="v58 autonomous loop" />
+      <figcaption>v58：自主迭代闭环首跑成功。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">16 个已完成里程碑，5 个待办；本次由星环自主实现（人工审核合并）。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status done">已完成（星环自主实现）</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>

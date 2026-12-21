@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-04",
+      "title": "自主迭代闭环首跑：星环自己完成了 P1 任务",
+      "date": "2026-12-21",
+      "summary": "GLM×mini 循环×selfiter 轨道串通；两次失败修复后 5 步完成评测工具，基线暴露路由与文档覆盖问题。",
+      "record": "iterations/2026-12-21-04.html",
+      "diagrams": [
+        "architecture/2026-12-21-autonomous-loop.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-03",
       "title": "接入 GLM：混合 provider（真实 chat + mock 向量降级）",
       "date": "2026-12-21",
@@ -989,6 +999,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-glm-hybrid.svg",
       "note": "GLM chat + mock 向量混合 provider。"
+    },
+    {
+      "id": "2026-12-21-v58",
+      "label": "v58 · Autonomous Loop",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-autonomous-loop.svg",
+      "note": "首个自主完成的 backlog 任务 + 检索评测基线。"
     }
   ]
 }
