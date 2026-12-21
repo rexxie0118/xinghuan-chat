@@ -1921,6 +1921,15 @@ html[data-theme="light"] .execution pre { background: #171c27; color: #d5deec; }
 .admin-save { height: 29px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); font-size: 9px; }
 .admin-save:hover { border-color: rgba(140,166,255,.4); background: var(--accent-soft); }
 .admin-note { margin-top: 12px; color: var(--faint); font-size: 9px; line-height: 1.6; }
+.admin-usage { margin-top: 14px; }
+.admin-section-title { font-size: 10px; font-weight: 700; letter-spacing: .08em; color: var(--accent); }
+.admin-usage-table { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.admin-usage-row {
+  display: grid; grid-template-columns: minmax(120px, 1.3fr) .7fr .9fr .8fr;
+  gap: 8px; padding: 8px 10px; font-size: 9.5px; color: var(--text);
+}
+.admin-usage-row.head { color: var(--faint); background: var(--bg-soft); font-weight: 700; }
+.admin-usage-row + .admin-usage-row { border-top: 1px solid var(--line); }
 @media (max-width: 680px) {
   .admin-user { grid-template-columns: 1fr 1fr; }
   .admin-user-id { grid-column: 1 / -1; }

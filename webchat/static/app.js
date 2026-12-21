@@ -2740,6 +2740,7 @@
       </div>
       <div class="admin-body">
         <div class="admin-list"></div>
+        <div class="admin-usage"></div>
         <p class="admin-note">admin 可见全部部门；manager/member 默认只看本部门。修改后用户下次请求生效。</p>
       </div>`;
     root.append(card);
@@ -2774,11 +2775,38 @@
 
     async function refresh() {
       try {
-        const data = await api("/api/admin/users");
+        const [data, usage] = await Promise.all([
+          api("/api/admin/users"),
+          api("/api/admin/pi/usage?window_seconds=86400&limit=50"),
+        ]);
         render(data.users || []);
+        renderUsage(usage);
       } catch (err) {
         list.innerHTML = `<div class="connector-empty">${escapeHtml(err.message)}</div>`;
       }
+    }
+
+    function renderUsage(usage) {
+      const target = card.querySelector(".admin-usage");
+      if (!target) return;
+      const rows = usage.users || [];
+      const settings = usage.settings || {};
+      target.innerHTML = `
+        <div class="admin-section-title">pi 用量（24h）</div>
+        ${rows.length ? `
+          <div class="admin-usage-table">
+            <div class="admin-usage-row head"><span>用户</span><span>Runs</span><span>Tokens</span><span>成本</span></div>
+            ${rows.map((row) => `
+              <div class="admin-usage-row">
+                <span>${escapeHtml(row.user_id)}</span>
+                <span>${Number(row.runs || 0)}</span>
+                <span>${Number(row.total_tokens || 0)}</span>
+                <span>¥${Number(row.cost_total || 0).toFixed(4)}</span>
+              </div>`).join("")}
+          </div>
+        ` : '<p class="admin-note">窗口内暂无 pi 用量。</p>'}
+        <small class="admin-note">上限：${Number(settings.max_total_tokens_per_window || 0)} tokens · ¥${Number(settings.max_cost_per_window_cny || 0).toFixed(2)} · 工具：${escapeHtml(settings.tools || "none")}</small>
+      `;
     }
 
     list.addEventListener("click", async (event) => {
