@@ -87,7 +87,7 @@ class PopenPiProcess:
         popen_env: dict[str, str] | None = None,
     ) -> None:
         try:
-            self._proc = (popen_factory or subprocess.Popen)(
+            self._proc = subprocess.Popen(
                 argv,
                 cwd=cwd,
                 env=popen_env if popen_env is not None else env,
