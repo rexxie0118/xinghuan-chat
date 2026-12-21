@@ -1,0 +1,102 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-12</div>
+    <h1>本地 Embedder：macOS NaturalLanguage 词向量替换 mock 路径</h1>
+    <p class="lede">
+      v62 为检索增加完全本地的 macOS <code>NLEmbedding</code> 后端。实现实测后没有采用 Apple 句向量：
+      它在中文制度语料上区分度不足；改用 Apple 词向量并沿用现有中文单字/二元组 token 权重聚合。
+      DeepSeek chat 不变，<code>embedding_kind: macos-nl</code> 只替换 embedding 半边。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：233 项通过（新增 6 项）</span>
+      <span>架构：v62 · Local Embedder</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>kb/providers/macos_nl.py::AppleNLEmbedder</code>：懒加载 PyObjC NaturalLanguage、按语言加载 <code>NLEmbedding.wordEmbeddingForLanguage_</code>、返回 L2 normalized float32 向量。</li>
+      <li>中文配置做 BCP-47 归一：<code>zh</code>/<code>zh-CN</code> 映射到 <code>zh-Hans</code>；<code>zh-TW</code>/<code>zh-HK</code> 映射到 <code>zh-Hant</code>。请求不可用语言或模型时抛出明确 <code>ProviderError</code>，不静默伪造语义。</li>
+      <li>文本 token 复用 <code>kb.textutil.embed_tokens</code>：中文单字 + 二元组，英文/数字词；Apple token 向量带 8192 条上限缓存，降低批量摄取成本。空白或全 OOV 输入映射为确定性单位向量。</li>
+      <li>模型身份使用 <code>macos-nl-word-&lt;language&gt;-&lt;dim&gt;</code>；当前中文为 <code>macos-nl-word-zh-hans-300</code>。语言或 Apple 维度变化都会生成新模型 id，检索层会提示重建索引。</li>
+      <li>provider 工厂新增 <code>embedding_kind = macos-nl</code>（别名 <code>nl</code>/<code>macos</code>）和 <code>embedding_language</code>。OpenAI-compatible / hybrid 路径保留真实 chat，只替换本地向量。</li>
+      <li><code>kind: deepseek</code> 一等路径改为复用 <code>build_embedder</code>；默认仍为 mock，显式配置 <code>macos-nl</code> 后不再硬编码 mock。</li>
+      <li><code>requirements.txt</code> 增加 <code>pyobjc-framework-NaturalLanguage&gt;=10.0; sys_platform == "darwin"</code>；Linux 依赖集不变。测试用 fake embedding factory，不依赖真实模型或网络。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>方案取舍</h2>
+    <p>
+      Apple sentence embedding 在本机可加载且中文维度为 640，但原型显示严重各向异性：请假、报销、会议室等无关文本的 cosine 常大于 0.9，
+      现有 HR 评测 MRR 降到 0.7167。改为词向量聚合后，合成语义查询（休假/报销/会议室/远程）的期望文档都能排到首位，且保持零下载、零云调用。
+      这个取舍已写入代码 docstring 和架构图，避免后续只看“sentence embedding”字面就误改回去。
+    </p>
+  </section>
+
+  <section>
+    <h2>评测</h2>
+    <pre class="record-pre">隔离 worktree HR 语料：4 docs / 23 chunks / extraction disabled
+live service / main checkout 未改动
+
+mock-hash-256            dim 256  hit_rate 0.8000  mrr 0.8000
+macos-nl-word-zh-hans-300 dim 300  hit_rate 0.8000  mrr 0.7500
+
+per-case ranks:
+mock: 1 1 1 1 1 1 miss 1 1 miss
+nl:   1 1 1 2 1 1 miss 1 1 miss
+
+补充原型：sentence-640 hit_rate 0.8000 / mrr 0.7167
+合成语义 probe：词向量四个目标文档全部 rank 1</pre>
+    <p>
+      现有 10 条样例偏词法，且会议室（cn-007）和加班调休（cn-010）语料本身缺失，所以两者 hit_rate 都是 0.8；NL 在 cn-004 排到第 2。
+      本次验收重点不是提高这套旧指标，而是建立无云端成本的本地语义底座；后续应补语料并增加同义改写用例再评估路由。
+    </p>
+  </section>
+
+  <section>
+    <h2>迁移与风险</h2>
+    <ul>
+      <li>维度从 256 变为 300，模型 id 也变化。已有 KB 向量不会跨模型混合；切换后向量检索跳过并提示 <code>kb reindex --embeddings</code>，FTS/图谱兜底继续可用。</li>
+      <li><code>KnowledgeService</code> 在 NaturalLanguage 或目标语言模型不可用时会保留既有降级行为：warning + mock，不会阻断服务；但这属于显式 warning，不是静默伪装成本地 NL 成功。</li>
+      <li>Apple 词向量语义能力弱于 bge-small 类检索模型，中文分词仍是无外部依赖的 character/bigram 方案；需要更强召回时，ONNX embedder 可以继续接到同一 provider seam。</li>
+      <li>macOS 版本/平台可能影响模型可用性和维度；模型 id 已包含 dimension，实际部署切换前必须重建索引。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 233 tests ... OK
+
+新增覆盖：
+- fake Apple embedding 归一化、batch、语言/维度 model id
+- blank / all-OOV deterministic vector
+- missing model and invalid dimension ProviderError
+- hybrid provider: real chat + macos-nl embedding
+- deepseek first-class path honors embedding_kind
+- unknown embedding_kind fails without silent mock
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>切运行配置并重建 KB 后，用真实服务做一次检索/回答冒烟。</li>
+      <li>补充同义改写与跨部门路由评测，避免旧词法样例低估/高估本地语义收益。</li>
+      <li>评估 bge-small ONNX 是否作为可选高精度后端接入同一 seam。</li>
+      <li>KB 跨部门路由策略仍是独立待办。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-local-embedder-v62.svg" alt="v62 local embedder architecture" />
+      <figcaption>v62：ingest/query 走 Apple 本地词向量聚合；chat 仍是 DeepSeek，mock 保持离线默认。</figcaption>
+    </figure>
+  </section>
+</article>

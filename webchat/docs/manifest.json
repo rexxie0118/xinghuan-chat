@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-12",
+      "title": "本地 Embedder：macOS NaturalLanguage 词向量替换 mock 路径",
+      "date": "2026-12-21",
+      "summary": "实测排除区分度弱的 Apple 句向量，改用本地词向量 + 中文 bigram 聚合；hybrid 与 deepseek 路径可显式切 macos-nl，mock 默认保持兼容。",
+      "record": "iterations/2026-12-21-12.html",
+      "diagrams": [
+        "architecture/2026-12-21-local-embedder-v62.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-11",
       "title": "Docker runtime 适配：Intel Mac 下的 pi 常驻容器路径",
       "date": "2026-12-21",
@@ -1125,6 +1135,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-docker-m15.svg",
       "note": "Intel Mac/Colima target; Docker exec + volume + unprivileged pi image, fake-CLI verified."
+    },
+    {
+      "id": "2026-12-21-v62",
+      "label": "v62 · Local Embedder",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-local-embedder-v62.svg",
+      "note": "macOS NL word vectors stay local/free; DeepSeek chat unchanged. Model/dim switch requires KB reindex."
     }
   ]
 }

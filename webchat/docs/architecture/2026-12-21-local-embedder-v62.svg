@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 660" font-family="-apple-system, PingFang SC, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#566276"/></marker>
+    <marker id="stop" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#ff8494"/></marker>
+  </defs>
+  <rect width="1360" height="660" fill="#0a0e16"/>
+  <text x="40" y="44" fill="#e6ebf4" font-size="21" font-weight="700">v62 · Local Embedder — macOS NaturalLanguage word vectors</text>
+  <text x="40" y="70" fill="#7c899d" font-size="12">本地执行 · 零 API 成本 · 不改变 DeepSeek chat 路径</text>
+  <g><rect x="40" y="104" width="300" height="172" rx="10" fill="#111722" stroke="#8ca6ff" stroke-opacity=".6"/>
+    <text x="56" y="130" fill="#e6ebf4" font-size="14" font-weight="600">Ingest / Query text</text>
+    <text x="56" y="153" fill="#7c899d" font-size="10">normalize_text</text>
+    <text x="56" y="171" fill="#7c899d" font-size="10">Chinese chars + bigrams</text>
+    <text x="56" y="189" fill="#7c899d" font-size="10">English / numeric words</text>
+    <text x="56" y="207" fill="#7c899d" font-size="10">embed_tokens existing token weights</text>
+    <text x="56" y="231" fill="#566276" font-size="10">blank / all-OOV → deterministic unit vector</text>
+  </g>
+  <g><rect x="395" y="104" width="330" height="172" rx="10" fill="#111722" stroke="#6be2c0" stroke-opacity=".6"/>
+    <text x="411" y="130" fill="#e6ebf4" font-size="14" font-weight="600">AppleNLEmbedder</text>
+    <text x="411" y="153" fill="#7c899d" font-size="10">kb/providers/macos_nl.py</text>
+    <text x="411" y="171" fill="#7c899d" font-size="10">NLEmbedding.wordEmbeddingForLanguage_</text>
+    <text x="411" y="189" fill="#7c899d" font-size="10">language aliases: zh → zh-Hans, zh-TW → zh-Hant</text>
+    <text x="411" y="207" fill="#7c899d" font-size="10">bounded 8192-token vector cache</text>
+    <text x="411" y="231" fill="#6be2c0" font-size="10">zh-Hans dim 300 · L2 normalized float32</text>
+  </g>
+  <g><rect x="780" y="104" width="290" height="172" rx="10" fill="#111722" stroke="#566276" stroke-opacity=".7"/>
+    <text x="796" y="130" fill="#e6ebf4" font-size="14" font-weight="600">Provider identity</text>
+    <text x="796" y="153" fill="#7c899d" font-size="10">model = macos-nl-word-zh-hans-300</text>
+    <text x="796" y="171" fill="#7c899d" font-size="10">chat model unchanged: DeepSeek</text>
+    <text x="796" y="189" fill="#7c899d" font-size="10">mock hash remains default offline mode</text>
+    <text x="796" y="213" fill="#ff8494" font-size="10">model/dim switch requires KB reindex</text>
+  </g>
+  <g><rect x="1120" y="104" width="200" height="172" rx="10" fill="#111722" stroke="#8ca6ff" stroke-opacity=".45"/>
+    <text x="1136" y="130" fill="#e6ebf4" font-size="14" font-weight="600">Retriever fusion</text>
+    <text x="1136" y="153" fill="#7c899d" font-size="10">vector recall</text>
+    <text x="1136" y="171" fill="#7c899d" font-size="10">+ SQLite FTS</text>
+    <text x="1136" y="189" fill="#7c899d" font-size="10">+ graph / memory</text>
+    <text x="1136" y="213" fill="#7c899d" font-size="10">stale model warning, no crash</text>
+  </g>
+  <line x1="340" y1="190" x2="392" y2="190" stroke="#566276" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <line x1="725" y1="190" x2="777" y2="190" stroke="#566276" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <line x1="1070" y1="190" x2="1117" y2="190" stroke="#566276" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <g><rect x="40" y="316" width="610" height="212" rx="10" fill="#111722" stroke="#6be2c0" stroke-opacity=".5"/>
+    <text x="56" y="342" fill="#6be2c0" font-size="14" font-weight="600">Decision: word vectors, not sentence vectors</text>
+    <text x="56" y="366" fill="#7c899d" font-size="10">Sentence embedding loaded successfully, but showed severe anisotropy on this host.</text>
+    <text x="56" y="384" fill="#7c899d" font-size="10">Unrelated Chinese finance / leave / meeting docs often scored cosine > 0.9.</text>
+    <text x="56" y="402" fill="#7c899d" font-size="10">Its MRR dropped to 0.7167 on the existing 10-case HR eval.</text>
+    <text x="56" y="426" fill="#7c899d" font-size="10">Apple word vectors keep local semantic structure and remain free/offline.</text>
+    <text x="56" y="450" fill="#7c899d" font-size="10">Synthetic check: leave / expense / meeting / remote queries rank the intended doc first.</text>
+    <text x="56" y="474" fill="#7c899d" font-size="10">No cloud call, no downloaded artifact, no secret material.</text>
+    <text x="56" y="504" fill="#566276" font-size="10">Selector remains NLEmbedding.wordEmbeddingForLanguage_.</text>
+  </g>
+  <g><rect x="690" y="316" width="630" height="212" rx="10" fill="#111722" stroke="#566276" stroke-opacity=".7"/>
+    <text x="706" y="342" fill="#e6ebf4" font-size="14" font-weight="600">Evaluation and compatibility</text>
+    <text x="706" y="366" fill="#7c899d" font-size="10">Isolated worktree corpus; live service untouched.</text>
+    <text x="706" y="384" fill="#7c899d" font-size="10">mock-hash-256: hit_rate 0.80, MRR 0.8000</text>
+    <text x="706" y="402" fill="#6be2c0" font-size="10">macos-nl-word-zh-hans-300: hit_rate 0.80, MRR 0.7500</text>
+    <text x="706" y="426" fill="#7c899d" font-size="10">Existing corpus lacking meeting-room / overtime cases still misses cn-007 / cn-010.</text>
+    <text x="706" y="450" fill="#7c899d" font-size="10">Switching embedding_kind writes a new model id; old vectors are skipped with reindex warning.</text>
+    <text x="706" y="474" fill="#7c899d" font-size="10">DeepSeek first-class path honors embedding_kind; default stays mock for compatibility.</text>
+    <text x="706" y="498" fill="#ff8494" font-size="10">Mac-only dependency is marked sys_platform == darwin.</text>
+    <text x="706" y="516" fill="#7c899d" font-size="10">Unavailable locale/model raises actionable ProviderError.</text>
+  </g>
+  <g><rect x="40" y="556" width="1280" height="70" rx="10" fill="#111722" stroke="#8ca6ff" stroke-opacity=".4"/>
+    <text x="56" y="583" fill="#e6ebf4" font-size="13" font-weight="600">Configuration seam</text>
+    <text x="56" y="606" fill="#7c899d" font-size="10">provider.embedding_kind = macos-nl | nl | macos · provider.embedding_language = zh · no API key involved · full suite 233 green</text>
+  </g>
+  <text x="40" y="646" fill="#566276" font-size="11">v62 · 2026-12-21 · local embedder adapter and provider factory seam</text>
+</svg>
