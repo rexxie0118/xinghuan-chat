@@ -1,0 +1,93 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-07</div>
+    <h1>pi RPC PoC：跨进程 resume、事件与 usage 打通</h1>
+    <p class="lede">
+      v61 M0 只做最小 PoC，不接线 AgentRunner、不改容器运行拓扑。新增独立
+      <code>PiRpcClient</code>，用严格 JSONL 控制 pi 1.9.1；本地真实验证一次最小 DeepSeek prompt
+      与一次跨进程 resume，确认 <code>agent_settled</code>、delta、最终文本和 provider usage 可稳定提取。
+    </p>
+    <div class="meta-row">
+      <span>状态：M0 通过</span>
+      <span>测试：191 项通过（新增 7 项）</span>
+      <span>架构：v61 · PoC</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>webchat/pi_agent.py</code>：<code>PiRpcClient</code> 管理 <code>pi --mode rpc</code> 子进程，支持启动、<code>get_state</code>、prompt、事件收集和关闭；client 完全不继承或复用一次性 <code>SandboxRunner.run</code> / <code>RunRequest</code> 契约。</li>
+      <li>本地进程适配器按 LF 解帧并持续读取 stdout，避免把 Unicode line/paragraph separator 当作 JSONL 边界；stderr 只保留尾部诊断，stdout 留给协议。</li>
+      <li>启动参数默认最小权限：<code>--no-tools</code>、<code>--no-extensions</code>、<code>--no-mcp</code>、<code>--no-skills</code>、<code>--no-prompt-templates</code>、<code>--no-themes</code>、<code>--no-context-files</code>、thinking off；DeepSeek key 只继承进程环境，不写入参数或日志。</li>
+      <li><code>message_update.text_delta</code> 可拼出流式文本；<code>message_end</code> 的最终 assistant 文本优先；事件顶层和 assistant message 中的 <code>usage</code> 映射为 <code>PiUsage</code>（input/output/cache/total/cost/provider/model）。</li>
+      <li>fake pi 进程单测覆盖响应关联、delta/settled/usage、handled prompt、malformed JSONL、EOF/timeout、extension dialog 自动取消和非法 usage 字段。</li>
+      <li>真实 PoC：第一个进程提问「Reply with exactly OK. Do not use tools.」，关闭后用同一 <code>--session-id</code> 启动第二个进程追问原词；第二个进程回答「OK」，确认历史可续接。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>M0 验收证据</h2>
+    <pre class="record-pre">Pi: 1.9.1
+provider/model: deepseek / deepseek-chat
+first prompt:  text=OK · agent_settled ✓ · usage=465 tokens · ¥0.00061644
+restarted prompt: text=OK · agent_settled ✓ · usage=488 tokens · ¥0.00032014
+resumed request cache_read: 256 tokens
+session file: webchat/data/runs/pi/2026-12-21T09-02-53-923Z_m0-1221.jsonl
+resume memory: first answer appeared in second answer ✓
+protocol framing: JSONL strict LF ✓
+secret scan / files: key not present in protocol output, session data, docs or git ✓
+tests: 7 new PiRpcClient tests pass; full suite target 191</pre>
+    <p>两次真实调用合计约 ¥0.000937。session 文件位于 <code>webchat/data/</code>，已被 gitignore，不作为提交物。</p>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>未接线 <code>AgentRunner</code>，Web 用户目前仍走现有 mini / tool loop。</li>
+      <li>未实现容器内 persistent-process adapter、idle lifecycle、崩溃重启和 SSE 映射；这是 M1。</li>
+      <li>未实现 steer/abort 的公开 client 方法；M0 只保留协议异常与扩展对话框取消兜底。</li>
+      <li>未做用户配额入库和归因；当前 <code>PiUsage</code> 只是单次 run 的提取结果，跨 run 累计留给 M2。</li>
+      <li>未把 pi 开放给非 admin 用户；M0 没有新增运行时开关。</li>
+      <li>session resume 证据来自本机 <code>webchat/data/runs/pi</code>，容器卷挂载行为仍要在 M1 验证。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险 / 止损结论</h2>
+    <ul>
+      <li><strong>不触发止损</strong>：JSONL framing、<code>agent_settled</code> 和 usage 提取在两次真实调用中稳定。</li>
+      <li>客户端当前是同步阻塞 prompt API，适合 PoC；M1 需要事件回调和生命周期管理时再扩展，不把 RunRequest 塞进进程契约。</li>
+      <li>pi 的 usage 语义中 cache read 是 provider 计费口径的一部分；后续配额应统一累计 input/output/total，不把 cache 字段重复相加。</li>
+      <li>malformed JSONL、EOF、timeout 现在都抛出明确异常并停止当前调用；M1 才决定崩溃重启策略。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest webchat.tests.test_pi_agent -q
+Ran 7 tests ... OK
+
+.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 191 tests ... OK
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>M1：新增独立 persistent-process container adapter；session-dir 挂用户卷；实现 idle 回收、崩溃重启和 SSE 事件映射。</li>
+      <li>M1 admin e2e：web prompt → pi 流式回答 → idle 回收 → 第二次请求自动 resume。</li>
+      <li>M2：接入 v60 预算语义，把 PiUsage 归因到 user_id，配额与审计命令落库。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-pi-rpc-poc.svg" alt="v61 M0 pi RPC PoC architecture" />
+      <figcaption>v61 M0：PiRpcClient 与 pi RPC 进程直连并通过 resume/usage 验收；AgentRunner 仍未接线。</figcaption>
+    </figure>
+  </section>
+</article>

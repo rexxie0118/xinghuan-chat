@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-07",
+      "title": "pi RPC PoC：跨进程 resume、事件与 usage 打通",
+      "date": "2026-12-21",
+      "summary": "独立 PiRpcClient 用严格 JSONL 控制 pi 1.9.1；真实 DeepSeek 调用跨两个进程 resume 成功，agent_settled、delta 与 usage 稳定提取，M0 不触发止损。",
+      "record": "iterations/2026-12-21-07.html",
+      "diagrams": [
+        "architecture/2026-12-21-pi-rpc-poc.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-06",
       "title": "成本护栏：自主跑限额、低余额预检与 402/429 快速停止",
       "date": "2026-12-21",
@@ -1040,6 +1050,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-cost-guard.svg",
       "note": "自主 mini 循环单次 token 上限；DeepSeek 低余额阻断，429/402 快速停止。"
+    },
+    {
+      "id": "2026-12-21-v61-m0",
+      "label": "v61 M0 · pi RPC PoC",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-pi-rpc-poc.svg",
+      "note": "PiRpcClient 与 AgentRunner 解耦；pi session 跨进程 resume 与 usage 提取通过。"
     }
   ]
 }

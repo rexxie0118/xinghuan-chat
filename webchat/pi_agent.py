@@ -1,0 +1,466 @@
+"""Minimal JSONL RPC client for a resident pi coding-agent subprocess.
+
+This module intentionally owns its process lifecycle instead of reusing the
+one-shot ``SandboxRunner.run``/``RunRequest`` contract. That keeps the RPC
+process, event stream, and persistent session behavior independent from tool
+sandbox execution and makes it straightforward to add a container-specific
+process adapter in M1.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+
+PI_VERSION = "1.9.1"
+PI_SESSION_FORMAT = "pi-rpc-jsonl-1"
+
+
+class PiAgentError(RuntimeError):
+    """Base error for pi RPC integration."""
+
+
+class PiProcessError(PiAgentError):
+    """The pi subprocess exited or could not be started."""
+
+
+class PiTimeoutError(PiAgentError):
+    """A pi command or run did not finish in the configured time."""
+
+
+class PiProtocolError(PiAgentError):
+    """pi emitted malformed JSONL or an unexpected protocol response."""
+
+
+class PiProcess(Protocol):
+    """Minimum process contract used by :class:`PiRpcClient`."""
+
+    def write_line(self, line: str) -> None: ...
+
+    def read_line(self, timeout: float) -> str | None:
+        """Return one LF-delimited UTF-8 record, or ``None`` at EOF."""
+        ...
+
+    def is_running(self) -> bool: ...
+
+    def stderr_tail(self) -> str: ...
+
+    def close(self, *, force: bool = False) -> int: ...
+
+
+class LocalPiProcess:
+    """Local subprocess adapter. M1 will add a container adapter separately."""
+
+    def __init__(self, argv: list[str], *, cwd: str, env: dict[str, str]) -> None:
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+        except OSError as exc:
+            raise PiProcessError(f"无法启动 pi 进程：{exc}") from exc
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._stderr: deque[str] = deque(maxlen=40)
+        self._closed = False
+        self._start_reader()
+        self._start_stderr_reader()
+
+    def _start_reader(self) -> None:
+        assert self._proc.stdout is not None
+
+        def reader() -> None:
+            stream = self._proc.stdout
+            while True:
+                # BufferedReader.readline splits only on LF; Unicode line/paragraph
+                # separators therefore remain inside a JSON string, as required.
+                raw = stream.readline()
+                if not raw:
+                    self._lines.put(None)
+                    return
+                if raw.endswith(b"\n"):
+                    raw = raw[:-1]
+                if raw.endswith(b"\r"):
+                    raw = raw[:-1]
+                self._lines.put(raw.decode("utf-8", errors="replace"))
+
+        threading.Thread(target=reader, name="pi-rpc-stdout", daemon=True).start()
+
+    def _start_stderr_reader(self) -> None:
+        assert self._proc.stderr is not None
+
+        def reader() -> None:
+            stream = self._proc.stderr
+            for raw in iter(stream.readline, b""):
+                text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text:
+                    self._stderr.append(text)
+
+        threading.Thread(target=reader, name="pi-rpc-stderr", daemon=True).start()
+
+    def write_line(self, line: str) -> None:
+        if self._closed or self._proc.stdin is None:
+            raise PiProcessError("pi 进程 stdin 已关闭")
+        try:
+            self._proc.stdin.write((line + "\n").encode("utf-8"))
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise PiProcessError(f"pi 进程 stdin 写入失败：{exc}") from exc
+
+    def read_line(self, timeout: float) -> str | None:
+        try:
+            return self._lines.get(timeout=max(0.0, timeout))
+        except queue.Empty:
+            return None
+
+    def is_running(self) -> bool:
+        return not self._closed and self._proc.poll() is None
+
+    def stderr_tail(self) -> str:
+        return "\n".join(self._stderr)
+
+    def close(self, *, force: bool = False) -> int:
+        if self._closed:
+            return self._proc.poll() if self._proc.poll() is not None else 0
+        self._closed = True
+        if self._proc.stdin is not None:
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
+        if force:
+            self._proc.kill()
+        else:
+            self._proc.terminate()
+        try:
+            return self._proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            return self._proc.wait(timeout=2)
+
+
+@dataclass(frozen=True)
+class PiAgentConfig:
+    """Configuration for one resident pi RPC process."""
+
+    command: str = "pi"
+    cwd: str = "."
+    session_dir: str = "webchat/data/runs/pi"
+    session_id: str = ""
+    provider: str = "deepseek"
+    model: str = "deepseek-chat"
+    agent_dir: str = ""
+    start_timeout: float = 15.0
+    run_timeout: float = 45.0
+
+
+@dataclass
+class PiUsage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    total_tokens: int = 0
+    cost_total: float = 0.0
+    provider: str = ""
+    model: str = ""
+
+    @classmethod
+    def from_event(cls, usage: dict[str, Any], event: dict[str, Any]) -> "PiUsage":
+        cost = usage.get("cost") if isinstance(usage.get("cost"), dict) else {}
+        message = event.get("message") if isinstance(event.get("message"), dict) else {}
+
+        def integer(name: str) -> int:
+            value = usage.get(name)
+            return value if isinstance(value, int) and value >= 0 else 0
+
+        cost_total = cost.get("total")
+        return cls(
+            input_tokens=integer("input"),
+            output_tokens=integer("output"),
+            cache_read_tokens=integer("cacheRead"),
+            cache_write_tokens=integer("cacheWrite"),
+            total_tokens=integer("totalTokens"),
+            cost_total=float(cost_total) if isinstance(cost_total, (int, float)) else 0.0,
+            provider=str(message.get("provider") or ""),
+            model=str(message.get("model") or message.get("responseModel") or ""),
+        )
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "total_tokens": self.total_tokens,
+            "cost_total": self.cost_total,
+            "provider": self.provider,
+            "model": self.model,
+        }
+
+
+@dataclass
+class PiRunResult:
+    text: str
+    events: list[dict[str, Any]] = field(default_factory=list)
+    usage: PiUsage | None = None
+    session_id: str = ""
+    session_file: str = ""
+    aborted: bool = False
+
+
+class PiRpcClient:
+    """Prompt one resident pi process and collect its JSONL protocol records."""
+
+    def __init__(
+        self,
+        config: PiAgentConfig,
+        *,
+        process_factory: Callable[[list[str], str, dict[str, str]], PiProcess] | None = None,
+        id_factory: Callable[[], str] | None = None,
+    ) -> None:
+        self.config = config
+        self._factory = process_factory or self._default_factory
+        self._new_id = id_factory or (lambda: "pi-" + secrets.token_hex(8))
+        self.process: PiProcess | None = None
+        self.state: dict[str, Any] = {}
+        self.session_id: str = config.session_id
+
+    @staticmethod
+    def _default_factory(argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
+        return LocalPiProcess(argv, cwd=cwd, env=env)
+
+    @staticmethod
+    def build_argv(config: PiAgentConfig) -> list[str]:
+        executable = shutil.which(config.command)
+        if not executable:
+            raise PiProcessError(f"找不到 pi 可执行文件：{config.command}")
+        argv = [
+            executable,
+            "--mode", "rpc",
+            "--provider", config.provider,
+            "--model", config.model,
+            "--session-dir", str(Path(config.session_dir).expanduser()),
+            "--no-approve",
+            "--no-extensions",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-tools",
+            "--thinking", "off",
+        ]
+        if config.agent_dir:
+            argv.extend(["--agent-dir", str(Path(config.agent_dir).expanduser())])
+        if config.session_id:
+            argv.extend(["--session-id", config.session_id])
+        return argv
+
+    def start(self) -> dict[str, Any]:
+        if self.process is not None:
+            return self.state
+        Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        argv = self.build_argv(self.config)
+        env = os.environ.copy()
+        if self.config.agent_dir:
+            env["PI_CODING_AGENT_DIR"] = str(Path(self.config.agent_dir).expanduser())
+        self.process = self._factory(argv, str(Path(self.config.cwd).expanduser()), env)
+        self.state = self._request({"type": "get_state"})
+        self.session_id = str(self.state.get("sessionId") or self.config.session_id)
+        return self.state
+
+    def close(self, *, force: bool = False) -> int:
+        if self.process is None:
+            return 0
+        proc, self.process = self.process, None
+        return proc.close(force=force)
+
+    def __enter__(self) -> "PiRpcClient":
+        self.start()
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.close()
+
+    def prompt(self, message: str, *, timeout: float | None = None) -> PiRunResult:
+        """Send one minimal prompt and wait until pi is settled."""
+        if self.process is None:
+            raise PiAgentError("pi RPC 进程尚未启动")
+        limit = self.config.run_timeout if timeout is None else timeout
+        deadline = time.monotonic() + limit
+        events: list[dict[str, Any]] = []
+        command_id = self._new_id()
+        settled = False
+        response: dict[str, Any] | None = None
+
+        def accept(record: dict[str, Any]) -> None:
+            nonlocal settled
+            if record.get("type") == "agent_settled":
+                settled = True
+                events.append(record)
+                return
+            events.append(record)
+
+        self.process.write_line(json.dumps(
+            {"id": command_id, "type": "prompt", "message": message},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ))
+        while True:
+            self._check_deadline(deadline, "prompt")
+            record = self._read_record(limit)
+            kind = record.get("type")
+            if kind == "response" and record.get("id") == command_id:
+                response = record
+                if record.get("success") is not True:
+                    raise PiProtocolError(str(record.get("error") or "prompt 被拒绝"))
+                data = record.get("data") if isinstance(record.get("data"), dict) else {}
+                disposition = data.get("disposition")
+                if disposition == "handled":
+                    break
+                if disposition not in {"started", "queued"}:
+                    raise PiProtocolError(f"prompt disposition 不支持：{disposition!r}")
+                continue
+            if kind == "extension_ui_request":
+                self._cancel_extension_ui(record)
+                continue
+            if kind == "response":
+                # Another command has no outstanding prompt here; M0 treats this
+                # as a protocol violation instead of silently dropping it.
+                raise PiProtocolError("收到未关联的 RPC response")
+            if kind == "agent_settled":
+                accept(record)
+            elif kind is not None:
+                accept(record)
+            if response is not None and settled:
+                break
+
+        usage, text, aborted = self._summarize_events(events)
+        return PiRunResult(
+            text=text,
+            events=events,
+            usage=usage,
+            session_id=str(self.state.get("sessionId") or self.session_id),
+            session_file=str(self.state.get("sessionFile") or ""),
+            aborted=aborted,
+        )
+
+    def _request(self, command: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        if self.process is None:
+            raise PiAgentError("pi RPC 进程尚未启动")
+        limit = self.config.start_timeout if timeout is None else timeout
+        command_id = self._new_id()
+        payload = {"id": command_id, **command}
+        self.process.write_line(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        deadline = time.monotonic() + limit
+        while True:
+            self._check_deadline(deadline, str(command.get("type")))
+            record = self._read_record(limit)
+            if record.get("type") == "extension_ui_request":
+                self._cancel_extension_ui(record)
+                continue
+            if record.get("type") == "response" and record.get("id") == command_id:
+                if record.get("success") is not True:
+                    raise PiProtocolError(str(record.get("error") or "RPC command failed"))
+                return record.get("data") if isinstance(record.get("data"), dict) else {}
+            if record.get("type") == "response":
+                raise PiProtocolError("收到未关联的 RPC response")
+            # Startup-state requests are expected before a run; unrelated events
+            # here are rare. Keep them out of the prompt result, but do not hide them.
+        return {}
+
+    def _read_record(self, timeout: float) -> dict[str, Any]:
+        if self.process is None:
+            raise PiAgentError("pi RPC 进程已关闭")
+        line = self.process.read_line(timeout)
+        if line is None:
+            if self.process.is_running():
+                raise PiTimeoutError(f"等待 pi JSONL 记录超时（>{timeout:.1f}s）")
+            raise PiProcessError(
+                f"pi 进程提前退出（stderr: {self.process.stderr_tail()[:500] or 'empty'}）"
+            )
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise PiProtocolError(f"pi JSONL 不是合法 JSON：{exc.msg}") from exc
+        if not isinstance(record, dict):
+            raise PiProtocolError("pi JSONL 记录不是 JSON object")
+        return record
+
+    def _cancel_extension_ui(self, record: dict[str, Any]) -> None:
+        request_id = record.get("id")
+        method = record.get("method")
+        if not request_id or method not in {"select", "confirm", "input", "editor"}:
+            return
+        response: dict[str, Any] = {
+            "type": "extension_ui_response",
+            "id": request_id,
+            "cancelled": True,
+        }
+        if self.process is not None:
+            self.process.write_line(json.dumps(response, ensure_ascii=False, separators=(",", ":")))
+
+    def _check_deadline(self, deadline: float, operation: str) -> None:
+        if self.process is not None and not self.process.is_running():
+            raise PiProcessError(
+                f"pi 进程在 {operation} 期间退出（stderr: {self.process.stderr_tail()[:500] or 'empty'}）"
+            )
+        if time.monotonic() >= deadline:
+            raise PiTimeoutError(f"pi {operation} 超时（>{self.config.run_timeout:.1f}s）")
+
+    @staticmethod
+    def _summarize_events(events: list[dict[str, Any]]) -> tuple[PiUsage | None, str, bool]:
+        text = ""
+        usage: PiUsage | None = None
+        aborted = False
+        latest_delta: list[str] = []
+        for event in events:
+            kind = event.get("type")
+            if kind == "message_update":
+                raw_usage = event.get("usage")
+                if isinstance(raw_usage, dict):
+                    usage = PiUsage.from_event(raw_usage, event)
+                assistant_event = event.get("assistantMessageEvent")
+                if isinstance(assistant_event, dict) and assistant_event.get("type") == "text_delta":
+                    delta = assistant_event.get("delta")
+                    if isinstance(delta, str):
+                        latest_delta.append(delta)
+            elif kind == "message_end":
+                message = event.get("message")
+                if isinstance(message, dict) and message.get("role") == "assistant":
+                    chunks = []
+                    content = message.get("content")
+                    if isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") == "text":
+                                value = block.get("text")
+                                if isinstance(value, str):
+                                    chunks.append(value)
+                    if chunks:
+                        text = "".join(chunks)
+                raw_usage = event.get("usage") or (
+                    message.get("usage") if isinstance(message, dict) else None
+                )
+                if isinstance(raw_usage, dict):
+                    usage = PiUsage.from_event(raw_usage, event)
+            elif kind == "agent_settled":
+                aborted = bool(event.get("aborted"))
+        if not text and latest_delta:
+            text = "".join(latest_delta)
+        return usage, text.strip(), aborted

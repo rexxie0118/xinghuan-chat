@@ -1,0 +1,189 @@
+"""Tests for the minimal pi RPC JSONL client."""
+
+from __future__ import annotations
+
+import json
+import queue
+import unittest
+
+from webchat.pi_agent import (
+    LocalPiProcess,
+    PiAgentConfig,
+    PiProcessError,
+    PiProtocolError,
+    PiRpcClient,
+    PiTimeoutError,
+    PiUsage,
+)
+
+
+class FakePiProcess:
+    def __init__(self, script):
+        self.script = list(script)
+        self.commands: list[dict] = []
+        self.pending_records: list[str] = []
+        self.closed = False
+        self.killed = False
+
+    def write_line(self, line: str) -> None:
+        if self.closed:
+            raise PiProcessError("stdin closed")
+        command = json.loads(line)
+        self.commands.append(command)
+        matched = []
+        for record in self.script:
+            # A record may be linked to command type for scripted responses.
+            if record.get("_on") in (None, command.get("type")):
+                matched.append(record)
+        for record in matched:
+            self.script.remove(record)
+            if record.get("_bad"):
+                self.pending_records.append("not-json\n")
+            else:
+                output = {key: value for key, value in record.items() if not key.startswith("_")}
+                if output.get("id") == "@id":
+                    output["id"] = command.get("id")
+                self.pending_records.append(json.dumps(output, ensure_ascii=False) + "\n")
+
+    def read_line(self, timeout: float):
+        return self.pending_records.pop(0) if self.pending_records else None
+
+    def is_running(self) -> bool:
+        return not self.closed
+
+    def stderr_tail(self) -> str:
+        return "fake stderr"
+
+    def close(self, *, force: bool = False) -> int:
+        self.closed = True
+        self.killed = force
+        return 0
+
+
+def client(script):
+    proc = FakePiProcess(script)
+    config = PiAgentConfig(
+        command="/fake/pi",
+        cwd="/tmp",
+        session_dir="/tmp/pi-sessions",
+        session_id="pi-session-1",
+    )
+    return PiRpcClient(config, process_factory=lambda *_: proc), proc
+
+
+class PiRpcClientTest(unittest.TestCase):
+    def test_argv_is_minimal_and_resume_capable(self):
+        config = PiAgentConfig(
+            command="pi",
+            cwd="/tmp/work",
+            session_dir="/tmp/sessions",
+            session_id="abc123",
+        )
+        argv = PiRpcClient.build_argv(config)
+        joined = " ".join(argv)
+        self.assertTrue(argv[0].endswith("pi"))
+        self.assertIn("--mode rpc", joined)
+        self.assertIn("--session-dir /tmp/sessions", joined)
+        self.assertIn("--session-id abc123", joined)
+        self.assertIn("--no-tools", joined)
+        self.assertIn("--no-extensions", joined)
+        self.assertIn("--no-context-files", joined)
+
+    def test_prompt_collects_delta_settled_usage_and_text(self):
+        script = [
+            {"_on": "get_state", "type": "response", "id": "@id", "success": True,
+             "data": {"sessionId": "pi-session-1", "sessionFile": "/tmp/session.jsonl"}},
+            {"_on": "prompt", "type": "response", "id": "@id", "success": True,
+             "data": {"disposition": "started"}},
+            {
+                "type": "message_update",
+                "usage": {"input": 10, "output": 2, "cacheRead": 3, "cacheWrite": 4,
+                          "totalTokens": 12, "cost": {"total": 0.012}},
+                "assistantMessageEvent": {"type": "text_delta", "delta": "hello "},
+            },
+            {
+                "type": "message_end",
+                "usage": {"input": 10, "output": 4, "cacheRead": 3, "cacheWrite": 4,
+                          "totalTokens": 14, "cost": {"total": 0.02}},
+                "message": {
+                    "role": "assistant", "provider": "deepseek", "model": "deepseek-chat",
+                    "content": [{"type": "text", "text": "hello world"}],
+                },
+            },
+            {"type": "agent_settled", "aborted": False},
+        ]
+        rpc, proc = client(script)
+        rpc.process = proc
+        rpc.state = {"sessionId": "pi-session-1", "sessionFile": "/tmp/session.jsonl"}
+        result = rpc.prompt("Say only: hello world", timeout=1)
+        self.assertEqual(result.text, "hello world")
+        self.assertFalse(result.aborted)
+        self.assertEqual(result.session_id, "pi-session-1")
+        assert result.usage is not None
+        self.assertEqual(result.usage.input_tokens, 10)
+        self.assertEqual(result.usage.output_tokens, 4)
+        self.assertEqual(result.usage.total_tokens, 14)
+        self.assertEqual(result.usage.cost_total, 0.02)
+        event_types = [event["type"] for event in result.events]
+        self.assertEqual(event_types, ["message_update", "message_end", "agent_settled"])
+        prompt_commands = [command for command in proc.commands if command["type"] == "prompt"]
+        self.assertEqual(len(prompt_commands), 1)
+        self.assertEqual(prompt_commands[0]["message"], "Say only: hello world")
+
+    def test_handled_prompt_does_not_wait_for_settled(self):
+        script = [
+            {"_on": "prompt", "type": "response", "id": "@id", "success": True,
+             "data": {"disposition": "handled"}},
+        ]
+        rpc, _proc = client(script)
+        rpc.process = _proc
+        result = rpc.prompt("/no-model-work", timeout=1)
+        self.assertEqual(result.text, "")
+        self.assertIsNone(result.usage)
+
+    def test_malformed_jsonl_is_protocol_error(self):
+        proc = FakePiProcess([])
+        proc.pending_records.append("not-json\n")
+        rpc = PiRpcClient(PiAgentConfig(), process_factory=lambda *_: proc)
+        rpc.process = proc
+        with self.assertRaises(PiProtocolError):
+            rpc.prompt("hello", timeout=1)
+
+    def test_empty_stdout_when_running_is_timeout(self):
+        proc = FakePiProcess([])
+        rpc = PiRpcClient(PiAgentConfig(), process_factory=lambda *_: proc)
+        rpc.process = proc
+        with self.assertRaises(PiTimeoutError):
+            rpc.prompt("hello", timeout=0.01)
+
+    def test_extension_dialog_is_cancelled(self):
+        script = [
+            {"_on": "prompt", "type": "response", "id": "@id", "success": True,
+             "data": {"disposition": "started"}},
+            {"type": "extension_ui_request", "id": "dialog-1", "method": "confirm",
+             "title": "Danger?", "message": "Run it?"},
+            {"type": "agent_settled", "aborted": False},
+        ]
+        rpc, proc = client(script)
+        rpc.process = proc
+        result = rpc.prompt("hello", timeout=1)
+        responses = [command for command in proc.commands if command["type"] == "extension_ui_response"]
+        self.assertEqual(responses, [{"type": "extension_ui_response", "id": "dialog-1", "cancelled": True}])
+        self.assertFalse(result.aborted)
+
+    def test_usage_ignores_invalid_values(self):
+        usage = PiUsage.from_event(
+            {"input": -1, "output": "x", "cacheRead": 1, "cacheWrite": 2,
+             "totalTokens": 3, "cost": {"total": "bad"}},
+            {"message": {"provider": "deepseek", "model": "deepseek-chat"}},
+        )
+        self.assertEqual(usage.input_tokens, 0)
+        self.assertEqual(usage.output_tokens, 0)
+        self.assertEqual(usage.cache_read_tokens, 1)
+        self.assertEqual(usage.total_tokens, 3)
+        self.assertEqual(usage.cost_total, 0.0)
+        self.assertEqual(usage.provider, "deepseek")
+
+
+if __name__ == "__main__":
+    unittest.main()
