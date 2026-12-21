@@ -334,6 +334,66 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(history["conversation"]["title"], "北极星项目的负责人是谁？")
             self.assertTrue(history["conversation"]["title"].startswith("北极星"))
 
+    def test_admin_pi_agent_streams_and_persists(self):
+        from dataclasses import replace
+
+        from webchat.pi_agent import PiRunResult, PiUsage
+
+        class FakePiManager:
+            def run_prompt(self, **kwargs):
+                self.kwargs = kwargs
+                on_event = kwargs["on_event"]
+                on_event({
+                    "type": "message_update",
+                    "assistantMessageEvent": {"type": "text_delta", "delta": "pi "},
+                })
+                on_event({
+                    "type": "message_update",
+                    "assistantMessageEvent": {"type": "text_delta", "delta": "answer"},
+                })
+                on_event({"type": "agent_settled", "aborted": False})
+                return PiRunResult(
+                    text="pi answer",
+                    usage=PiUsage(input_tokens=10, output_tokens=2, total_tokens=12),
+                    session_id="pi-session",
+                    session_file="/workspace/pi-sessions/session.jsonl",
+                )
+
+        fake = FakePiManager()
+        original_settings = self.app.state.runner.settings
+        original_manager = self.app.state.runner.pi_agent_manager
+        self.app.state.runner.settings = replace(
+            original_settings,
+            pi_agent_enabled=True,
+            pi_agent_admin_only=True,
+        )
+        self.app.state.runner.pi_agent_manager = fake
+        try:
+            with TestClient(self.app) as client:
+                admin = self.login(client, "admin", "admin1234")
+                conv = client.post(
+                    "/api/conversations", json={"mode": "agent"}
+                ).json()["conversation"]
+                resp = client.post(
+                    f"/api/conversations/{conv['id']}/messages",
+                    json={"content": "用 pi 回答", "mode": "agent"},
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+                events = parse_sse(resp.text)
+                deltas = [data["text"] for name, data in events if name == "delta"]
+                self.assertIn("pi ", deltas)
+                self.assertIn("answer", deltas)
+                done = dict(events)["done"]
+                message = done["message"]
+                self.assertEqual(message["content"], "pi answer")
+                self.assertEqual(message["meta"]["answer_mode"], "pi_agent")
+                self.assertEqual(message["meta"]["session_id"], "pi-session")
+                self.assertEqual(message["meta"]["token_usage"]["total_tokens"], 12)
+                self.assertEqual(fake.kwargs["user_id"], admin["id"])
+        finally:
+            self.app.state.runner.settings = original_settings
+            self.app.state.runner.pi_agent_manager = original_manager
+
     def test_rename_and_delete_conversation(self):
         with TestClient(self.app) as client:
             self.login(client)
