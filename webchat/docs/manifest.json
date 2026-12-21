@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-02",
+      "title": "自我迭代轨道：worktree 隔离 + 测试门禁 + 冒烟",
+      "date": "2026-12-21",
+      "summary": "五道闸门的 L2 隔离实现轨道；实现者可插拔；冒烟脚本覆盖本地+公网。",
+      "record": "iterations/2026-12-21-02.html",
+      "diagrams": [
+        "architecture/2026-12-21-selfiter-track.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-01",
       "title": "Mini Agent：参考 mini-swe-agent 的极简 bash 回路",
       "date": "2026-12-21",
@@ -955,6 +965,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-mini-agent.svg",
       "note": "参考 mini-swe-agent 的极简 bash 循环执行引擎。"
+    },
+    {
+      "id": "2026-12-21-v56",
+      "label": "v56 · SelfIter Track",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-selfiter-track.svg",
+      "note": "五闸门隔离实现轨道，主仓库/线上永不接触实现过程。"
     }
   ]
 }

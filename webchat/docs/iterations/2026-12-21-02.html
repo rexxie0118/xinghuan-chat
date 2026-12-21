@@ -1,0 +1,93 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-02</div>
+    <h1>自我迭代轨道：worktree 隔离 + 测试门禁 + 冒烟</h1>
+    <p class="lede">
+      为"星环改星环"铺安全轨道（L2）：每个任务在独立 git worktree 分支上实现，
+      全量测试通过才 commit；主仓库与线上服务永不接触实现过程。实现者接口可插拔，
+      当前为脚本占位，后续接 mini agent 真跑。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：170 项通过（新增 9，含门禁内自跳过）</span>
+      <span>架构：v56</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>五道闸门</h2>
+    <pre class="record-pre">1. 主仓库干净      未提交改动 → 拒绝运行
+2. 分支/工作区唯一  selfiter/&lt;task-id&gt; 不覆盖任何产物
+3. 零改动拒绝       noop 实现者 → failed_impl
+4. 全量测试门禁     worktree 内跑完整套件，绿才继续
+5. 只 commit 分支   主 HEAD 永不移动；等人工 review 合并</pre>
+  </section>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><code>webchat/selfiter.py</code>：run_track（五闸门状态机）+ Implementer 协议（Script / Noop）+ 冒烟（本地 + 公网）+ CLI（run / smoke）。</li>
+      <li>门禁递归防护：测试门禁自动设置 XINGHUAN_SELFITER_GATE=1，轨道自己的用例在门禁内自跳过，杜绝"套件→开轨道→再跑套件"递归炸弹。</li>
+      <li>每次运行落盘 &lt;task-id&gt;.result.json（phase / 测试摘要 / commit），审计可查。</li>
+      <li>冒烟：/api/meta（200 + JSON + HSTS + X-Frame-Options）、错误密码 401/429、公网额外校验 mini_agent.enabled。</li>
+      <li>实现者失败 / 测试失败 → worktree 与分支双销毁；成功 → 保留分支等 review。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">happy path: 改动+新测试 → 门禁绿 → commit 在分支
+            主 HEAD 不动 · worktree 清理 · demo 文件不泄漏到主仓 ✓
+门禁内故意失败测试 → failed_test + 双销毁 ✓
+noop 实现者 → "没有产生任何改动" ✓
+脏主仓库 → aborted（本轮开发中被真实触发并正确拦截）✓
+分支已存在 → aborted ✓
+冒烟纯函数 4 例 ✓
+170 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>轨道仍需主仓库干净才能运行——这是特性不是缺陷（强制快照点）。</li>
+      <li>门禁每轮跑全量套件（~16s），任务吞吐受限；后续可增量测试。</li>
+      <li>实现者当前是脚本占位；接 mini agent 需要真实 LLM（与成本闸门一起排）。</li>
+      <li>合并/部署仍是人工（L3）——这是设计决定，不是缺失。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>配真实 LLM Key 后，用 MiniAgentRunner 驱动 ScriptImplementer 生成实现脚本，跑一个真实 P2 任务。</li>
+      <li>部署后冒烟接入 launchd（自动化 L3 的机器可判部分）。</li>
+      <li>增量测试（只跑受影响模块）提速门禁。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-selfiter-track.svg" alt="v56 selfiter track" />
+      <figcaption>v56：五闸门隔离实现轨道。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">15 个已完成里程碑，6 个待办；本次属于自我迭代基建。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>
