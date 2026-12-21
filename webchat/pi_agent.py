@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import hashlib
+import logging
 import queue
 import secrets
 import shutil
@@ -59,15 +61,22 @@ class PiProcess(Protocol):
     def close(self, *, force: bool = False) -> int: ...
 
 
-class LocalPiProcess:
-    """Local subprocess adapter. M1 will add a container adapter separately."""
+class PopenPiProcess:
+    """Generic Popen adapter shared by local and container exec processes."""
 
-    def __init__(self, argv: list[str], *, cwd: str, env: dict[str, str]) -> None:
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        cwd: str | None = None,
+        env: dict[str, str],
+        popen_env: dict[str, str] | None = None,
+    ) -> None:
         try:
             self._proc = subprocess.Popen(
                 argv,
                 cwd=cwd,
-                env=env,
+                env=popen_env if popen_env is not None else env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -154,6 +163,69 @@ class LocalPiProcess:
             return self._proc.wait(timeout=2)
 
 
+class LocalPiProcess(PopenPiProcess):
+    """Local subprocess adapter used by the M0 PoC."""
+
+    def __init__(self, argv: list[str], *, cwd: str, env: dict[str, str]) -> None:
+        super().__init__(argv, cwd=cwd, env=env)
+
+
+def container_exec_argv(
+    *,
+    container_id: str,
+    argv: list[str],
+    env: dict[str, str],
+    workdir: str | None = None,
+) -> list[str]:
+    """Build Apple Container exec args without exposing secret values in logs."""
+    command = ["exec"]
+    for name, value in env.items():
+        command += ["-e", f"{name}={value}"]
+    if workdir:
+        command += ["-w", workdir]
+    command += [container_id, *argv]
+    return command
+
+
+class ContainerPiProcessFactory:
+    """Create a pi process inside an already user-scoped Apple Container.
+
+    This is deliberately a new persistent-process adapter rather than another
+    ``SandboxRunner`` implementation. The container is expected to own the
+    mounted user volume; this factory only starts one JSONL RPC process in it.
+    """
+
+    def __init__(
+        self,
+        runtime: Any,
+        key: str,
+        *,
+        popen_factory: Callable[..., Any] | None = None,
+    ) -> None:
+        self.runtime = runtime
+        self.key = key
+        self._popen = popen_factory or subprocess.Popen
+
+    def __call__(self, argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
+        info = self.runtime.ensure(self.key)
+        if info.state != "running":
+            raise PiProcessError(f"pi 容器未运行（state={info.state}）")
+        command = container_exec_argv(
+            container_id=str(info.container_id or info.name),
+            argv=argv,
+            env=env,
+            workdir=cwd,
+        )
+        return PopenPiProcess(
+            command,
+            env=env,
+            popen_env={
+                "PATH": os.getenv("PI_CONTAINER_CLI_PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": "/root",
+            },
+        )
+
+
 @dataclass(frozen=True)
 class PiAgentConfig:
     """Configuration for one resident pi RPC process."""
@@ -165,6 +237,8 @@ class PiAgentConfig:
     provider: str = "deepseek"
     model: str = "deepseek-chat"
     agent_dir: str = ""
+    inherit_env: bool = True
+    env_keys: tuple[str, ...] = ()
     start_timeout: float = 15.0
     run_timeout: float = 45.0
 
@@ -277,7 +351,17 @@ class PiRpcClient:
             return self.state
         Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
         argv = self.build_argv(self.config)
-        env = os.environ.copy()
+        if self.config.inherit_env:
+            env = os.environ.copy()
+        else:
+            env = {
+                "PATH": os.getenv("PI_CONTAINER_PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": "/root",
+            }
+        for name in self.config.env_keys:
+            value = os.getenv(name)
+            if value:
+                env[name] = value
         if self.config.agent_dir:
             env["PI_CODING_AGENT_DIR"] = str(Path(self.config.agent_dir).expanduser())
         self.process = self._factory(argv, str(Path(self.config.cwd).expanduser()), env)
@@ -298,7 +382,13 @@ class PiRpcClient:
     def __exit__(self, _exc_type, _exc, _tb) -> None:
         self.close()
 
-    def prompt(self, message: str, *, timeout: float | None = None) -> PiRunResult:
+    def prompt(
+        self,
+        message: str,
+        *,
+        timeout: float | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> PiRunResult:
         """Send one minimal prompt and wait until pi is settled."""
         if self.process is None:
             raise PiAgentError("pi RPC 进程尚未启动")
@@ -348,6 +438,8 @@ class PiRpcClient:
                 accept(record)
             elif kind is not None:
                 accept(record)
+                if on_event is not None:
+                    on_event(record)
             if response is not None and settled:
                 break
 
@@ -464,3 +556,210 @@ class PiRpcClient:
         if not text and latest_delta:
             text = "".join(latest_delta)
         return usage, text.strip(), aborted
+
+
+@dataclass
+class ManagedPiSession:
+    client: PiRpcClient
+    last_active: float
+
+
+class PiAgentManager:
+    """Resident per-user/session pi process registry with crash recovery.
+
+    A manager entry stays open between requests so the next prompt can reuse the
+    process. If the process dies, the deterministic session id lets the next
+    attempt resume from the same persisted session after a bounded restart.
+    """
+
+    def __init__(
+        self,
+        settings: Any,
+        *,
+        workspace_service: Any | None = None,
+        runtime: Any | None = None,
+        client_factory: Callable[[str, str], PiRpcClient] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.settings = settings
+        self.workspace_service = workspace_service
+        self.runtime = runtime
+        self._external_client_factory = client_factory
+        self._sleep = sleep
+        self._sessions: dict[tuple[str, str], ManagedPiSession] = {}
+        self._locks: dict[tuple[str, str], threading.RLock] = {}
+        self._guard = threading.RLock()
+
+    @staticmethod
+    def session_id(user_id: str, conversation_id: str) -> str:
+        digest = hashlib.sha256(
+            f"pi-agent\0{user_id}\0{conversation_id}".encode("utf-8")
+        ).hexdigest()
+        return f"pi-{digest[:24]}"
+
+    @staticmethod
+    def _safe_segment(value: str) -> str:
+        cleaned = "".join(
+            ch if ch.isalnum() or ch in "-_" else "-" for ch in value
+        ).strip("-")
+        return cleaned or "default"
+
+    def _default_client_factory(self, user_id: str, conversation_id: str) -> PiRpcClient:
+        using_container = str(self.settings.sandbox or "local").startswith("apple")
+        if using_container:
+            if self.workspace_service is None or self.runtime is None:
+                raise PiAgentError("pi 容器模式缺少 workspace/runtime 适配器")
+            mapping = self.workspace_service.ensure_workspace(user_id, conversation_id)
+            key = str(mapping.get("runtime_key") or f"user:{user_id}")
+            config = PiAgentConfig(
+                command=str(self.settings.pi_container_command),
+                cwd=str(mapping.get("workspace_path") or "/workspace/sessions/default"),
+                session_dir="/workspace/pi-sessions",
+                session_id=self.session_id(user_id, conversation_id),
+                provider=str(self.settings.pi_provider),
+                model=str(self.settings.pi_model),
+                agent_dir="/workspace/pi-agent",
+                start_timeout=float(self.settings.pi_start_timeout),
+                run_timeout=float(self.settings.pi_run_timeout),
+                inherit_env=False,
+                env_keys=("DEEPSEEK_API_KEY",),
+            )
+            factory = ContainerPiProcessFactory(self.runtime, key)
+            return PiRpcClient(config, process_factory=factory)
+
+        root = Path(self.settings.data_dir).expanduser() / "runs" / "pi"
+        user_segment = self._safe_segment(user_id)
+        conversation_segment = self._safe_segment(conversation_id)
+        session_dir = root / user_segment / conversation_segment
+        session_dir.mkdir(parents=True, exist_ok=True)
+        config = PiAgentConfig(
+            command=str(self.settings.pi_command),
+            cwd=str(session_dir),
+            session_dir=str(session_dir),
+            session_id=self.session_id(user_id, conversation_id),
+            provider=str(self.settings.pi_provider),
+            model=str(self.settings.pi_model),
+            agent_dir=str(root / "agent-dir"),
+            start_timeout=float(self.settings.pi_start_timeout),
+            run_timeout=float(self.settings.pi_run_timeout),
+        )
+        return PiRpcClient(config)
+
+    def _lock_for(self, key: tuple[str, str]) -> threading.RLock:
+        with self._guard:
+            return self._locks.setdefault(key, threading.RLock())
+
+    def _get_or_start(self, key: tuple[str, str], user_id: str, conversation_id: str) -> ManagedPiSession:
+        with self._lock_for(key):
+            entry = self._sessions.get(key)
+            if entry is not None:
+                return entry
+            factory = self._external_client_factory or self._default_client_factory
+            client = factory(user_id, conversation_id)
+            client.start()
+            entry = ManagedPiSession(client=client, last_active=time.time())
+            self._sessions[key] = entry
+            return entry
+
+    def run_prompt(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        prompt: str,
+        timeout: float | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> PiRunResult:
+        key = (user_id, conversation_id)
+        with self._lock_for(key):
+            last_error: PiAgentError | None = None
+            attempts = max(1, int(getattr(self.settings, "pi_agent_restart_attempts", 3)))
+            for attempt in range(1, attempts + 1):
+                entry = self._get_or_start(key, user_id, conversation_id)
+                try:
+                    result = entry.client.prompt(
+                        prompt,
+                        timeout=timeout,
+                        on_event=on_event,
+                    )
+                    entry.last_active = time.time()
+                    return result
+                except PiProcessError as exc:
+                    last_error = exc
+                    try:
+                        entry.client.close(force=True)
+                    except Exception:  # noqa: BLE001 - broken process cleanup is best effort
+                        pass
+                    self._sessions.pop(key, None)
+                    if attempt < attempts:
+                        self._sleep(
+                            float(getattr(self.settings, "pi_agent_restart_backoff_seconds", 0.5))
+                            * (2 ** (attempt - 1))
+                        )
+                        continue
+                    raise
+            raise last_error or PiAgentError("pi run 未能完成")
+
+    def reap_idle(self, *, max_idle_seconds: float, now: float | None = None) -> dict[str, int]:
+        current = time.time() if now is None else now
+        stale: list[tuple[tuple[str, str], ManagedPiSession]] = []
+        with self._guard:
+            for key, entry in self._sessions.items():
+                if current - entry.last_active >= max_idle_seconds:
+                    stale.append((key, entry))
+            for key, entry in stale:
+                self._sessions.pop(key, None)
+        for _key, entry in stale:
+            try:
+                entry.client.close()
+            except Exception:  # noqa: BLE001 - idle cleanup must not break reaper
+                pass
+        return {"closed": len(stale)}
+
+    def status(self) -> dict[str, Any]:
+        with self._guard:
+            return {
+                "enabled": bool(getattr(self.settings, "pi_agent_enabled", False)),
+                "sessions": len(self._sessions),
+                "idle_close_seconds": int(
+                    getattr(self.settings, "pi_agent_idle_close_seconds", 1800)
+                ),
+                "restart_attempts": int(
+                    getattr(self.settings, "pi_agent_restart_attempts", 3)
+                ),
+            }
+
+    def close(self) -> None:
+        with self._guard:
+            entries = list(self._sessions.values())
+            self._sessions.clear()
+        for entry in entries:
+            try:
+                entry.client.close()
+            except Exception:  # noqa: BLE001 - shutdown cleanup is best effort
+                pass
+
+
+class PiAgentIdleReaper:
+    """Background loop that closes idle pi processes before container reap."""
+
+    def __init__(self, manager: PiAgentManager, *, interval_seconds: int) -> None:
+        self.manager = manager
+        self.interval_seconds = max(10, int(interval_seconds))
+
+    async def run(self, stop_event: Any) -> None:
+        import asyncio
+
+        while not stop_event.is_set():
+            try:
+                summary = self.manager.reap_idle(
+                    max_idle_seconds=float(self.manager.settings.pi_agent_idle_close_seconds)
+                )
+                if summary.get("closed"):
+                    logging.getLogger("webchat.pi_agent").info("pi idle reap: %s", summary)
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("webchat.pi_agent").warning("pi idle reap failed: %s", exc)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=self.interval_seconds)
+            except asyncio.TimeoutError:
+                pass

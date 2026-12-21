@@ -121,6 +121,17 @@ class Settings:
     mini_agent_max_consecutive_errors: int = 2
     mini_agent_max_total_tokens: int = 60000
     deepseek_min_balance_cny: float = 2.0
+    pi_agent_enabled: bool = False
+    pi_agent_admin_only: bool = True
+    pi_command: str = "pi"
+    pi_container_command: str = "/usr/local/bin/pi"
+    pi_provider: str = "deepseek"
+    pi_model: str = "deepseek-chat"
+    pi_start_timeout: float = 20.0
+    pi_run_timeout: float = 45.0
+    pi_agent_idle_close_seconds: int = 1800
+    pi_agent_restart_attempts: int = 3
+    pi_agent_restart_backoff_seconds: float = 0.5
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -223,6 +234,25 @@ class Settings:
             ),
             deepseek_min_balance_cny=float(
                 os.getenv("WEBCHAT_DEEPSEEK_MIN_BALANCE_CNY", "2.0")
+            ),
+            pi_agent_enabled=_env_bool("WEBCHAT_PI_AGENT", False),
+            pi_agent_admin_only=_env_bool("WEBCHAT_PI_AGENT_ADMIN_ONLY", True),
+            pi_command=(os.getenv("WEBCHAT_PI_COMMAND") or "pi").strip(),
+            pi_container_command=(
+                os.getenv("WEBCHAT_PI_CONTAINER_COMMAND") or "/usr/local/bin/pi"
+            ).strip(),
+            pi_provider=(os.getenv("WEBCHAT_PI_PROVIDER") or "deepseek").strip(),
+            pi_model=(os.getenv("WEBCHAT_PI_MODEL") or "deepseek-chat").strip(),
+            pi_start_timeout=float(os.getenv("WEBCHAT_PI_START_TIMEOUT", "20")),
+            pi_run_timeout=float(os.getenv("WEBCHAT_PI_RUN_TIMEOUT", "45")),
+            pi_agent_idle_close_seconds=max(
+                30, int(os.getenv("WEBCHAT_PI_AGENT_IDLE_CLOSE_SECONDS", "1800"))
+            ),
+            pi_agent_restart_attempts=max(
+                1, int(os.getenv("WEBCHAT_PI_AGENT_RESTART_ATTEMPTS", "3"))
+            ),
+            pi_agent_restart_backoff_seconds=max(
+                0.0, float(os.getenv("WEBCHAT_PI_AGENT_RESTART_BACKOFF_SECONDS", "0.5"))
             ),
         )
         settings.ensure_dirs()

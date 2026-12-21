@@ -11,9 +11,12 @@ from webchat.pi_agent import (
     PiAgentConfig,
     PiProcessError,
     PiProtocolError,
+    PiRunResult,
     PiRpcClient,
     PiTimeoutError,
     PiUsage,
+    PiAgentManager,
+    container_exec_argv,
 )
 
 
@@ -187,3 +190,140 @@ class PiRpcClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeManagedClient:
+    def __init__(self, session_id: str, failures=None):
+        self.session_id = session_id
+        self.starts = 0
+        self.prompts = 0
+        self.closes = 0
+        self.failures = list(failures or [])
+        self.events_seen = []
+
+    def start(self):
+        self.starts += 1
+        self.state = {"sessionId": self.session_id, "sessionFile": "/tmp/session.jsonl"}
+        return self.state
+
+    def prompt(self, message, *, timeout=None, on_event=None):
+        self.prompts += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        events = [
+            {
+                "type": "message_update",
+                "assistantMessageEvent": {"type": "text_delta", "delta": "hello"},
+            },
+            {"type": "agent_settled", "aborted": False},
+        ]
+        if on_event is not None:
+            for event in events:
+                on_event(event)
+                self.events_seen.append(event)
+        return PiRunResult(
+            text="hello",
+            events=events,
+            usage=PiUsage(total_tokens=7),
+            session_id=self.session_id,
+            session_file="/tmp/session.jsonl",
+        )
+
+    def close(self, *, force=False):
+        self.closes += 1
+        return 0
+
+
+class PiAgentManagerTest(unittest.TestCase):
+    def manager(self, clients, failures=None, attempts=3, backoff=0.0, failures_per_client=False):
+        from types import SimpleNamespace
+
+        made: list[FakeManagedClient] = []
+        counters = {"next": 0}
+
+        def factory(user_id, conversation_id):
+            session_id = PiAgentManager.session_id(user_id, conversation_id)
+            failures_for_client = [] if (not failures_per_client and counters["next"]) else list(failures or [])
+            client = FakeManagedClient(session_id, failures_for_client)
+            counters["next"] += 1
+            made.append(client)
+            clients.append(client)
+            return client
+
+        settings = SimpleNamespace(
+            sandbox="local",
+            pi_agent_restart_attempts=attempts,
+            pi_agent_restart_backoff_seconds=backoff,
+            pi_agent_idle_close_seconds=60,
+            pi_agent_enabled=True,
+        )
+        sleeps: list[float] = []
+        manager = PiAgentManager(
+            settings,
+            client_factory=factory,
+            sleep=lambda seconds: sleeps.append(seconds),
+        )
+        return manager, made, sleeps
+
+    def test_reuses_resident_process_and_forwards_events(self):
+        clients: list[FakeManagedClient] = []
+        manager, made, _sleeps = self.manager(clients)
+        seen = []
+        first = manager.run_prompt(
+            user_id="u1", conversation_id="c1", prompt="one", on_event=seen.append
+        )
+        second = manager.run_prompt(user_id="u1", conversation_id="c1", prompt="two")
+        self.assertEqual(first.text, "hello")
+        self.assertEqual([event["type"] for event in seen], ["message_update", "agent_settled"])
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0].starts, 1)
+        self.assertEqual([client.prompts for client in made], [2])
+        self.assertEqual(first.session_id, second.session_id)
+
+    def test_crash_restarts_and_resumes_same_session(self):
+        clients: list[FakeManagedClient] = []
+        failure = PiProcessError("process exited")
+        manager, made, sleeps = self.manager(clients, failures=[failure], backoff=0.25)
+        result = manager.run_prompt(user_id="u1", conversation_id="c1", prompt="retry")
+        self.assertEqual(len(made), 2)
+        self.assertEqual(made[0].closes, 1)
+        self.assertEqual(made[1].prompts, 1)
+        self.assertEqual(made[0].session_id, made[1].session_id)
+        self.assertEqual(sleeps, [0.25])
+        self.assertEqual(result.text, "hello")
+
+    def test_exhausted_restart_raises_after_backoff(self):
+        clients: list[FakeManagedClient] = []
+        failure = PiProcessError("process exited")
+        manager, made, sleeps = self.manager(
+            clients, failures=[failure, failure, failure], attempts=3, backoff=0.5, failures_per_client=True
+        )
+        with self.assertRaises(PiProcessError):
+            manager.run_prompt(user_id="u1", conversation_id="c1", prompt="retry")
+        self.assertEqual(len(made), 3)
+        self.assertEqual(sleeps, [0.5, 1.0])
+
+    def test_idle_reaper_closes_only_stale_sessions(self):
+        clients: list[FakeManagedClient] = []
+        manager, made, _sleeps = self.manager(clients)
+        manager.run_prompt(user_id="u1", conversation_id="c1", prompt="warm")
+        summary = manager.reap_idle(max_idle_seconds=100, now=2_000_000_000)
+        self.assertEqual(summary, {"closed": 1})
+        self.assertEqual(made[0].closes, 1)
+        self.assertEqual(manager.status()["sessions"], 0)
+
+    def test_container_exec_argv_contains_env_and_workdir(self):
+        command = container_exec_argv(
+            container_id="xh-rt-test",
+            argv=["/usr/local/bin/pi", "--mode", "rpc"],
+            env={"DEEPSEEK_API_KEY": "runtime-only"},
+            workdir="/workspace/sessions/c1",
+        )
+        self.assertEqual(
+            command,
+            [
+                "exec", "-e", "DEEPSEEK_API_KEY=runtime-only",
+                "-w", "/workspace/sessions/c1", "xh-rt-test",
+                "/usr/local/bin/pi", "--mode", "rpc",
+            ],
+        )
