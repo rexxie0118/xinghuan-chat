@@ -72,6 +72,8 @@ class Implementer(Protocol):
     def implement(self, worktree: Path, task: TaskSpec) -> None: ...
 
 
+ImplementerBackend = Implementer
+
 class ScriptImplementer:
     """在 worktree 里执行 bash 实现脚本（未来可由 mini agent 驱动生成）。"""
 
@@ -462,6 +464,28 @@ def build_chat(kb_config: str | None):
     if chat is None:
         raise SystemExit("provider.chat 没有 complete 接口")
     return chat
+
+
+class PiImplementerBackend:
+    """M3 interface stub; activation follows dynamic-routing validation."""
+
+    name = "pi"
+
+    def __init__(
+        self,
+        manager=None,
+        *,
+        run_timeout: float = 900.0,
+        max_escalations: int = 1,
+    ) -> None:
+        self.manager = manager
+        self.run_timeout = run_timeout
+        self.max_escalations = max_escalations
+
+    def implement(self, worktree: Path, task: TaskSpec) -> None:
+        raise NotImplementedError(
+            "pi selfiter backend 是 M3 预留接口；当前自主实现仍使用 mini backend"
+        )
 
 
 if __name__ == "__main__":

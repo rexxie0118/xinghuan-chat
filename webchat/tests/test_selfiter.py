@@ -163,5 +163,18 @@ class SmokePayloadTest(unittest.TestCase):
         self.assertEqual(issues, [])
 
 
+
+
+class PiBackendStubTest(unittest.TestCase):
+    def test_pi_backend_is_a_reserved_stub(self):
+        from pathlib import Path
+
+        from webchat.selfiter import PiImplementerBackend, TaskSpec
+
+        backend = PiImplementerBackend(manager=object())
+        self.assertEqual(backend.name, "pi")
+        with self.assertRaises(NotImplementedError):
+            backend.implement(Path("/tmp/not-created"), TaskSpec(task_id="x", title="x"))
+
 if __name__ == "__main__":
     unittest.main()
