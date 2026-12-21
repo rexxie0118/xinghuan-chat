@@ -290,6 +290,13 @@ def main() -> None:
     run_p.add_argument("--title", required=True)
     run_p.add_argument("--instructions", default="")
     run_p.add_argument("--script", default="", help="bash 实现脚本；为空则用 noop 实现者")
+    run_p.add_argument("--implementer", choices=["script", "noop", "mini"], default=None,
+                       help="mini = 用 MiniAgentRunner（真实 LLM）实现")
+    run_p.add_argument("--instructions-file", default="", help="任务说明文件（mini 实现者用）")
+    run_p.add_argument("--kb-config", default="webchat/kb.config.local.json",
+                       help="mini 实现者的 KB 配置（取 chat 模型）")
+    run_p.add_argument("--max-steps", type=int, default=14)
+    run_p.add_argument("--total-timeout", type=float, default=900.0)
     run_p.add_argument("--keep", action="store_true", help="失败/成功后都保留 worktree 目录供检查")
     run_p.add_argument("--base", default="HEAD", help="分支基点（默认当前 HEAD）")
     run_p.add_argument("--dir", default="", help="workroot 覆盖")
@@ -302,8 +309,27 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "run":
-        task = TaskSpec(task_id=args.task_id, title=args.title, instructions=args.instructions)
-        implementer: Implementer = ScriptImplementer(args.script) if args.script else NoopImplementer()
+        instructions = args.instructions
+        if args.instructions_file:
+            instructions = Path(args.instructions_file).read_text(encoding="utf-8")
+        task = TaskSpec(task_id=args.task_id, title=args.title, instructions=instructions)
+        if args.implementer == "mini":
+            from .mini_agent import MiniAgentConfig
+
+            chat = build_chat(args.kb_config if Path(args.kb_config).exists() else None)
+            implementer: Implementer = MiniAgentImplementer(
+                chat,
+                config=MiniAgentConfig(
+                    max_steps=args.max_steps,
+                    step_timeout=60.0,
+                    total_timeout=args.total_timeout,
+                    max_consecutive_errors=3,
+                ),
+            )
+        elif args.script:
+            implementer = ScriptImplementer(args.script)
+        else:
+            implementer = NoopImplementer()
         result = run_track(
             task,
             implementer=implementer,
@@ -320,6 +346,70 @@ def main() -> None:
             print("✗", issue)
         print("冒烟通过" if ok else "冒烟未通过")
         sys.exit(0 if ok else 1)
+
+
+
+
+class MiniAgentImplementer:
+    """用 MiniAgentRunner（真实 LLM，如 GLM）在 worktree 里实现任务。
+
+    这就是 L2 的"自动实现者"：模型通过 bash 每步一条命令，在工作区内
+    读写文件、跑测试、自我修正；全程轨迹落盘（trajectory.json）。
+    """
+
+    name = "mini-agent"
+
+    def __init__(self, chat, *, config=None, venv_python: str = "") -> None:
+        self.chat = chat
+        self.config = config
+        self.venv_python = venv_python or str(REPO_ROOT / ".venv" / "bin" / "python")
+
+    def implement(self, worktree: Path, task: TaskSpec) -> None:
+        from .config import Settings
+        from .mini_agent import MiniAgentRunner
+        from .sandbox import build_sandbox_runner
+
+        settings = Settings.from_env()
+        sandbox = build_sandbox_runner(settings)
+        runner = MiniAgentRunner(
+            settings, sandbox, self.chat, config=self.config,
+            run_id=f"selfiter-{task.task_id}",
+        )
+        wt = str(worktree)
+        prompt = (
+            f"开发任务：{task.title}\n\n{task.instructions}\n\n"
+            f"工作区（git worktree）绝对路径：{wt}\n\n"
+            "硬性要求：\n"
+            f"1. 所有文件读写都必须在工作区内：命令以 cd {wt} && 开头；\n"
+            f"2. 运行测试用：cd {wt} && {self.venv_python} -m unittest <目标测试> -v；\n"
+            "3. 写文件用 heredoc 时结束符必须加引号（<<'EOF'）防止变量展开；\n"
+            "4. 只做任务要求的改动，不要修改任务范围外的文件；\n"
+            "5. 测试全部通过后，用 FINAL: 简短总结改动。\n"
+        )
+        result = runner.run(
+            prompt,
+            on_status=lambda t, d: print(f"  [mini] {t} · {d}", flush=True),
+        )
+        if result.exit_status != "Submitted":
+            raise RuntimeError(
+                f"mini agent 异常结束（{result.exit_status}）：{result.answer[:300]}"
+            )
+
+
+def build_chat(kb_config: str | None):
+    """从 KB 配置构建 chat 补全函数（要求非 mock provider）。"""
+    sys.path.insert(0, str(REPO_ROOT))
+    from kb.config import load_config
+    from kb.providers import build_provider
+
+    cfg = load_config(path=kb_config)
+    provider = build_provider(cfg)
+    if provider.is_mock:
+        raise SystemExit("当前 provider 是 mock：mini 实现者需要真实 LLM（配好 key 再跑）")
+    chat = getattr(provider.chat, "complete", None)
+    if chat is None:
+        raise SystemExit("provider.chat 没有 complete 接口")
+    return chat
 
 
 if __name__ == "__main__":
