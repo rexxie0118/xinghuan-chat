@@ -113,6 +113,12 @@ class Settings:
     login_rate_window: int = 900
     register_rate_limit: int = 10
     register_rate_window: int = 3600
+    mini_agent_enabled: bool = False
+    mini_agent_max_steps: int = 6
+    mini_agent_step_timeout: float = 30.0
+    mini_agent_total_timeout: float = 240.0
+    mini_agent_max_output_chars: int = 4000
+    mini_agent_max_consecutive_errors: int = 2
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -204,6 +210,12 @@ class Settings:
             login_rate_window=int(os.getenv("WEBCHAT_LOGIN_RATE_WINDOW", "900")),
             register_rate_limit=int(os.getenv("WEBCHAT_REGISTER_RATE_LIMIT", "10")),
             register_rate_window=int(os.getenv("WEBCHAT_REGISTER_RATE_WINDOW", "3600")),
+            mini_agent_enabled=_env_bool("WEBCHAT_MINI_AGENT", False),
+            mini_agent_max_steps=max(1, int(os.getenv("WEBCHAT_MINI_AGENT_MAX_STEPS", "6"))),
+            mini_agent_step_timeout=float(os.getenv("WEBCHAT_MINI_AGENT_STEP_TIMEOUT", "30")),
+            mini_agent_total_timeout=float(os.getenv("WEBCHAT_MINI_AGENT_TOTAL_TIMEOUT", "240")),
+            mini_agent_max_output_chars=max(200, int(os.getenv("WEBCHAT_MINI_AGENT_MAX_OUTPUT_CHARS", "4000"))),
+            mini_agent_max_consecutive_errors=max(1, int(os.getenv("WEBCHAT_MINI_AGENT_MAX_CONSECUTIVE_ERRORS", "2"))),
         )
         settings.ensure_dirs()
         return settings

@@ -543,6 +543,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "name": APP_NAME,
             "version": "0.1.0",
             "sso": {"enabled": oidc_client.enabled},
+            "mini_agent": {
+                "enabled": settings.mini_agent_enabled,
+                "max_steps": settings.mini_agent_max_steps,
+            },
             "agent_enabled": settings.agent_enabled,
             "agent_engine": "external" if settings.agent_enabled else "local",
             "sandbox": settings.sandbox,

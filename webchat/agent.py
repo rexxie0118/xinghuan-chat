@@ -27,6 +27,7 @@ from .config import Settings
 from kb.context_budget import ContextBudget, Section
 from .external_agent import ExternalAgentClient
 from .knowledge import KnowledgeService
+from .mini_agent import MiniAgentRunner
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -356,6 +357,16 @@ class AgentRunner:
 
         if (mode == "agent" or live) and imported_agent is None:
             self._check_cancel(cancel_token)
+            if self.settings.mini_agent_enabled:
+                mini_result = self._run_mini_loop(
+                    question=question,
+                    result=result,
+                    kb=kb,
+                    status=status,
+                    cancel_token=cancel_token,
+                )
+                if mini_result is not None:
+                    return mini_result
             tool_result = self._run_tool_loop(
                 question=question,
                 history=history,
@@ -563,6 +574,54 @@ class AgentRunner:
             + f"问题：{question}"
         )
         return (kb.provider.chat.complete(system, user, max_tokens=1200) or "").strip()
+
+    def _run_mini_loop(
+        self,
+        *,
+        question: str,
+        result: dict[str, Any],
+        kb: KnowledgeService,
+        status: Callable[[str, str], None],
+        cancel_token: CancellationToken | None,
+    ) -> AgentResult | None:
+        """mini-swe-agent 风格 bash 循环；仅在有真实 LLM 时启用（mock 直接跳过）。"""
+        if kb.provider.is_mock:
+            return None
+        chat = getattr(kb.provider.chat, "complete", None)
+        if chat is None:
+            return None
+        runner = MiniAgentRunner(self.settings, self.sandbox, chat, run_id=new_id("mini"))
+        mini = runner.run(
+            question,
+            context_hits=result.get("hits") or [],
+            cancel_token=cancel_token,
+            on_status=status,
+        )
+        warnings: list[str] = []
+        if mini.exit_status != "Submitted":
+            warnings.append(f"mini agent 提前结束：{mini.exit_status}")
+        indices = sorted(
+            {
+                int(n)
+                for n in re.findall(r"\[(\d+)\]", mini.answer)
+                if 1 <= int(n) <= 6
+            }
+        )
+        return AgentResult(
+            answer=mini.answer,
+            citations=self._citations_from_indices(indices, result),
+            trace=list(mini.steps),
+            engine="local",
+            mode="agent",
+            warnings=warnings,
+            meta={
+                "answer_mode": "mini_agent",
+                "exit_status": mini.exit_status,
+                "api_calls": mini.api_calls,
+                "trajectory": mini.trajectory_path,
+                "kb_id": kb.info.id,
+            },
+        )
 
     def _run_tool_loop(
         self,

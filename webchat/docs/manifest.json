@@ -1,7 +1,17 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2026-12-11",
+  "updated_at": "2026-12-21",
   "iterations": [
+    {
+      "id": "2026-12-21-01",
+      "title": "Mini Agent：参考 mini-swe-agent 的极简 bash 回路",
+      "date": "2026-12-21",
+      "summary": "bash 唯一工具、线性历史即轨迹、无状态单步执行；默认关闭，mock 自动跳过。",
+      "record": "iterations/2026-12-21-01.html",
+      "diagrams": [
+        "architecture/2026-12-21-mini-agent.svg"
+      ]
+    },
     {
       "id": "2026-12-11-03",
       "title": "安全基线：限速 + Secure Cookie + 安全响应头",
@@ -938,6 +948,13 @@
       "date": "2026-12-11",
       "src": "architecture/2026-12-11-security-baseline.svg",
       "note": "限速 + Secure Cookie + HSTS 等安全响应头。"
+    },
+    {
+      "id": "2026-12-21-v55",
+      "label": "v55 · Mini Agent",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-mini-agent.svg",
+      "note": "参考 mini-swe-agent 的极简 bash 循环执行引擎。"
     }
   ]
 }

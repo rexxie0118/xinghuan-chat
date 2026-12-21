@@ -72,6 +72,7 @@ python3 -m venv .venv
 - 多用户、HttpOnly Session、SQLite 持久化
 - OIDC SSO 登录（authorization code + PKCE + RS256），附带本地测试 IdP
 - 登录/注册限速 + Secure Cookie + HSTS 等安全响应头
+- Mini Agent：参考 mini-swe-agent 的极简 bash 循环（`WEBCHAT_MINI_AGENT=1` 启用）
 - DeepSeek / ARK / OpenAI 兼容模型可配置
 - 执行层抽象为 `SandboxRunner`，后续可替换 Docker / K8s
 

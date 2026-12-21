@@ -1,0 +1,107 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-01</div>
+    <h1>Mini Agent：参考 mini-swe-agent 的极简 bash 回路</h1>
+    <p class="lede">
+      把 SWE-agent/mini-swe-agent 的三条设计原则引入星环：bash 唯一工具、
+      完全线性历史即轨迹、无状态单步执行。作为 Agent 模式下工具循环之外的
+      另一套执行引擎，默认关闭、mock 模型自动跳过。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：161 项通过（新增 11）</span>
+      <span>架构：v55</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>三条原则 → 星环落地</h2>
+    <pre class="record-pre">mini-swe-agent                星环 v55
+─────────────────────────────────────────────────
+bash 唯一工具                FINAL: / ```bash 二选一协议
+线性历史=轨迹                messages 全量追加 + trajectory.json
+subprocess.run 无状态执行     每步独立 RunRequest → SandboxRunner
+step/cost/time 三闸门         max_steps / total_timeout
+FormatError 容错             连续格式错误 → RepeatedFormatError 退出
+trajectory 每步落盘           data/runs/<run_id>/trajectory.json</pre>
+  </section>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><code>webchat/mini_agent.py</code>：MiniAgentRunner（~230 行），模型只需实现 <code>complete(system, user)</code>。</li>
+      <li>执行层复用 SandboxRunner 抽象：本地 subprocess / Apple Container 均可直接替换，不维持 shell 会话。</li>
+      <li>输出超长截断（保头尾）、执行异常同样作为观察回填给模型、取消令牌每步检查。</li>
+      <li>AgentRunner 接入：settings.mini_agent_enabled 开启时，agent 模式优先走 mini 循环；mock 模型自动跳过（不产生幻觉）。</li>
+      <li>UI 无需改动：mini 步骤以 trace 条目呈现；/api/meta 暴露 mini_agent.enabled。</li>
+      <li>引用回填：回答中的 [n] 编号走既有 _citations_from_indices 校验。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>与 mini-swe-agent 的差异</h2>
+    <ul>
+      <li>执行不是裸 subprocess.run，而是星环 SandboxRunner（换来沙箱可替换，代价是多一层 RunRequest 协议）。</li>
+      <li>结束标记用 FINAL: 前缀而非 sentinel echo（解析更稳，代价是与上游工具链不互通）。</li>
+      <li>暂无 cost_limit（mock 无成本概念；接真实计费 API 后补）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>每步 bash 通过沙箱执行，但模型自身只受文本协议约束——提示注入仍需依赖沙箱隔离。</li>
+      <li>单步超时 30s / 总超时 240s / 默认 6 步，参数可经 WEBCHAT_MINI_AGENT_* 调整。</li>
+      <li>默认关闭：当前部署用 mock 模型，配置真实 LLM Key 后自动生效。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">bash→FINAL 全链路：exit=Submitted，轨迹落盘 4 条线性消息 ✓
+任务消息携带 KB 证据 ✓
+格式错误恢复 / 连续错误退出 RepeatedFormatError ✓
+步数上限 LimitsExceeded / 总超时 TimeExceeded ✓
+20k 字符输出截断（保头尾）✓
+执行失败回填 returncode=3 → 模型恢复 ✓
+取消令牌 → 异常抛出 ✓
+meta.mini_agent.enabled ✓ / 默认关闭 ✓
+161 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>接真实 LLM 后做一次端到端试跑（DeepSeek / ARK）。</li>
+      <li>成本闸门（cost_limit）+ token 计量。</li>
+      <li>轨迹查看页（复用 docs 或 artifacts 通道）。</li>
+      <li>考虑 /applesandbox 路径跑通 Apple Container 单步执行。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-mini-agent.svg" alt="v55 mini agent" />
+      <figcaption>v55：mini bash 循环作为 Agent 模式的极简执行引擎。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">14 个已完成里程碑，6 个待办；本次属于执行层借鉴重构。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P0</td><td>OIDC SSO + 本地测试 IdP</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>TLS / 密钥 / 安全基线</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P0</td><td>Postgres 备份恢复 / 高可用</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>多 Worker 压测 / exactly-once 边界</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>Prometheus / OTel / 审计导出</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>中文 KB 检索评测</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>真实多模态 / OCR / ASR</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>时间 KG 推理 / as-of 问答</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+</article>
