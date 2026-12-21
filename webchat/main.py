@@ -62,7 +62,7 @@ from .sandbox.apple_pool import AppleContainerPool
 from .sandbox.apple_network import network_policy
 from .sandbox.docker_runtime import DockerContainerRuntime
 from .container_workspaces import ContainerWorkspaceService, RuntimeReaper
-from .pi_agent import PiAgentIdleReaper, PiAgentManager
+from .pi_agent import PiAgentIdleReaper, PiAgentManager, check_pi_runtime_cli
 from .pi_usage import PiUsageStore
 from .tools import ToolError, build_tool_registry
 from .websearch import register_web_tools
@@ -307,6 +307,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     sandbox = build_sandbox_runner(settings)
     container_runtime = AppleContainerRuntime(settings)
+    for _warning in check_pi_runtime_cli(settings):
+        LOG.warning(_warning)
     pi_runtime_kind = str(settings.pi_container_runtime).lower()
     pi_container_runtime = None
     pi_workspace_service = None

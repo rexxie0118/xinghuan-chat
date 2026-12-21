@@ -36,6 +36,34 @@ PI_VERSION = "1.9.1"
 PI_SESSION_FORMAT = "pi-rpc-jsonl-1"
 
 
+def check_pi_runtime_cli(settings: Any) -> list[str]:
+    """Return actionable startup warnings for missing pi runtime CLIs.
+
+    Pure function: it only inspects ``settings`` and the current PATH via
+    ``shutil.which`` and never mutates global state.
+    """
+    if getattr(settings, "pi_agent_enabled", False) is not True:
+        return []
+    runtime = str(getattr(settings, "pi_container_runtime", "local") or "local").strip().lower()
+    if runtime == "docker":
+        binary = str(getattr(settings, "pi_container_cli", "docker") or "docker").strip()
+        hint = "hint: install Docker CLI on the host, or set WEBCHAT_PI_CONTAINER_RUNTIME=local (with WEBCHAT_PI_COMMAND=pi)"
+    elif runtime == "apple":
+        binary = str(getattr(settings, "apple_container_bin", "container") or "container").strip()
+        hint = "hint: install Apple Container (container), or set APPLE_CONTAINER_BIN / switch WEBCHAT_PI_CONTAINER_RUNTIME"
+    else:
+        binary = str(getattr(settings, "pi_command", "pi") or "pi").strip()
+        hint = "hint: install the pi CLI, or point WEBCHAT_PI_COMMAND at its absolute path"
+    if not binary:
+        return []
+    if shutil.which(binary) is not None:
+        return []
+    return [
+        f"pi runtime CLI '{binary}' for runtime '{runtime}' not found on PATH; "
+        f"pi agent sessions will fail to start and requests will silently fall back to mini agent. {hint}"
+    ]
+
+
 class PiAgentError(RuntimeError):
     """Base error for pi RPC integration."""
 
