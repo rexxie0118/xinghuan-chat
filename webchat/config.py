@@ -125,6 +125,12 @@ class Settings:
     pi_agent_enabled: bool = False
     pi_agent_admin_only: bool = True
     pi_agent_route_mode: str = "escalation"
+    pi_container_runtime: str = "docker"
+    pi_container_cli: str = "docker"
+    pi_container_image: str = "xinghuan/pi-agent:1.9.1-node22-bookworm"
+    pi_container_cpus: int = 2
+    pi_container_memory: str = "2G"
+    pi_container_network: str = "default"
     pi_command: str = "pi"
     pi_container_command: str = "/usr/local/bin/pi"
     pi_provider: str = "deepseek"
@@ -253,6 +259,21 @@ class Settings:
             pi_agent_route_mode=(
                 os.getenv("WEBCHAT_PI_AGENT_ROUTE_MODE") or "escalation"
             ).strip().lower(),
+            pi_container_runtime=(
+                os.getenv("WEBCHAT_PI_CONTAINER_RUNTIME") or "docker"
+            ).strip().lower(),
+            pi_container_cli=(os.getenv("WEBCHAT_PI_CONTAINER_CLI") or "docker").strip(),
+            pi_container_image=(
+                os.getenv("WEBCHAT_PI_CONTAINER_IMAGE")
+                or "xinghuan/pi-agent:1.9.1-node22-bookworm"
+            ).strip(),
+            pi_container_cpus=max(
+                1, int(os.getenv("WEBCHAT_PI_CONTAINER_CPUS", "2"))
+            ),
+            pi_container_memory=(os.getenv("WEBCHAT_PI_CONTAINER_MEMORY") or "2G").strip(),
+            pi_container_network=(
+                os.getenv("WEBCHAT_PI_CONTAINER_NETWORK") or "default"
+            ).strip(),
             pi_command=(os.getenv("WEBCHAT_PI_COMMAND") or "pi").strip(),
             pi_container_command=(
                 os.getenv("WEBCHAT_PI_CONTAINER_COMMAND") or "/usr/local/bin/pi"

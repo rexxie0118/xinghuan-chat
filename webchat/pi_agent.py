@@ -199,13 +199,14 @@ class LocalPiProcess(PopenPiProcess):
 
 def container_exec_argv(
     *,
+    binary: str = "container",
     container_id: str,
     argv: list[str],
     env: dict[str, str],
     workdir: str | None = None,
 ) -> list[str]:
     """Build Apple Container exec args without exposing secret values in logs."""
-    command = ["exec"]
+    command = [binary, "exec"]
     for name, value in env.items():
         command += ["-e", f"{name}={value}"]
     if workdir:
@@ -227,10 +228,12 @@ class ContainerPiProcessFactory:
         runtime: Any,
         key: str,
         *,
+        binary: str = "container",
         popen_factory: Callable[..., Any] | None = None,
     ) -> None:
         self.runtime = runtime
         self.key = key
+        self.binary = binary
         self._popen = popen_factory or subprocess.Popen
 
     def __call__(self, argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
@@ -238,6 +241,7 @@ class ContainerPiProcessFactory:
         if info.state != "running":
             raise PiProcessError(f"pi 容器未运行（state={info.state}）")
         command = container_exec_argv(
+            binary=self.binary,
             container_id=str(info.container_id or info.name),
             argv=argv,
             env=env,
@@ -653,8 +657,14 @@ class PiAgentManager:
         return cleaned or "default"
 
     def _default_client_factory(self, user_id: str, conversation_id: str) -> PiRpcClient:
-        using_container = str(self.settings.sandbox or "local").startswith("apple")
-        if using_container:
+        runtime_kind = str(
+            getattr(
+                self.settings,
+                "pi_container_runtime",
+                "apple" if str(self.settings.sandbox or "local").startswith("apple") else "",
+            )
+        ).lower()
+        if runtime_kind in {"docker", "apple"}:
             if self.workspace_service is None or self.runtime is None:
                 raise PiAgentError("pi 容器模式缺少 workspace/runtime 适配器")
             mapping = self.workspace_service.ensure_workspace(user_id, conversation_id)
@@ -673,7 +683,14 @@ class PiAgentManager:
                 inherit_env=False,
                 env_keys=("DEEPSEEK_API_KEY",),
             )
-            factory = ContainerPiProcessFactory(self.runtime, key)
+            binary = (
+                str(self.settings.pi_container_cli)
+                if runtime_kind == "docker"
+                else str(getattr(self.settings, "apple_container_bin", "container"))
+            )
+            factory = ContainerPiProcessFactory(
+                self.runtime, key, binary=binary
+            )
             return PiRpcClient(config, process_factory=factory)
 
         root = Path(self.settings.data_dir).expanduser() / "runs" / "pi"
@@ -890,7 +907,14 @@ class PiAgentManager:
         from .pi_handoff import HANDOFF_FILENAME
 
         encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
-        if str(getattr(self.settings, "sandbox", "local")).startswith("apple"):
+        runtime_kind = str(
+            getattr(
+                self.settings,
+                "pi_container_runtime",
+                "apple" if str(self.settings.sandbox or "local").startswith("apple") else "",
+            )
+        ).lower()
+        if runtime_kind in {"docker", "apple"}:
             if self.workspace_service is None or self.runtime is None:
                 raise PiAgentError("pi 容器模式缺少 workspace/runtime 适配器")
             mapping = self.workspace_service.ensure_workspace(user_id, conversation_id)
@@ -1102,6 +1126,13 @@ class PiAgentManager:
                     getattr(self.settings, "pi_agent_max_cost_per_window_cny", 0)
                 ),
                 "max_escalations": int(getattr(self.settings, "pi_agent_max_escalations", 1)),
+                "container_runtime": str(
+                    getattr(
+                        self.settings,
+                        "pi_container_runtime",
+                        "apple" if str(self.settings.sandbox or "local").startswith("apple") else "local",
+                    )
+                ),
             }
 
     def close(self) -> None:

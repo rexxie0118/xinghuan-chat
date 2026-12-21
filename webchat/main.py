@@ -60,6 +60,7 @@ from .sandbox import build_sandbox_runner
 from .sandbox.apple_runtime import AppleContainerRuntime, ContainerRuntimeError
 from .sandbox.apple_pool import AppleContainerPool
 from .sandbox.apple_network import network_policy
+from .sandbox.docker_runtime import DockerContainerRuntime
 from .container_workspaces import ContainerWorkspaceService, RuntimeReaper
 from .pi_agent import PiAgentIdleReaper, PiAgentManager
 from .pi_usage import PiUsageStore
@@ -306,6 +307,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     sandbox = build_sandbox_runner(settings)
     container_runtime = AppleContainerRuntime(settings)
+    pi_runtime_kind = str(settings.pi_container_runtime).lower()
+    pi_container_runtime = None
+    pi_workspace_service = None
+    if pi_runtime_kind == "docker":
+        pi_container_runtime = DockerContainerRuntime(settings)
+        pi_workspace_service = ContainerWorkspaceService(settings, pi_container_runtime)
+    elif pi_runtime_kind == "apple":
+        pi_container_runtime = container_runtime
+        pi_workspace_service = workspace_service
     container_pool = None
     if settings.sandbox.startswith("apple") and settings.apple_pool_enabled:
         container_pool = AppleContainerPool(settings, container_runtime)
@@ -336,8 +346,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     pi_usage_store = PiUsageStore(settings.db_path)
     pi_agent_manager = PiAgentManager(
         settings,
-        workspace_service=workspace_service,
-        runtime=container_runtime,
+        workspace_service=pi_workspace_service,
+        runtime=pi_container_runtime,
         usage_store=pi_usage_store,
         audit=audit,
     )
@@ -485,8 +495,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.kb = registry.get(registry.infos[0].id)
     app.state.sandbox = sandbox
     app.state.container_runtime = container_runtime
+    app.state.pi_container_runtime = pi_container_runtime
     app.state.container_pool = container_pool
     app.state.workspace_service = workspace_service
+    app.state.pi_workspace_service = pi_workspace_service
     app.state.pi_agent_manager = pi_agent_manager
     app.state.active_runs = active_runs
     app.state.gate = gate

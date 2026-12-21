@@ -313,6 +313,7 @@ class PiAgentManagerTest(unittest.TestCase):
 
     def test_container_exec_argv_contains_env_and_workdir(self):
         command = container_exec_argv(
+            binary="container",
             container_id="xh-rt-test",
             argv=["/usr/local/bin/pi", "--mode", "rpc"],
             env={"DEEPSEEK_API_KEY": "runtime-only"},
@@ -321,7 +322,7 @@ class PiAgentManagerTest(unittest.TestCase):
         self.assertEqual(
             command,
             [
-                "exec", "-e", "DEEPSEEK_API_KEY=runtime-only",
+                "container", "exec", "-e", "DEEPSEEK_API_KEY=runtime-only",
                 "-w", "/workspace/sessions/c1", "xh-rt-test",
                 "/usr/local/bin/pi", "--mode", "rpc",
             ],
@@ -377,13 +378,14 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
                 state="running", container_id="xh-rt-test", name="xh-rt-test"
             )
         )
-        factory = ContainerPiProcessFactory(runtime, "user:1", popen_factory=fake_popen)
+        factory = ContainerPiProcessFactory(runtime, "user:1", binary="docker", popen_factory=fake_popen)
         process = factory(
             ["/usr/local/bin/pi", "--mode", "rpc"],
             "/workspace/sessions/c1",
             {"DEEPSEEK_API_KEY": "runtime-only"},
         )
         self.assertIsInstance(process, PopenPiProcess)
+        self.assertEqual(captured["command"][0], "docker")
         self.assertIn("-e", captured["command"])
         self.assertIn("DEEPSEEK_API_KEY=runtime-only", captured["command"])
         self.assertEqual(captured["cwd"], None)
