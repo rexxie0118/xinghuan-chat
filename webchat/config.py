@@ -58,6 +58,8 @@ class Settings:
     secure_cookie: bool
     kb_provider: str | None
     seed_demo_users: bool
+    selfiter_backend: str = "mini"
+    selfiter_max_total_tokens: int = 120000
     kb_db_url: str = ""
     allow_script_exec: bool = True
     sandbox: str = "local"
@@ -175,6 +177,12 @@ class Settings:
             secure_cookie=_env_bool("WEBCHAT_SECURE_COOKIE", False),
             kb_provider=(os.getenv("WEBCHAT_KB_PROVIDER") or "").strip() or None,
             seed_demo_users=_env_bool("WEBCHAT_SEED_DEMO_USERS", True),
+            selfiter_backend=(
+                os.getenv("WEBCHAT_SELFITER_BACKEND") or "mini"
+            ).strip().lower(),
+            selfiter_max_total_tokens=max(
+                0, int(os.getenv("WEBCHAT_SELFITER_MAX_TOTAL_TOKENS", "120000"))
+            ),
             allow_script_exec=_env_bool("WEBCHAT_ALLOW_SCRIPT_EXEC", True),
             sandbox=(os.getenv("WEBCHAT_SANDBOX") or "local").strip(),
             mcp_config=Path(

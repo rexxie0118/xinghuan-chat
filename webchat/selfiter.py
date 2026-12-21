@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import getpass
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -52,6 +55,7 @@ class TrackResult:
     commit: str = ""
     error: str = ""
     duration_seconds: int = 0
+    warning: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +67,7 @@ class TrackResult:
             "commit": self.commit,
             "error": self.error,
             "duration_seconds": self.duration_seconds,
+            "warning": self.warning,
         }
 
 
@@ -72,7 +77,16 @@ class Implementer(Protocol):
     def implement(self, worktree: Path, task: TaskSpec) -> None: ...
 
 
-ImplementerBackend = Implementer
+class ImplementerBackend(Protocol):
+    """Common autonomous implementation engine contract.
+
+    ScriptImplementer, MiniAgentImplementer, and PiImplementerBackend are
+    siblings behind run_track; none is privileged by this protocol.
+    """
+
+    name: str
+
+    def implement(self, worktree: Path, task: TaskSpec) -> None: ...
 
 class ScriptImplementer:
     """在 worktree 里执行 bash 实现脚本（未来可由 mini agent 驱动生成）。"""
@@ -82,6 +96,7 @@ class ScriptImplementer:
     def __init__(self, script: str, timeout: float = 300.0) -> None:
         self.script = script
         self.timeout = timeout
+        self.warnings: list[str] = []
 
     def implement(self, worktree: Path, task: TaskSpec) -> None:
         proc = subprocess.run(
@@ -108,6 +123,10 @@ class NoopImplementer:
 
 
 # ------------------------------------------------------------------ track
+
+
+class SelfiterCostGuardError(RuntimeError):
+    """Raised when a backend's task-level cost/quota guard blocks implementation."""
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -181,9 +200,13 @@ def run_track(
         # ---- 实现
         try:
             implementer.implement(worktree, task)
+        except SelfiterCostGuardError as exc:
+            destroy(keep, False)
+            return finish(False, "cost_guard", error=str(exc), warning=str(exc))
         except Exception as exc:  # noqa: BLE001
             destroy(keep, False)
             return finish(False, "failed_impl", error=f"{type(exc).__name__}: {exc}")
+        implementation_warning = "; ".join(getattr(implementer, "warnings", []) or [])
 
         # ---- 闸门 3：必须有改动
         changed = _git(worktree, "status", "--porcelain")
@@ -203,11 +226,17 @@ def run_track(
             )
         except subprocess.TimeoutExpired:
             destroy(keep, False)
-            return finish(False, "failed_test", error=f"测试超时（>{test_timeout:.0f}s）")
+            return finish(
+                False, "failed_test", error=f"测试超时（>{test_timeout:.0f}s）",
+                warning=implementation_warning,
+            )
         tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-40:])
         if proc.returncode != 0 or "FAILED" in tail or "OK" not in tail:
             destroy(keep, False)
-            return finish(False, "failed_test", test_summary=tail, error="测试未通过")
+            return finish(
+                False, "failed_test", test_summary=tail, error="测试未通过",
+                warning=implementation_warning,
+            )
 
         # ---- 闸门 5：测试绿才 commit（只 commit 在分支上）
         _git(worktree, "add", "-A")
@@ -217,7 +246,7 @@ def run_track(
             return finish(False, "failed_commit", test_summary=tail, error=committed.stderr.strip()[:300])
         sha = _git(worktree, "rev-parse", "HEAD").stdout.strip()
         destroy(keep, True)  # 分支保留等人工 review；worktree 目录默认清掉
-        return finish(True, "committed", test_summary=tail, commit=sha)
+        return finish(True, "committed", test_summary=tail, commit=sha, warning=implementation_warning)
     except KeyboardInterrupt:
         destroy(keep, False)
         raise
@@ -293,7 +322,13 @@ def main() -> None:
     run_p.add_argument("--instructions", default="")
     run_p.add_argument("--script", default="", help="bash 实现脚本；为空则用 noop 实现者")
     run_p.add_argument("--implementer", choices=["script", "noop", "mini"], default=None,
-                       help="mini = 用 MiniAgentRunner（真实 LLM）实现")
+                       help="兼容旧口径：script/noop/mini；省略时由 --backend 选择")
+    run_p.add_argument(
+        "--backend",
+        choices=["mini", "pi"],
+        default=(os.getenv("WEBCHAT_SELFITER_BACKEND") or "mini").strip().lower(),
+        help="自主实现引擎；默认 mini，pi 需显式选择",
+    )
     run_p.add_argument("--instructions-file", default="", help="任务说明文件（mini 实现者用）")
     run_p.add_argument("--kb-config", default="webchat/kb.config.local.json",
                        help="mini 实现者的 KB 配置（取 chat 模型）")
@@ -327,7 +362,70 @@ def main() -> None:
         if args.instructions_file:
             instructions = Path(args.instructions_file).read_text(encoding="utf-8")
         task = TaskSpec(task_id=args.task_id, title=args.title, instructions=instructions)
-        if args.implementer == "mini":
+        if args.implementer is None and args.backend == "pi":
+            from .config import Settings
+            from .db import init_db
+            from .observability import AuditLog
+            from .pi_usage import PiUsageStore
+
+            settings = Settings.from_env()
+            init_db(settings.db_path)
+            balance = None
+            startup_warning = ""
+            try:
+                from .cost_guard import balance_from_config
+                from kb.config import load_config
+
+                balance = balance_from_config(
+                    load_config(args.kb_config if Path(args.kb_config).exists() else None),
+                    threshold=args.min_balance_cny,
+                )
+                if balance.blocked:
+                    blocked = TrackResult(ok=False, phase="cost_guard", error=balance.warning)
+                    print(json.dumps(blocked.to_dict(), ensure_ascii=False, indent=2))
+                    sys.exit(1)
+                if balance.total_balance is not None and balance.warning:
+                    startup_warning = balance.warning
+            except SystemExit:
+                if not Path(args.kb_config).exists():
+                    raise
+                # Local KB config is optional for pi startup; balance preflight
+                # is best effort and cannot expose its key.
+                balance = None
+            if startup_warning:
+                print("  [pi] 低余额提示", startup_warning, flush=True)
+
+            def mini_fallback():
+                chat = build_chat(args.kb_config if Path(args.kb_config).exists() else None)
+                from .mini_agent import MiniAgentConfig
+
+                mini_config = MiniAgentConfig(
+                    max_steps=args.max_steps,
+                    step_timeout=60.0,
+                    total_timeout=args.total_timeout,
+                    max_consecutive_errors=3,
+                    max_total_tokens=args.max_total_tokens,
+                )
+                return MiniAgentImplementer(
+                    chat,
+                    config=mini_config,
+                    balance_gate=(lambda: balance) if balance is not None else None,
+                    startup_warning=startup_warning,
+                )
+
+            implementer: Implementer = PiImplementerBackend(
+                settings,
+                usage_store=PiUsageStore(settings.db_path),
+                audit=AuditLog(settings.db_path),
+                fallback_factory=mini_fallback,
+                user_id=os.getenv("WEBCHAT_SELFITER_USER_ID") or getpass.getuser(),
+                max_total_tokens=args.max_total_tokens,
+                total_timeout=args.total_timeout,
+                output_reserve_tokens=int(settings.pi_agent_output_reserve_tokens),
+                restart_attempts=int(settings.pi_agent_restart_attempts),
+                restart_backoff_seconds=float(settings.pi_agent_restart_backoff_seconds),
+            )
+        elif args.implementer == "mini" or (args.backend == "mini" and args.implementer is None):
             from .mini_agent import MiniAgentConfig
 
             chat = build_chat(args.kb_config if Path(args.kb_config).exists() else None)
@@ -407,6 +505,7 @@ class MiniAgentImplementer:
         self.venv_python = venv_python or str(REPO_ROOT / ".venv" / "bin" / "python")
         self.balance_gate = balance_gate
         self.startup_warning = startup_warning
+        self.warnings: list[str] = []
 
     def implement(self, worktree: Path, task: TaskSpec) -> None:
         from .config import Settings
@@ -444,6 +543,8 @@ class MiniAgentImplementer:
             prompt,
             on_status=lambda t, d: print(f"  [mini] {t} · {d}", flush=True),
         )
+        self.warnings.extend(warnings)
+        self.warnings.extend(getattr(result, "warnings", []) or [])
         if result.exit_status != "Submitted":
             raise RuntimeError(
                 f"mini agent 异常结束（{result.exit_status}）：{result.answer[:300]}"
@@ -467,25 +568,368 @@ def build_chat(kb_config: str | None):
 
 
 class PiImplementerBackend:
-    """M3 interface stub; activation follows dynamic-routing validation."""
+    """Autonomous implementation backend backed by a dedicated local pi RPC process.
+
+    One task owns one process, one session directory, and one token budget.
+    This is intentionally local-only: isolation remains the selfiter git
+    worktree plus its five gates, not a container boundary.
+    """
 
     name = "pi"
 
     def __init__(
         self,
-        manager=None,
+        settings=None,
         *,
-        run_timeout: float = 900.0,
-        max_escalations: int = 1,
+        usage_store=None,
+        audit=None,
+        client_factory=None,
+        fallback_implementer: ImplementerBackend | None = None,
+        fallback_factory=None,
+        sleep=time.sleep,
+        user_id: str = "selfiter",
+        max_total_tokens: int = 120000,
+        total_timeout: float = 900.0,
+        output_reserve_tokens: int = 4000,
+        restart_attempts: int = 3,
+        restart_backoff_seconds: float = 0.5,
     ) -> None:
-        self.manager = manager
-        self.run_timeout = run_timeout
-        self.max_escalations = max_escalations
+        self.settings = settings
+        self.usage_store = usage_store
+        self.audit = audit
+        self._external_client_factory = client_factory
+        self.fallback_implementer = fallback_implementer
+        self.fallback_factory = fallback_factory
+        self._sleep = sleep
+        self.user_id = user_id
+        self.max_total_tokens = max(0, int(max_total_tokens))
+        self.total_timeout = max(1.0, float(total_timeout))
+        self.output_reserve_tokens = max(1, int(output_reserve_tokens))
+        self.restart_attempts = max(1, int(restart_attempts))
+        self.restart_backoff_seconds = max(0.0, float(restart_backoff_seconds))
+        self.warnings: list[str] = []
 
     def implement(self, worktree: Path, task: TaskSpec) -> None:
-        raise NotImplementedError(
-            "pi selfiter backend 是 M3 预留接口；当前自主实现仍使用 mini backend"
+        try:
+            self._implement_with_pi(worktree, task)
+        except SelfiterCostGuardError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # A missing binary or a process/protocol failure should not kill an
+            # autonomous delivery when the proven mini engine is available. Cost
+            # guard failures deliberately do not fall back: switching engines
+            # would spend more money after the guard already stopped pi.
+            if not self._is_pi_availability_failure(exc):
+                raise
+            fallback = self.fallback_implementer
+            if fallback is None and self.fallback_factory is not None:
+                fallback = self.fallback_factory()
+            if fallback is None:
+                raise RuntimeError(f"pi 后端不可用且没有 mini fallback：{exc}") from exc
+            warning = f"pi 后端不可用，已回退 mini：{type(exc).__name__}: {exc}"
+            self.warnings.append(warning)
+            fallback.implement(worktree, task)
+            self.warnings.extend(getattr(fallback, "warnings", []) or [])
+
+    @staticmethod
+    def _is_pi_availability_failure(exc: BaseException) -> bool:
+        from .pi_agent import PiAgentError
+
+        if not isinstance(exc, PiAgentError):
+            return False
+        # Budget/quota and a settled-but-aborted model run are policy/task
+        # outcomes, while these subclasses mean the engine itself failed.
+        from .pi_agent import PiProcessError, PiProtocolError, PiTimeoutError
+
+        return isinstance(exc, (PiProcessError, PiProtocolError, PiTimeoutError))
+
+    @staticmethod
+    def _safe_segment(value: str) -> str:
+        cleaned = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value).strip("-")
+        return cleaned or "task"
+
+    @staticmethod
+    def _redact_bash_command(command: str) -> str:
+        value = str(command or "")
+        replacements = [
+            (r"(sk|pk)-[A-Za-z0-9_-]{8,}", r"\1-***"),
+            (r"(?i)(DEEPSEEK_API_KEY|API_KEY|TOKEN|PASSWORD)\s*=\s*[^\s&;]+", r"\1=***"),
+            (r"(?i)(Authorization\s*:\s*Bearer\s+)[^\s&;]+", r"\1***"),
+        ]
+        for pattern, replacement in replacements:
+            value = re.sub(pattern, replacement, value)
+        return " ".join(value.split())[:1000]
+
+    def _settings(self):
+        if self.settings is not None:
+            return self.settings
+        from .config import Settings
+
+        self.settings = Settings.from_env()
+        return self.settings
+
+    def _build_config(self, settings, worktree: Path, task: TaskSpec):
+        from .pi_agent import PiAgentConfig
+
+        run_id = self._safe_segment(task.task_id)
+        session_dir = Path(settings.data_dir).expanduser() / "runs" / "selfiter" / run_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        return PiAgentConfig(
+            command=str(settings.pi_command),
+            cwd=str(worktree.resolve()),
+            session_dir=str(session_dir),
+            session_id=f"selfiter-{run_id}",
+            provider=str(settings.pi_provider),
+            model=str(settings.pi_model),
+            tools=str(getattr(settings, "pi_agent_tools", "read,edit,write,bash")),
+            agent_dir=str(Path(settings.data_dir).expanduser() / "runs" / "pi" / "agent-dir"),
+            start_timeout=float(settings.pi_start_timeout),
+            run_timeout=self.total_timeout,
         )
+
+    def _client(self, config):
+        if self._external_client_factory is not None:
+            return self._external_client_factory(config)
+        from .pi_agent import PiRpcClient
+
+        return PiRpcClient(config)
+
+    def _build_prompt(self, worktree: Path, task: TaskSpec) -> str:
+        wt = str(worktree.resolve())
+        return (
+            f"开发任务：{task.title}\n\n{task.instructions}\n\n"
+            f"工作区（git worktree）绝对路径：{wt}\n\n"
+            "硬性要求：\n"
+            f"1. 所有文件操作必须在当前 cwd（{wt}）内完成；\n"
+            f"2. 运行测试只针对本次新增/修改的测试文件，优先用："
+            f"{REPO_ROOT / '.venv' / 'bin' / 'python'} -m unittest <目标测试> -v；\n"
+            "3. 禁止跑全量测试套件；全量门禁由 selfiter 在实现完成后统一执行；\n"
+            "4. 禁止任何 git 写操作（add、commit、stash、checkout、restore、push 等）；\n"
+            "5. 只做任务要求的改动，不修改范围外文件；\n"
+            "6. 完成后简短总结改动与已运行的目标测试。\n"
+        )
+
+    def _audit(self, *, event_type: str, action: str, status: str = "ok", metadata=None, conversation_id: str = "") -> None:
+        if self.audit is None:
+            return
+        self.audit.record(
+            event_type=event_type,
+            component="selfiter_pi",
+            action=action,
+            status=status,
+            metadata=metadata or {},
+            user_id=self.user_id,
+            conversation_id=conversation_id,
+        )
+
+    def _quota_check(self, *, conversation_id: str, projected_tokens: int) -> None:
+        if self.usage_store is None:
+            return
+        settings = self._settings()
+        decision = self.usage_store.check_quota(
+            self.user_id,
+            window_seconds=int(getattr(settings, "pi_agent_quota_window_seconds", 86400)),
+            max_total_tokens=int(getattr(settings, "pi_agent_max_total_tokens_per_window", 0)),
+            max_cost_total=float(getattr(settings, "pi_agent_max_cost_per_window_cny", 0)),
+            projected_tokens=projected_tokens,
+        )
+        if not decision.get("allowed"):
+            self._audit(
+                event_type="pi_quota",
+                action="selfiter",
+                status="blocked",
+                metadata={"decision": decision},
+                conversation_id=conversation_id,
+            )
+            raise SelfiterCostGuardError(str(decision.get("reason") or "pi 24h 配额已超限"))
+
+    def _observe(self, *, events: list[dict[str, Any]], conversation_id: str):
+        def observe(record: dict[str, Any]) -> None:
+            events.append(record)
+            if record.get("type") == "tool_execution_start" and record.get("toolName") == "bash":
+                args = record.get("args")
+                command = args.get("command") if isinstance(args, dict) else ""
+                command_text = self._redact_bash_command(command)
+                self._audit(
+                    event_type="pi_bash_command",
+                    action="bash",
+                    metadata={
+                        "command": command_text,
+                        "command_sha256": hashlib.sha256(
+                            command_text.encode("utf-8")
+                        ).hexdigest(),
+                        "tool_call_id": str(record.get("toolCallId") or ""),
+                    },
+                    conversation_id=conversation_id,
+                )
+
+        return observe
+
+    @classmethod
+    def _safe_events(cls, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        from .pi_handoff import redact_handoff_text
+
+        def clean(value: Any) -> Any:
+            if isinstance(value, str):
+                return redact_handoff_text(value)
+            if isinstance(value, dict):
+                return {key: clean(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [clean(item) for item in value]
+            return value
+
+        safe: list[dict[str, Any]] = []
+        for event in events:
+            item = dict(event)
+            if item.get("type") == "tool_execution_start" and item.get("toolName") == "bash":
+                args = item.get("args")
+                if isinstance(args, dict):
+                    item["args"] = {
+                        **args,
+                        "command": cls._redact_bash_command(args.get("command")),
+                    }
+            safe.append(clean(item))
+        return safe
+
+    def _append_trajectory(self, session_dir: Path, record: dict[str, Any]) -> None:
+        with (session_dir / "trajectory.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    def _record_result_usage(self, *, prompt: str, result, budget, attempt: int, conversation_id: str) -> None:
+        usage = result.usage
+        if usage is not None and usage.total_tokens > 0:
+            prompt_tokens = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+            completion_tokens = usage.output_tokens
+            estimated = False
+        else:
+            from kb.context_budget import estimate_tokens
+
+            prompt_tokens = estimate_tokens(prompt) + 8
+            completion_tokens = estimate_tokens(result.text)
+            estimated = True
+
+        if self.usage_store is not None:
+            self.usage_store.record(
+                user_id=self.user_id,
+                conversation_id=conversation_id,
+                session_id=result.session_id,
+                session_file=result.session_file,
+                provider=usage.provider if usage else "",
+                model=usage.model if usage else "",
+                input_tokens=usage.input_tokens if usage else 0,
+                output_tokens=usage.output_tokens if usage else 0,
+                cache_read_tokens=usage.cache_read_tokens if usage else 0,
+                cache_write_tokens=usage.cache_write_tokens if usage else 0,
+                total_tokens=usage.total_tokens if usage else prompt_tokens + completion_tokens,
+                cost_total=usage.cost_total if usage else 0.0,
+                status="aborted" if result.aborted else "ok",
+                request_id=f"selfiter-{conversation_id}-{attempt}",
+            )
+        try:
+            budget.record(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                estimated=estimated,
+            )
+        except Exception as exc:  # TokenBudgetExceeded
+            raise SelfiterCostGuardError(str(exc)) from exc
+
+    def _implement_with_pi(self, worktree: Path, task: TaskSpec) -> None:
+        from .cost_guard import TokenBudget, TokenBudgetExceeded
+        from .pi_agent import PiProcessError, PiTimeoutError
+        from .pi_handoff import redact_handoff_text
+
+        settings = self._settings()
+        conversation_id = self._safe_segment(task.task_id)
+        prompt = self._build_prompt(worktree, task)
+        config = self._build_config(settings, worktree, task)
+        session_dir = Path(config.session_dir)
+        budget = TokenBudget(self.max_total_tokens)
+        from kb.context_budget import estimate_tokens
+
+        estimated_prompt = estimate_tokens(prompt) + 8
+        self._quota_check(
+            conversation_id=conversation_id,
+            projected_tokens=estimated_prompt + self.output_reserve_tokens,
+        )
+        try:
+            budget.check_headroom(estimated_prompt, self.output_reserve_tokens)
+        except TokenBudgetExceeded as exc:
+            raise SelfiterCostGuardError(str(exc)) from exc
+
+        deadline = time.monotonic() + self.total_timeout
+        last_error: Exception | None = None
+        for attempt in range(1, self.restart_attempts + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PiTimeoutError(f"pi selfiter 总超时（>{self.total_timeout:.0f}s）")
+            client = self._client(config)
+            events: list[dict[str, Any]] = []
+            try:
+                client.start()
+                result = client.prompt(
+                    prompt,
+                    timeout=remaining,
+                    on_event=self._observe(events=events, conversation_id=conversation_id),
+                )
+            except PiProcessError as exc:
+                try:
+                    client.close(force=True)
+                except Exception:  # noqa: BLE001 - broken process cleanup is best effort
+                    pass
+                self._append_trajectory(session_dir, {
+                    "type": "selfiter_pi_error",
+                    "attempt": attempt,
+                    "error": str(exc),
+                    "events": self._safe_events(events),
+                })
+                last_error = exc
+                # A missing executable cannot recover by retrying the same argv.
+                if str(exc).startswith("找不到 pi") or attempt >= self.restart_attempts:
+                    raise
+                self._sleep(self.restart_backoff_seconds * (2 ** (attempt - 1)))
+                continue
+            finally:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001 - broken process cleanup is best effort
+                    pass
+
+            self._append_trajectory(session_dir, {
+                "type": "selfiter_pi_run",
+                "attempt": attempt,
+                "session_id": result.session_id,
+                "session_file": result.session_file,
+                "aborted": result.aborted,
+                "text": redact_handoff_text(result.text),
+                "usage": result.usage.public() if result.usage else budget.snapshot(),
+                "events": self._safe_events(events),
+            })
+            self._audit(
+                event_type="pi_usage",
+                action="selfiter",
+                metadata={
+                    "attempt": attempt,
+                    "session_id": result.session_id,
+                    "session_file": result.session_file,
+                    "token_usage": result.usage.public() if result.usage else budget.snapshot(),
+                },
+                conversation_id=conversation_id,
+            )
+            try:
+                self._record_result_usage(
+                    prompt=prompt,
+                    result=result,
+                    budget=budget,
+                    attempt=attempt,
+                    conversation_id=conversation_id,
+                )
+            except SelfiterCostGuardError:
+                raise
+            if result.aborted:
+                raise RuntimeError("pi 任务被中止（agent_settled aborted=true）")
+            return
+        raise last_error or PiProcessError("pi selfiter 未能完成")
 
 
 if __name__ == "__main__":
