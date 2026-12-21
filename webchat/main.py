@@ -546,6 +546,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mini_agent": {
                 "enabled": settings.mini_agent_enabled,
                 "max_steps": settings.mini_agent_max_steps,
+                "max_total_tokens": settings.mini_agent_max_total_tokens,
             },
             "agent_enabled": settings.agent_enabled,
             "agent_engine": "external" if settings.agent_enabled else "local",

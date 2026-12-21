@@ -18,12 +18,13 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import Settings
+from .config import Settings, WORKSPACE
 from .runtime.cancel import CancellationToken
 from .sandbox import RunRequest
 from .util import iso
@@ -31,6 +32,17 @@ from .util import iso
 FINAL_PREFIX = "FINAL:"
 TRAJECTORY_FORMAT = "xinghuan-mini-1.0"
 BASH_BLOCK_RE = re.compile(r"```(?:bash|sh|shell)\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+if str(WORKSPACE) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE))
+
+from kb.context_budget import estimate_tokens  # noqa: E402
+from .cost_guard import (  # noqa: E402
+    BudgetedChat,
+    ProviderCallBlocked,
+    TokenBudget,
+    TokenBudgetExceeded,
+)
 
 SYSTEM_PROMPT = (
     "你是星环 Chat 的 mini agent。你的任务是回答用户问题，必要时可以用 bash 命令核实。"
@@ -51,6 +63,7 @@ class MiniAgentConfig:
     total_timeout: float = 240.0
     max_output_chars: int = 4000
     max_consecutive_errors: int = 2
+    max_total_tokens: int = 60000
 
 
 @dataclass
@@ -62,6 +75,10 @@ class MiniAgentResult:
     trajectory_path: str = ""
     api_calls: int = 0
     elapsed_seconds: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    token_usage: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -90,11 +107,14 @@ class MiniAgentRunner:
             total_timeout=settings.mini_agent_total_timeout,
             max_output_chars=settings.mini_agent_max_output_chars,
             max_consecutive_errors=settings.mini_agent_max_consecutive_errors,
+            max_total_tokens=settings.mini_agent_max_total_tokens,
         )
         self.run_id = run_id
         self.messages: list[dict[str, Any]] = []
         self.steps: list[dict[str, Any]] = []
         self.api_calls = 0
+        self.budget = TokenBudget(self.config.max_total_tokens)
+        self.warnings: list[str] = []
         self.consecutive_errors = 0
         self.exit_status = "Running"
         self._start = time.monotonic()
@@ -127,6 +147,8 @@ class MiniAgentRunner:
                 "api_calls": self.api_calls,
                 "elapsed_seconds": self._elapsed(),
                 "steps": len(self.steps),
+                "token_usage": self.budget.snapshot(),
+                "warnings": self.warnings,
                 "config": {
                     "max_steps": self.config.max_steps,
                     "step_timeout": self.config.step_timeout,
@@ -161,6 +183,38 @@ class MiniAgentRunner:
             else:
                 parts.append(f"[observation]\n{content}")
         return "\n\n".join(parts)
+
+    def _chat_with_budget(self, *, on_status: Callable[[str, str], None]) -> str | None:
+        """Run one provider call through the budget; convert cost stoppers to status."""
+        status = on_status or (lambda _title, _detail: None)
+        prompt_estimate = estimate_tokens(SYSTEM_PROMPT) + estimate_tokens(self._render_history()) + 8
+        provider_calls_before = self.budget.usage.provider_calls
+        try:
+            self.budget.check_headroom(prompt_estimate, 3000)
+            status("mini agent", f"第 {self.api_calls + 1}/{self.config.max_steps} 步")
+            reply = BudgetedChat(self.chat, self.budget)(
+                SYSTEM_PROMPT,
+                self._render_history(),
+                max_tokens=3000,
+            )
+            self.api_calls += 1
+            return reply
+        except TokenBudgetExceeded:
+            if self.budget.usage.provider_calls > provider_calls_before:
+                self.api_calls += 1
+            self.warnings.extend(self.budget.warnings.public())
+            if self.exit_status == "Running":
+                self.exit_status = "TokenBudgetExceeded"
+            return None
+        except ProviderCallBlocked as exc:
+            self.warnings.extend(self.budget.warnings.public())
+            if self.exit_status == "Running":
+                self.exit_status = (
+                    "ProviderOutOfBalance"
+                    if exc.status_code == 402
+                    else "ProviderRateLimited"
+                )
+            return None
 
     def _evidence_block(self, hits: list[dict[str, Any]]) -> str:
         if not hits:
@@ -200,9 +254,9 @@ class MiniAgentRunner:
                 self.exit_status = "TimeExceeded"
                 break
 
-            status("mini agent", f"第 {self.api_calls + 1}/{self.config.max_steps} 步")
-            reply = str(self.chat(SYSTEM_PROMPT, self._render_history(), max_tokens=3000) or "").strip()
-            self.api_calls += 1
+            reply = self._chat_with_budget(on_status=status)
+            if reply is None:
+                break
 
             # --- parse ---
             if reply.startswith(FINAL_PREFIX):
@@ -297,4 +351,9 @@ class MiniAgentRunner:
             trajectory_path=path,
             api_calls=self.api_calls,
             elapsed_seconds=self._elapsed(),
+            prompt_tokens=self.budget.usage.prompt_tokens,
+            completion_tokens=self.budget.usage.completion_tokens,
+            total_tokens=self.budget.usage.total_tokens,
+            token_usage=self.budget.snapshot(),
+            warnings=list(dict.fromkeys(self.warnings)),
         )

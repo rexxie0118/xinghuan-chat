@@ -600,6 +600,7 @@ class AgentRunner:
         warnings: list[str] = []
         if mini.exit_status != "Submitted":
             warnings.append(f"mini agent 提前结束：{mini.exit_status}")
+        warnings.extend(mini.warnings)
         indices = sorted(
             {
                 int(n)
@@ -618,6 +619,7 @@ class AgentRunner:
                 "answer_mode": "mini_agent",
                 "exit_status": mini.exit_status,
                 "api_calls": mini.api_calls,
+                "token_usage": mini.token_usage,
                 "trajectory": mini.trajectory_path,
                 "kb_id": kb.info.id,
             },

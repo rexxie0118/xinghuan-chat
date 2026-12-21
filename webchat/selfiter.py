@@ -296,6 +296,18 @@ def main() -> None:
     run_p.add_argument("--kb-config", default="webchat/kb.config.local.json",
                        help="mini 实现者的 KB 配置（取 chat 模型）")
     run_p.add_argument("--max-steps", type=int, default=14)
+    run_p.add_argument(
+        "--max-total-tokens",
+        type=int,
+        default=max(0, int(os.getenv("WEBCHAT_SELFITER_MAX_TOTAL_TOKENS", "120000"))),
+        help="单次自主任务的 prompt+completion token 上限（0 = 不限制）",
+    )
+    run_p.add_argument(
+        "--min-balance-cny",
+        type=float,
+        default=float(os.getenv("WEBCHAT_DEEPSEEK_MIN_BALANCE_CNY", "2.0")),
+        help="DeepSeek 自主任务最低余额；低于该值直接拒绝启动",
+    )
     run_p.add_argument("--total-timeout", type=float, default=900.0)
     run_p.add_argument("--keep", action="store_true", help="失败/成功后都保留 worktree 目录供检查")
     run_p.add_argument("--base", default="HEAD", help="分支基点（默认当前 HEAD）")
@@ -317,14 +329,34 @@ def main() -> None:
             from .mini_agent import MiniAgentConfig
 
             chat = build_chat(args.kb_config if Path(args.kb_config).exists() else None)
+            mini_config = MiniAgentConfig(
+                max_steps=args.max_steps,
+                step_timeout=60.0,
+                total_timeout=args.total_timeout,
+                max_consecutive_errors=3,
+                max_total_tokens=args.max_total_tokens,
+            )
+            balance_gate = None
+            startup_warning = ""
+            from .cost_guard import balance_from_config
+            from kb.config import load_config
+
+            balance = balance_from_config(
+                load_config(args.kb_config if Path(args.kb_config).exists() else None),
+                threshold=args.min_balance_cny,
+            )
+            if balance.blocked:
+                blocked = TrackResult(ok=False, phase="cost_guard", error=balance.warning)
+                print(json.dumps(blocked.to_dict(), ensure_ascii=False, indent=2))
+                sys.exit(1)
+            if balance.total_balance is not None and balance.warning:
+                startup_warning = balance.warning
+            balance_gate = lambda: balance  # noqa: E731 - already fetched once for the CLI
             implementer: Implementer = MiniAgentImplementer(
                 chat,
-                config=MiniAgentConfig(
-                    max_steps=args.max_steps,
-                    step_timeout=60.0,
-                    total_timeout=args.total_timeout,
-                    max_consecutive_errors=3,
-                ),
+                config=mini_config,
+                balance_gate=balance_gate,
+                startup_warning=startup_warning,
             )
         elif args.script:
             implementer = ScriptImplementer(args.script)
@@ -359,10 +391,20 @@ class MiniAgentImplementer:
 
     name = "mini-agent"
 
-    def __init__(self, chat, *, config=None, venv_python: str = "") -> None:
+    def __init__(
+        self,
+        chat,
+        *,
+        config=None,
+        venv_python: str = "",
+        balance_gate=None,
+        startup_warning: str = "",
+    ) -> None:
         self.chat = chat
         self.config = config
         self.venv_python = venv_python or str(REPO_ROOT / ".venv" / "bin" / "python")
+        self.balance_gate = balance_gate
+        self.startup_warning = startup_warning
 
     def implement(self, worktree: Path, task: TaskSpec) -> None:
         from .config import Settings
@@ -371,10 +413,20 @@ class MiniAgentImplementer:
 
         settings = Settings.from_env()
         sandbox = build_sandbox_runner(settings)
+        warnings: list[str] = []
+        if self.balance_gate is not None:
+            balance = self.balance_gate()
+            if getattr(balance, "blocked", False):
+                raise RuntimeError(f"成本护栏阻止任务：{balance.warning}")
+            if balance.warning and balance.low:
+                warnings.append(balance.warning)
+        if self.startup_warning:
+            warnings.append(self.startup_warning)
         runner = MiniAgentRunner(
             settings, sandbox, self.chat, config=self.config,
             run_id=f"selfiter-{task.task_id}",
         )
+        runner.warnings.extend(warnings)
         wt = str(worktree)
         prompt = (
             f"开发任务：{task.title}\n\n{task.instructions}\n\n"

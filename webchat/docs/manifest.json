@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-06",
+      "title": "成本护栏：自主跑限额、低余额预检与 402/429 快速停止",
+      "date": "2026-12-21",
+      "summary": "mini/selfiter 增加 run-level prompt+completion 硬预算；DeepSeek 余额低于阈值阻断启动，402/429 明确停止并进轨迹告警。",
+      "record": "iterations/2026-12-21-06.html",
+      "diagrams": [
+        "architecture/2026-12-21-cost-guard.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-05",
       "title": "切换 chat 到 DeepSeek：更快、更便宜、零格式错误",
       "date": "2026-12-21",
@@ -1023,6 +1033,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-deepseek-provider.svg",
       "note": "chat 切 DeepSeek（GLM 保留 fallback），向量仍 mock；mini 2 步 0.9s 零格式错误。"
+    },
+    {
+      "id": "2026-12-21-v60",
+      "label": "v60 · Cost Guard",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-cost-guard.svg",
+      "note": "自主 mini 循环单次 token 上限；DeepSeek 低余额阻断，429/402 快速停止。"
     }
   ]
 }

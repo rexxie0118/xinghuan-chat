@@ -1,0 +1,74 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-06</div>
+    <h1>成本护栏：自主跑限额、低余额预检与 402/429 快速停止</h1>
+    <p class="lede">
+      DeepSeek 余额有限，而 mini / selfiter 会把全量历史反复送入模型。v60 为每次自主 run
+      增加 prompt + completion 硬预算；provider 返回的 usage 优先入账，缺失时用 KB 上下文同款保守估算。
+      selfiter 启动前先做 DeepSeek 余额预检，低于阈值直接 abort；429/402 转成明确的停止状态与告警。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：184 项通过（新增 8 项）</span>
+      <span>架构：v60</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>webchat/cost_guard.py</code>：<code>TokenBudget</code> 记录 prompt/completion、剩余量、估算与 provider 精确计数；<code>BudgetedChat</code> 在调用前预留输入估算加输出上限，超出后不再发起下一次模型调用。</li>
+      <li><code>MiniAgentConfig.max_total_tokens</code> 默认 60,000，可用 <code>WEBCHAT_MINI_AGENT_MAX_TOTAL_TOKENS</code> 覆盖（0 表示显式不限制）；selfiter CLI 默认 120,000，可用 <code>WEBCHAT_SELFITER_MAX_TOTAL_TOKENS</code> 或 <code>--max-total-tokens</code> 覆盖。</li>
+      <li>OpenAI-compatible provider 保存并暴露最近一次 chat usage；mini 轨迹、<code>AgentResult.meta</code> 和 warnings 同时写入成本信息，便于审计。</li>
+      <li>新增 DeepSeek <code>/user/balance</code> 预检：只读取金额、币种与可用性，key 只进 Authorization header；低于 <code>WEBCHAT_DEEPSEEK_MIN_BALANCE_CNY</code>（默认 ¥2）时 selfiter 输出 <code>phase=cost_guard</code> 并退出 1。</li>
+      <li>provider 错误携带 status_code。402 立即映射为 <code>ProviderOutOfBalance</code>；429 先按既有重试策略和 Retry-After 有限退避，仍失败则映射为 <code>ProviderRateLimited</code>。两种停止都会进入 mini warnings / trajectory，selfiter 按实现失败清理 worktree 与分支。</li>
+      <li>/api/meta 暴露 mini agent 的 <code>max_total_tokens</code>，配置不再只藏在环境变量里。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>普通 RAG、general chat、tool loop 和 ingestion/extraction 不受本次 run-level mini 预算约束；它们已有各自的 max_tokens 与上下文预算。</li>
+      <li>预算按“每次自主 run”计，不跨进程、不跨任务累计；精确成本仍需要 provider 账单口径。总成本持久计量放在后续小项。</li>
+      <li>无 usage 的 provider 只能估算，调用前用输出预留兜底；真实账单可能因 tokenizer 差异略有偏差。</li>
+      <li>余额预检只针对 <code>api.deepseek.com</code>；GLM 或其他 provider 会明确跳过，不会误报。探测接口短暂失败允许继续（不把网络故障当成低余额），但 402 仍会在真正调用时硬停。</li>
+      <li>interactive mini 在预算耗尽/402/429 时停止，不额外做每轮余额轮询；周期性余额预检留给 selfiter 启动入口。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>如果 provider 在一次响应中返回的 usage 超过预留，预算会计入实际已发生消耗并立刻停止；这种越界最多只发生在最后一步。</li>
+      <li>429 Retry-After 的 HTTP-date 格式不能直接转秒，会退回指数退避，最长 8 秒。</li>
+      <li>余额阈值过低会削弱保护，过高会阻断还有可用额度的长任务；当前默认 ¥2 只作用于 selfiter 启动。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 184 tests ... OK
+覆盖：usage 入账 / 调用前预留 / 402 映射 / 429 映射 / mini budget 停止 /
+     trajectory warning / DeepSeek balance 解析与阈值阻断 / key 不出现在结果
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>本地 embedder（bge-small ONNX 或 macOS NLEmbedding）替换 mock 向量，彻底移除云端 embedding 依赖。</li>
+      <li>KB 跨部门路由策略，修复产品部问 HR 问题默认命中空产品库的体验问题。</li>
+      <li>token usage / estimated cost 持久进 audit 或 run meta，让预算从单次护栏升级为累计报表。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-cost-guard.svg" alt="v60 cost guard architecture" />
+      <figcaption>v60：mini / selfiter 在 provider 前增加 TokenBudget；DeepSeek 余额与 402/429 是硬停止条件。</figcaption>
+    </figure>
+  </section>
+</article>
