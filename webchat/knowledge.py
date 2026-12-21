@@ -28,7 +28,7 @@ from kb.config import load_config  # noqa: E402
 from kb.db import connect, init_schema  # noqa: E402
 from kb.ingest import Ingester, SUPPORTED_SUFFIXES, remove_document  # noqa: E402
 from kb.ontology import Ontology  # noqa: E402
-from kb.providers import Provider, ProviderError, build_provider  # noqa: E402
+from kb.providers import Provider, ProviderError, build_embedder, build_provider  # noqa: E402
 from kb.providers.mock import MockChat, MockEmbedder  # noqa: E402
 from kb.providers.openai_compat import OpenAICompatProvider  # noqa: E402
 from kb.retrieval import Retriever  # noqa: E402
@@ -80,11 +80,11 @@ class KnowledgeService:
         self._bootstrap()
 
     def _deepseek_provider(self) -> Provider:
-        """DeepSeek for chat, local hash embeddings for retrieval.
+        """DeepSeek chat plus a separately selected local/remote embedder.
 
         DeepSeek exposes an OpenAI-compatible /chat/completions endpoint but no
-        embeddings endpoint. Keeping the existing local vectors means switching
-        on a real answer model does not require a full KB reindex.
+        embeddings endpoint. The default remains mock-hash for backward
+        compatibility; ``embedding_kind`` can opt into a new local model.
         """
         prov = self.cfg.get("provider", {}) or {}
         key = (
@@ -108,7 +108,7 @@ class KnowledgeService:
         # extractor still builds the ontology; chat is what needs the real model.
         self.cfg.setdefault("extraction", {})["enabled"] = False
         LOG.info("DeepSeek chat provider active (%s)", impl.chat_model)
-        return Provider("deepseek", MockEmbedder(), impl)
+        return Provider("deepseek", build_embedder(prov, default_kind="mock"), impl)
 
     # ------------------------------------------------------------- bootstrap
 

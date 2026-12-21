@@ -9,6 +9,7 @@ import numpy as np
 
 from ..config import api_key
 from .base import ChatProvider, EmbeddingProvider, ProviderError
+from .macos_nl import AppleNLEmbedder
 from .mock import MockChat, MockEmbedder
 from .openai_compat import OpenAICompatProvider
 
@@ -30,6 +31,20 @@ class Provider:
     @property
     def dim(self) -> int | None:
         return getattr(self.embedder, "dim", None)
+
+
+def build_embedder(prov: Mapping[str, Any], *, default_kind: str) -> EmbeddingProvider:
+    """Build only the embedding half; DeepSeek's first-class path reuses this."""
+    embedding_kind = str(prov.get("embedding_kind") or default_kind).lower()
+    if embedding_kind == "mock":
+        return MockEmbedder()
+    if embedding_kind in {"macos-nl", "macos", "nl"}:
+        return AppleNLEmbedder(language=prov.get("embedding_language"))
+    if embedding_kind in {"ark", "openai", "openai-compatible"}:
+        raise ProviderError(
+            "remote embedding 需要走 provider 完整工厂；embedding_kind 不能与 provider.kind 独立配置"
+        )
+    raise ProviderError(f"未知 embedding_kind={embedding_kind}（支持 mock / macos-nl）")
 
 
 def build_provider(config: Mapping[str, Any]) -> Provider:
@@ -58,11 +73,13 @@ def build_provider(config: Mapping[str, Any]) -> Provider:
             embedding_dim=prov.get("embedding_dim"),
             chat_extra=prov.get("chat_extra") or None,
         )
-        # embedding_kind 覆盖：embedding 无配额时可用 mock 向量降级，
-        # 保留真实 chat（mini agent / 工具循环依赖它）。向量质量由 FTS + 图谱兜底。
+        # embedding_kind 覆盖：无云 embedding 配额时可用 mock / macOS 本地向量，
+        # 保留真实 chat（mini agent / 工具循环依赖它）。
         embedding_kind = str(prov.get("embedding_kind") or kind).lower()
         if embedding_kind == "mock":
             return Provider(kind, MockEmbedder(), impl)
+        if embedding_kind in {"macos-nl", "macos", "nl"}:
+            return Provider(kind, AppleNLEmbedder(language=prov.get("embedding_language")), impl)
         return Provider(kind, impl, impl)
 
     raise ProviderError(f"未知 provider.kind={kind}（支持 mock / ark / openai / openai-compatible）")
