@@ -546,3 +546,35 @@ class PiUsageQuotaTest(unittest.TestCase):
         self.assertTrue(first["allowed"])
         self.assertEqual(first["extra_tokens"], 100)
         self.assertFalse(second["allowed"])
+
+
+class LocalPiProcessSpawnTest(unittest.TestCase):
+    def test_real_local_process_round_trips_jsonl(self):
+        """Regression: LocalPiProcess must construct a real subprocess, not only fakes."""
+        import os
+        import sys
+        import tempfile
+
+        child = (
+            "import json,sys\n"
+            "record=json.loads(sys.stdin.readline())\n"
+            "record['type']='response'\n"
+            "print(json.dumps(record,separators=(',',':')),flush=True)\n"
+        )
+        tmp = tempfile.mkdtemp(prefix="pi-local-spawn-")
+        process = LocalPiProcess(
+            [sys.executable, "-u", "-c", child],
+            cwd=tmp,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp},
+        )
+        try:
+            process.write_line('{"type":"get_state","id":"spawn-1"}')
+            line = process.read_line(timeout=3)
+            self.assertIsNotNone(line)
+            record = json.loads(line or "{}")
+            self.assertEqual(record["id"], "spawn-1")
+            self.assertEqual(record["type"], "response")
+        finally:
+            process.close(force=True)
+            process._proc.stdout.close()
+            process._proc.stderr.close()
