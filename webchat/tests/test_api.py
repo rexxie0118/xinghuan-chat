@@ -366,6 +366,7 @@ class ApiTest(unittest.TestCase):
             original_settings,
             pi_agent_enabled=True,
             pi_agent_admin_only=True,
+            pi_agent_route_mode="direct",
         )
         self.app.state.runner.pi_agent_manager = fake
         try:

@@ -30,6 +30,7 @@ from .cost_guard import TokenBudgetExceeded
 from .knowledge import KnowledgeService
 from .mini_agent import MiniAgentRunner
 from .pi_agent import PiQuotaExceeded
+from .pi_handoff import build_handoff_brief
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -362,19 +363,20 @@ class AgentRunner:
 
         if (mode == "agent" or live) and imported_agent is None:
             self._check_cancel(cancel_token)
-            pi_result = self._run_pi_agent(
-                question=question,
-                result=result,
-                history=history,
-                memories=memories,
-                user=user,
-                conversation=conversation,
-                status=status,
-                on_event=on_event,
-                cancel_token=cancel_token,
-            )
-            if pi_result is not None:
-                return pi_result
+            if getattr(self.settings, "pi_agent_route_mode", "escalation") == "direct":
+                pi_result = self._run_pi_agent(
+                    question=question,
+                    result=result,
+                    history=history,
+                    memories=memories,
+                    user=user,
+                    conversation=conversation,
+                    status=status,
+                    on_event=on_event,
+                    cancel_token=cancel_token,
+                )
+                if pi_result is not None:
+                    return pi_result
             if self.settings.mini_agent_enabled:
                 mini_result = self._run_mini_loop(
                     question=question,
@@ -382,6 +384,11 @@ class AgentRunner:
                     kb=kb,
                     status=status,
                     cancel_token=cancel_token,
+                    history=history,
+                    user=user,
+                    conversation=conversation,
+                    memories=memories,
+                    on_event=on_event,
                 )
                 if mini_result is not None:
                     return mini_result
@@ -601,6 +608,11 @@ class AgentRunner:
         kb: KnowledgeService,
         status: Callable[[str, str], None],
         cancel_token: CancellationToken | None,
+        history: list[dict[str, str]],
+        user: dict[str, Any],
+        conversation: dict[str, Any],
+        memories: list[dict[str, Any]],
+        on_event: Callable[[str, dict[str, Any]], None] | None,
     ) -> AgentResult | None:
         """mini-swe-agent 风格 bash 循环；仅在有真实 LLM 时启用（mock 直接跳过）。"""
         if kb.provider.is_mock:
@@ -615,6 +627,55 @@ class AgentRunner:
             cancel_token=cancel_token,
             on_status=status,
         )
+
+        escalation_statuses = {
+            "EscalateRequested",
+            "LimitsExceeded",
+            "TokenThresholdReached",
+        }
+        if mini.exit_status in escalation_statuses:
+            manager = self.pi_agent_manager
+            if (
+                manager is not None
+                and self._pi_agent_allowed(user)
+                and getattr(self.settings, "pi_agent_route_mode", "escalation") == "escalation"
+            ):
+                brief = build_handoff_brief(
+                    question=question,
+                    result=mini,
+                    escalation_reason=mini.escalation_reason,
+                    remaining_tokens=int(
+                        getattr(self.settings, "pi_agent_escalation_bonus_tokens", 0)
+                    ),
+                )
+                decision = manager.request_escalation_budget(
+                    user_id=str(user.get("id") or ""),
+                    conversation_id=str(conversation.get("id") or ""),
+                    reason=mini.escalation_reason,
+                    mini_exit_status=mini.exit_status,
+                    mini_tokens=mini.total_tokens,
+                )
+                if decision.get("allowed"):
+                    status(
+                        "任务较复杂，已切换强力 agent 继续",
+                        mini.escalation_reason or mini.exit_status,
+                    )
+                    return self._run_pi_agent(
+                        question=question,
+                        result=result,
+                        history=history,
+                        memories=memories,
+                        user=user,
+                        conversation=conversation,
+                        status=status,
+                        on_event=on_event,
+                        cancel_token=cancel_token,
+                        escalation=decision,
+                        mini_result=mini,
+                        handoff_brief=brief,
+                    )
+                status("升级预算不可用", decision.get("reason") or "每会话升级次数已用尽")
+                mini.warnings.append("pi 升级预算不可用，mini 结果保持不变")
 
         warnings: list[str] = []
         if mini.exit_status != "Submitted":
@@ -644,6 +705,16 @@ class AgentRunner:
             },
         )
 
+    def _pi_agent_allowed(self, user: dict[str, Any]) -> bool:
+        return (
+            self.pi_agent_manager is not None
+            and bool(getattr(self.settings, "pi_agent_enabled", False))
+            and (
+                not getattr(self.settings, "pi_agent_admin_only", True)
+                or user.get("role") == "admin"
+            )
+        )
+
     def _run_pi_agent(
         self,
         *,
@@ -656,16 +727,16 @@ class AgentRunner:
         status: StatusFn,
         on_event: Callable[[str, dict[str, Any]], None] | None,
         cancel_token: CancellationToken | None,
+        escalation: dict[str, Any] | None = None,
+        mini_result: Any | None = None,
+        handoff_brief: str = "",
     ) -> AgentResult | None:
         """Route an eligible admin agent request to the resident pi engine."""
         manager = self.pi_agent_manager
-        if (
-            manager is None
-            or not getattr(self.settings, "pi_agent_enabled", False)
-            or result.get("hits") is None
-        ):
+        if not self._pi_agent_allowed(user) or result.get("hits") is None:
             return None
-        if getattr(self.settings, "pi_agent_admin_only", True) and user.get("role") != "admin":
+        route_mode = getattr(self.settings, "pi_agent_route_mode", "escalation")
+        if escalation is None and route_mode != "direct":
             return None
 
         prompt_blocks = [f"用户问题：{question}"]
@@ -695,6 +766,10 @@ class AgentRunner:
             ]
             if memory_lines:
                 prompt_blocks.append("用户长期记忆（背景参考）：\n" + "\n".join(memory_lines))
+        if handoff_brief:
+            prompt_blocks.append(
+                "Mini → Pi 交接包（同一内容已写入 HANDOFF.md）：\n" + handoff_brief
+            )
         prompt_blocks.append("请用中文简洁、准确地回答。不要执行破坏性命令。")
         prompt = "\n\n".join(prompt_blocks)
 
@@ -727,7 +802,10 @@ class AgentRunner:
                     },
                 )
 
-        status("切换 pi Agent", "使用常驻 pi 进程处理本次请求")
+        status(
+            "切换 pi Agent",
+            "从 mini 升级继续" if escalation is not None else "使用常驻 pi 进程处理本次请求",
+        )
         started = time.perf_counter()
         try:
             run = manager.run_prompt(
@@ -735,6 +813,7 @@ class AgentRunner:
                 conversation_id=str(conversation.get("id") or ""),
                 prompt=prompt,
                 estimated_prompt_tokens=estimate_tokens(prompt),
+                handoff_brief=handoff_brief,
                 on_event=forward_pi_event,
             )
         except PiQuotaExceeded as exc:
@@ -774,8 +853,31 @@ class AgentRunner:
                 meta={"answer_mode": "pi_budget_blocked", "token_usage": exc.usage.public()},
             )
         except Exception as exc:  # noqa: BLE001 - fall through to the existing chain
-            status("pi 不可用", "回退到现有 agent 引擎")
             LOG.warning("pi agent failed: %s", exc)
+            if escalation is not None:
+                status("pi 升级失败", "本次不回退 mini，保持升级结果")
+                return AgentResult(
+                    answer="pi agent 接手失败；任务已停止以避免降级重跑。",
+                    citations=[],
+                    trace=[
+                        _step(
+                            "pi 升级失败",
+                            f"{type(exc).__name__}: {exc}",
+                            kind="error",
+                            data={"escalation": escalation},
+                        )
+                    ],
+                    engine="pi-rpc",
+                    mode="agent",
+                    warnings=["pi 升级失败，已按 one-way routing 停止"],
+                    meta={
+                        "answer_mode": "pi_escalation_failed",
+                        "escalation": escalation,
+                        "mini_exit_status": getattr(mini_result, "exit_status", ""),
+                        "mini_trajectory": getattr(mini_result, "trajectory_path", ""),
+                    },
+                )
+            status("pi 不可用", "回退到现有 agent 引擎")
             return None
         self._check_cancel(cancel_token)
         duration_ms = int((time.perf_counter() - started) * 1000)
@@ -784,6 +886,28 @@ class AgentRunner:
             warnings.append("pi run 被 abort")
         if not run.text:
             warnings.append("pi 没有返回文本，已回退到现有 agent 引擎")
+            if escalation is not None:
+                return AgentResult(
+                    answer="pi agent 接手后没有返回文本；任务已停止以避免降级重跑。",
+                    citations=[],
+                    trace=[
+                        _step(
+                            "pi 升级失败",
+                            "empty text",
+                            kind="error",
+                            data={"escalation": escalation},
+                        )
+                    ],
+                    engine="pi-rpc",
+                    mode="agent",
+                    warnings=["pi 没有返回文本，已按 one-way routing 停止"],
+                    meta={
+                        "answer_mode": "pi_escalation_failed",
+                        "escalation": escalation,
+                        "mini_exit_status": getattr(mini_result, "exit_status", ""),
+                        "mini_trajectory": getattr(mini_result, "trajectory_path", ""),
+                    },
+                )
             return None
         trace = [
             _step(
@@ -794,6 +918,8 @@ class AgentRunner:
                 data={
                     "session_id": run.session_id,
                     "session_file": run.session_file,
+                    "handoff_path": run.handoff_path,
+                    "escalation": escalation or {},
                     "usage": run.usage.public() if run.usage else {},
                 },
             )
@@ -809,10 +935,13 @@ class AgentRunner:
                 "answer_mode": "pi_agent",
                 "session_id": run.session_id,
                 "session_file": run.session_file,
+                "handoff_path": run.handoff_path,
+                "escalation": escalation or {},
                 "token_usage": run.usage.public() if run.usage else {},
                 "kb_id": getattr(result.get("kb"), "id", "") if hasattr(result.get("kb"), "id") else "",
             },
         )
+
     def _run_tool_loop(
         self,
         *,

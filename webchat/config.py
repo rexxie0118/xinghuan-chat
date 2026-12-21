@@ -124,6 +124,7 @@ class Settings:
     deepseek_min_balance_cny: float = 2.0
     pi_agent_enabled: bool = False
     pi_agent_admin_only: bool = True
+    pi_agent_route_mode: str = "escalation"
     pi_command: str = "pi"
     pi_container_command: str = "/usr/local/bin/pi"
     pi_provider: str = "deepseek"
@@ -249,6 +250,9 @@ class Settings:
             ),
             pi_agent_enabled=_env_bool("WEBCHAT_PI_AGENT", False),
             pi_agent_admin_only=_env_bool("WEBCHAT_PI_AGENT_ADMIN_ONLY", True),
+            pi_agent_route_mode=(
+                os.getenv("WEBCHAT_PI_AGENT_ROUTE_MODE") or "escalation"
+            ).strip().lower(),
             pi_command=(os.getenv("WEBCHAT_PI_COMMAND") or "pi").strip(),
             pi_container_command=(
                 os.getenv("WEBCHAT_PI_CONTAINER_COMMAND") or "/usr/local/bin/pi"

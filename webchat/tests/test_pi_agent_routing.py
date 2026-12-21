@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from webchat.agent import AgentRunner
 from webchat.pi_agent import PiRunResult, PiUsage
+from webchat.tests.test_mini_agent import FakeSandbox
 
 
 class FakePiManager:
@@ -44,6 +47,7 @@ class PiRoutingTest(unittest.TestCase):
         values = {
             "pi_agent_enabled": True,
             "pi_agent_admin_only": True,
+            "pi_agent_route_mode": "direct",
             "mini_agent_enabled": False,
         }
         values.update(overrides)
@@ -164,6 +168,7 @@ class PiQuotaRoutingTest(unittest.TestCase):
         values = {
             "pi_agent_enabled": True,
             "pi_agent_admin_only": True,
+            "pi_agent_route_mode": "direct",
             "mini_agent_enabled": False,
         }
         values.update(overrides)
@@ -222,3 +227,165 @@ class PiQuotaRoutingTest(unittest.TestCase):
         assert answer is not None
         self.assertEqual(answer.meta["answer_mode"], "pi_budget_blocked")
         self.assertEqual(answer.meta["token_usage"]["total_tokens"], 120)
+
+
+class SequenceChat:
+    def __init__(self, replies):
+        self.replies = iter(replies)
+        self.calls = 0
+
+    def complete(self, *_args, **_kwargs):
+        self.calls += 1
+        return next(self.replies)
+
+
+class FakeProvider:
+    is_mock = False
+
+    def __init__(self, chat):
+        self.chat = chat
+
+
+class FakeMiniKB:
+    def __init__(self, chat):
+        self.provider = FakeProvider(chat)
+        self.info = SimpleNamespace(id="product", name="产品知识库")
+
+
+class FakeEscalationPiManager:
+    def __init__(self, *, allowed=True, result=None, error=None):
+        self.allowed = allowed
+        self.error = error
+        self.result = result or PiRunResult(text="pi continued", session_id="pi-session")
+        self.requests = []
+        self.prompts = []
+
+    def request_escalation_budget(self, **kwargs):
+        self.requests.append(kwargs)
+        return {
+            "allowed": self.allowed,
+            "extra_tokens": 100000 if self.allowed else 0,
+            "reason": "" if self.allowed else "升级预算次数已用尽",
+            "escalations": 1,
+            "max_escalations": 1,
+            "persisted": True,
+        }
+
+    def run_prompt(self, **kwargs):
+        self.prompts.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class DynamicEscalationRoutingTest(unittest.TestCase):
+    def settings(self):
+        from dataclasses import replace
+
+        from webchat.config import ROOT, Settings
+
+        return replace(
+            Settings(
+                root=ROOT,
+                data_dir=Path(tempfile.mkdtemp(prefix="mini-to-pi-")),
+                db_path=Path(tempfile.mkdtemp(prefix="mini-to-pi-db-")) / "w.sqlite3",
+                kb_path=Path(tempfile.mkdtemp(prefix="mini-to-pi-kb-")) / "kb.sqlite3",
+                kb_config_path=ROOT / "kb.config.json",
+                knowledge_dir=ROOT / "knowledge",
+                static_dir=ROOT / "static",
+                agent_url=None,
+                agent_token=None,
+                agent_timeout=10,
+                session_days=7,
+                secure_cookie=False,
+                kb_provider="mock",
+                seed_demo_users=False,
+                mini_agent_enabled=True,
+                pi_agent_enabled=True,
+                pi_agent_admin_only=True,
+                pi_agent_route_mode="escalation",
+            ),
+            pi_agent_route_mode="escalation",
+        )
+
+    def result(self):
+        return {
+            "hits": [{"doc_title": "手册", "text": "evidence"}],
+            "graph": {"nodes": [], "edges": []},
+            "stats": {"timings": {}},
+        }
+
+    def test_mini_escalation_routes_once_with_handoff_and_sse_notice(self):
+        chat = SequenceChat(["ESCALATE: six steps are not enough"])
+        manager = FakeEscalationPiManager()
+        runner = AgentRunner(self.settings(), sandbox=FakeSandbox(), pi_agent_manager=manager)
+        statuses = []
+        answer = runner._run_mini_loop(
+            question="重构模块",
+            result=self.result(),
+            kb=FakeMiniKB(chat),
+            status=lambda title, detail: statuses.append((title, detail)),
+            cancel_token=None,
+            history=[{"role": "user", "content": "old"}],
+            user={"id": "u1", "role": "admin"},
+            conversation={"id": "c1"},
+            memories=[],
+            on_event=lambda *_args: None,
+        )
+        self.assertIsNotNone(answer)
+        assert answer is not None
+        self.assertEqual(answer.answer, "pi continued")
+        self.assertEqual(answer.meta["answer_mode"], "pi_agent")
+        self.assertEqual(answer.meta["escalation"]["extra_tokens"], 100000)
+        self.assertIn(("任务较复杂，已切换强力 agent 继续", "six steps are not enough"), statuses)
+        self.assertIn(("切换 pi Agent", "从 mini 升级继续"), statuses)
+        self.assertEqual(len(manager.requests), 1)
+        self.assertEqual(manager.requests[0]["mini_exit_status"], "EscalateRequested")
+        self.assertIn("Mini → Pi Handoff", manager.prompts[0]["handoff_brief"])
+        self.assertIn("重构模块", manager.prompts[0]["prompt"])
+        self.assertIn("HANDOFF.md", manager.prompts[0]["prompt"])
+
+    def test_denied_cap_returns_mini_without_pi(self):
+        chat = SequenceChat(["ESCALATE: need help"])
+        manager = FakeEscalationPiManager(allowed=False)
+        runner = AgentRunner(self.settings(), sandbox=FakeSandbox(), pi_agent_manager=manager)
+        statuses = []
+        answer = runner._run_mini_loop(
+            question="继续",
+            result=self.result(),
+            kb=FakeMiniKB(chat),
+            status=lambda title, detail: statuses.append((title, detail)),
+            cancel_token=None,
+            history=[],
+            user={"id": "u1", "role": "admin"},
+            conversation={"id": "c1"},
+            memories=[],
+            on_event=None,
+        )
+        self.assertIsNotNone(answer)
+        assert answer is not None
+        self.assertEqual(answer.meta["answer_mode"], "mini_agent")
+        self.assertEqual(answer.meta["exit_status"], "EscalateRequested")
+        self.assertIn(("升级预算不可用", "升级预算次数已用尽"), statuses)
+        self.assertEqual(manager.prompts, [])
+
+    def test_pi_failure_after_escalation_does_not_downgrade(self):
+        chat = SequenceChat(["ESCALATE: need help"])
+        manager = FakeEscalationPiManager(error=RuntimeError("spawn failed"))
+        runner = AgentRunner(self.settings(), sandbox=FakeSandbox(), pi_agent_manager=manager)
+        answer = runner._run_mini_loop(
+            question="继续",
+            result=self.result(),
+            kb=FakeMiniKB(chat),
+            status=lambda *_args: None,
+            cancel_token=None,
+            history=[],
+            user={"id": "u1", "role": "admin"},
+            conversation={"id": "c1"},
+            memories=[],
+            on_event=None,
+        )
+        self.assertIsNotNone(answer)
+        assert answer is not None
+        self.assertEqual(answer.meta["answer_mode"], "pi_escalation_failed")
+        self.assertIn("one-way routing", " ".join(answer.warnings))
