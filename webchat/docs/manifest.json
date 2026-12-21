@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-10",
+      "title": "mini → pi 动态升级：交接包、一次性额度与 one-way routing",
+      "date": "2026-12-21",
+      "summary": "mini 支持 ESCALATE、步数与 token 三闸门升级；trajectory 编译 HANDOFF.md 写入 pi 工作区，升级次数持久入库且失败不降级。",
+      "record": "iterations/2026-12-21-10.html",
+      "diagrams": [
+        "architecture/2026-12-21-pi-dynamic-routing-m3.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-09",
       "title": "pi M2：用户级成本计量、配额硬拦截与 bash 审计",
       "date": "2026-12-21",
@@ -1091,6 +1101,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-cost-security-m2.svg",
       "note": "per-user usage + quota hard stop + tool whitelist + redacted bash audit；escalation budget groundwork。"
+    },
+    {
+      "id": "2026-12-21-v61-m3",
+      "label": "v61 M3 · Dynamic Routing",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-pi-dynamic-routing-m3.svg",
+      "note": "mini escalation gates → trajectory handoff → persisted one-way pi continuation。"
     }
   ]
 }

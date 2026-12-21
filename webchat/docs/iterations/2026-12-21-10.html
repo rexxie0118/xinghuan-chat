@@ -1,0 +1,120 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-10</div>
+    <h1>mini → pi 动态升级：交接包、一次性额度与 one-way routing</h1>
+    <p class="lede">
+      M3 让 mini 成为前端侦察循环：模型可用 <code>ESCALATE:</code> 自请升级，步数耗尽或 token 阈值触发时也可升级。
+      升级前从 <code>trajectory.json</code> 编译 HANDOFF brief，写入 pi 工作区 <code>HANDOFF.md</code>；
+      每会话升级次数持久入库，重启不重置。升级成功/失败都是单向路径，不降级重跑 mini。
+    </p>
+    <div class="meta-row">
+      <span>状态：M3 代码完成</span>
+      <span>测试：223 项通过（M3 新增 13 项）</span>
+      <span>架构：v61 · Dynamic Routing</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>mini system prompt 新增第三种合法回复 <code>ESCALATE:</code>；runner 解析为 <code>EscalateRequested</code>，原因进入 result 和 trajectory。</li>
+      <li>升级触发三选一：<code>EscalateRequested</code>、<code>LimitsExceeded</code>、<code>TokenThresholdReached</code>。默认 token 阈值 20,000，可用 <code>WEBCHAT_MINI_AGENT_ESCALATE_TOTAL_TOKENS</code> 覆盖；阈值在下一步工具执行前检查。</li>
+      <li>新增 <code>webchat/pi_handoff.py</code>：从 trajectory 提取原任务、成功命令、失败命令/returncode、当前卡点、路径线索、mini token 用量和剩余升级预算；常见 key/token/Bearer 形式脱敏，brief 上限 8,000 字符。</li>
+      <li><code>PiAgentManager.write_handoff</code> 将同一 brief 写入 pi 工作区：<code>HANDOFF.md</code>。Apple 模式经 <code>runtime.exec</code> base64 写入用户卷；local 模式写入 <code>webchat/data/runs/pi/&lt;user&gt;/&lt;conversation&gt;/</code>。</li>
+      <li>新增 <code>pi_escalations</code> 表，以 <code>conversation_id</code> 为主键，记录 user/reason/mini exit/mini tokens/session。默认每会话一次升级，manager 内存清空后 cap 仍生效。</li>
+      <li>升级额外预算默认 100,000 tokens，不清零已耗用量，只扩大窗口上限；<code>request_escalation_budget</code> 记录原因、mini exit/status 和 session。</li>
+      <li>路由默认 <code>WEBCHAT_PI_AGENT_ROUTE_MODE=escalation</code>：mini 先跑，三闸门命中才转 pi。<code>direct</code> 模式保留为显式配置，M1 兼容测试使用。</li>
+      <li>升级时发送 SSE status「任务较复杂，已切换强力 agent 继续」，随后 pi delta/tool/settled 继续走既有 SSE 映射。</li>
+      <li>升级后按 one-way routing：pi spawn/run 失败或空回复返回 <code>pi_escalation_failed</code> blocked result，不降级回 mini/tool loop 重跑。</li>
+      <li>selfiter 抽象导出 <code>ImplementerBackend</code>；现有 mini backend 继续工作，新增 <code>PiImplementerBackend</code> 明确 stub，不会静默切换自主实现引擎。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验收自查</h2>
+    <pre class="record-pre">ESCALATE:
+  model reply → EscalateRequested + reason in result/trajectory ✓
+  prompt lists FINAL/bash/ESCALATE ✓
+
+gates:
+  model ESCALATE → immediate candidate ✓
+  LimitsExceeded → candidate ✓
+  total tokens ≥ threshold → TokenThresholdReached before next tool ✓
+
+handoff:
+  trajectory task / success / failed returncode / blocker / paths extracted ✓
+  common secrets redacted; brief bounded ✓
+  local HANDOFF.md write ✓
+  container exec HANDOFF.md write to /workspace/sessions/&lt;conversation&gt; ✓
+  prompt contains same handoff and names HANDOFF.md ✓
+
+budget / cap:
+  first escalation allowed + persisted ✓
+  second denied ✓
+  manager memory reset cannot bypass persisted cap ✓
+  bonus adds to window quota without resetting usage ✓
+
+routing:
+  mini→pi emits SSE escalation notice ✓
+  handoff passed to PiAgentManager and prompt ✓
+  denied cap returns mini result without pi prompt ✓
+  pi failure/empty after upgrade returns blocked result ✓
+  ImplementerBackend + PiImplementerBackend stub ✓</pre>
+  </section>
+
+  <section>
+    <h2>未做 / 边界</h2>
+    <ul>
+      <li>真实容器内的 handoff 写入、升级后 idle resume、注入演练仍待 Docker/Colima 环境；Apple Container 在 Intel Mac 不存在。</li>
+      <li><code>PiImplementerBackend</code> 是显式 stub；selfiter 自动开发继续使用 mini backend，直到接口经过真实环境验收。</li>
+      <li>brief 是规则编译产物，没有额外 LLM summarization；可控制 token 成本，但极端轨迹依赖截断。</li>
+      <li>升级 cap 记录不含完整 pi result；M2 usage rows 仍按每次 run 记录。</li>
+      <li>direct 模式仅用于显式部署兼容，不会主动尝试升级；默认环境必须使用 escalation。</li>
+      <li>阶段 Phase 2 的 session JSONL 无损 import 没有实现；当前交接靠 HANDOFF.md + prompt。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>mini provider 可能误用 <code>ESCALATE:</code>，消耗一次会话升级额度；prompt 已约束“继续收益明显”才升级。</li>
+      <li>规则提取可能漏掉通过间接 shell 变量写入的文件路径；失败命令和观察仍会进入 brief。</li>
+      <li> HANDOFF.md 中可能包含用户工作区文本；已做常见 secret 脱敏，但仍应保持在用户容器/卷边界内。</li>
+      <li>one-way routing 意味着升级后 pi 故障不会自动降级；用户会得到明确停止结果，需要人工重试。</li>
+      <li>20,000 token 阈值是默认值；复杂任务可调，但过低会频繁升级，过高会削弱成本保护。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 223 tests ... OK
+
+新增覆盖：
+- ESCALATE parse / trajectory
+- token threshold stops before next tool
+- handoff extraction, redaction and bound
+- persisted one-per-conversation cap across manager memory reset
+- local/container HANDOFF.md write
+- mini→pi upgrade SSE notice and handoff prompt
+- denied cap and one-way failure paths
+- PiImplementerBackend stub</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>M1.5：按追加规格实现 Docker runtime 选择、docker exec process factory、node:22-bookworm amd64 + pi 1.9.1 镜像与 fake-CLI 测试。</li>
+      <li>Rex 安装 Colima 后：真实 Docker exec、升级 handoff、idle stop/resume 和注入演练。</li>
+      <li>PiImplementerBackend 在 Docker 环境验收后从 stub 转 active。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-pi-dynamic-routing-m3.svg" alt="v61 M3 dynamic routing architecture" />
+      <figcaption>v61 M3：mini 三闸门升级，trajectory 编译 HANDOFF.md，持久一次性额度控制 one-way pi continuation。</figcaption>
+    </figure>
+  </section>
+</article>
