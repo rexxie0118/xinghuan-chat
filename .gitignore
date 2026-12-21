@@ -7,3 +7,4 @@ data/
 *.pyc
 .pytest_cache/
 .DS_Store
+kb.config.local.json

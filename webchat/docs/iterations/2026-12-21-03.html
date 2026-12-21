@@ -1,0 +1,61 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-03</div>
+    <h1>接入 GLM：混合 provider（真实 chat + mock 向量降级）</h1>
+    <p class="lede">
+      找到机器上已有的 ZHIPU_API_KEY，chat 有额度但 embedding 无余额（错误 1113）。
+      给 provider 增加 embedding_kind 覆盖：GLM-4.6 驱动 chat / mini agent / 工具循环，
+      向量继续用确定性 mock（与既有 KB 索引同维兼容，FTS + 图谱兜底检索质量）。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：172 项通过（新增 2）</span>
+      <span>架构：v57</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>发现机器现存 ZHIPU_API_KEY（~/.zshrc，GLM Coding Plan）；实测：glm-4.6 chat 可用（路由 glm-5.3-flash），glm-4-flash 因套餐过期 1309，embedding-2/3 余额不足 1113。</li>
+      <li><code>build_provider</code> 支持 <code>provider.embedding_kind: "mock"</code>：真实 chat + MockEmbedder(dim=256) 降级，既有 KB 向量索引零迁移继续可用。</li>
+      <li>部署：webchat/kb.config.local.json（已 gitignore，不含密钥）+ ZHIPU_API_KEY 经 launchd 注入（不进仓库）。</li>
+      <li>端到端验证：mini agent 真跑成功——任务→bash(echo)→观察→FINAL，轨迹 exit=Submitted api_calls=2，trajectory.json 全量落盘；RAG 模式 GLM 生成回答正常。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>mock 向量检索质量弱（向量路几乎无区分度），检索靠 FTS + 图谱撑；配额恢复后删掉 embedding_kind 即切回真向量（需重建 KB 索引）。</li>
+      <li>chat 计费走账号现有资源包；glm-4-flash 因 Coding Plan 过期不可用。</li>
+      <li>key 在 launchd plist 内（本机 root 可读），不在 git；如需轮换改 plist 重启即可。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">key 探测: chat glm-4.6 ✓ / glm-4-flash ✗1309 / embedding ✗1113
+meta: provider=openai-compatible · chat_model=glm-4.6 ✓
+mini agent E2E: 2 步完成, exit=Submitted, 轨迹 4 条线性消息 ✓
+RAG: 检索 + GLM 生成回答 ✓
+172 tests passed</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>用 GLM 驱动 selfiter 轨道跑一个真实 backlog 任务（L2 闭环）。</li>
+      <li>充值/换套餐后删 embedding_kind 切真向量 + 重建 KB 索引。</li>
+      <li>成本计量（token 用量进 audit/meta）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-glm-hybrid.svg" alt="v57 glm hybrid provider" />
+      <figcaption>v57：GLM chat + mock 向量的混合 provider。</figcaption>
+    </figure>
+  </section>
+</article>

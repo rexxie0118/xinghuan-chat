@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-03",
+      "title": "接入 GLM：混合 provider（真实 chat + mock 向量降级）",
+      "date": "2026-12-21",
+      "summary": "GLM-4.6 驱动 chat/mini agent，embedding 无配额用 mock 向量降级；端到端实测通过。",
+      "record": "iterations/2026-12-21-03.html",
+      "diagrams": [
+        "architecture/2026-12-21-glm-hybrid.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-02",
       "title": "自我迭代轨道：worktree 隔离 + 测试门禁 + 冒烟",
       "date": "2026-12-21",
@@ -972,6 +982,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-selfiter-track.svg",
       "note": "五闸门隔离实现轨道，主仓库/线上永不接触实现过程。"
+    },
+    {
+      "id": "2026-12-21-v57",
+      "label": "v57 · GLM Hybrid",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-glm-hybrid.svg",
+      "note": "GLM chat + mock 向量混合 provider。"
     }
   ]
 }

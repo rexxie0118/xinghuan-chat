@@ -57,6 +57,11 @@ def build_provider(config: Mapping[str, Any]) -> Provider:
             batch_size=int(prov.get("batch_size") or 16),
             embedding_dim=prov.get("embedding_dim"),
         )
+        # embedding_kind 覆盖：embedding 无配额时可用 mock 向量降级，
+        # 保留真实 chat（mini agent / 工具循环依赖它）。向量质量由 FTS + 图谱兜底。
+        embedding_kind = str(prov.get("embedding_kind") or kind).lower()
+        if embedding_kind == "mock":
+            return Provider(kind, MockEmbedder(), impl)
         return Provider(kind, impl, impl)
 
     raise ProviderError(f"未知 provider.kind={kind}（支持 mock / ark / openai / openai-compatible）")
