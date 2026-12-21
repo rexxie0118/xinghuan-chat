@@ -246,3 +246,56 @@ if __name__ == "__main__":
     import time
 
     unittest.main()
+
+
+class MiniEscalationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mini-escalation-"))
+        self.settings = Settings(
+            root=ROOT,
+            data_dir=self.tmp,
+            db_path=self.tmp / "w.sqlite3",
+            kb_path=self.tmp / "kb.sqlite3",
+            kb_config_path=ROOT / "kb.config.json",
+            knowledge_dir=ROOT / "knowledge",
+            static_dir=ROOT / "static",
+            agent_url=None,
+            agent_token=None,
+            agent_timeout=10,
+            session_days=7,
+            secure_cookie=False,
+            kb_provider="mock",
+            seed_demo_users=False,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_model_can_request_escalation(self):
+        result = MiniAgentRunner(
+            self.settings,
+            FakeSandbox(),
+            lambda *_a, **_k: "ESCALATE: needs persistent coding tools",
+            config=MiniAgentConfig(max_steps=2),
+            run_id="mini-escalate",
+        ).run("重构模块")
+        self.assertEqual(result.exit_status, "EscalateRequested")
+        self.assertEqual(result.escalation_reason, "needs persistent coding tools")
+        trajectory = json.loads(Path(result.trajectory_path).read_text(encoding="utf-8"))
+        self.assertEqual(trajectory["info"]["exit_status"], "EscalateRequested")
+
+    def test_token_threshold_triggers_before_more_tool_work(self):
+        from webchat.tests.test_cost_guard import FakeProviderChat
+
+        chat = FakeProviderChat([bash_reply("echo next")], usage={"prompt_tokens": 1, "completion_tokens": 1})
+        sandbox = FakeSandbox(outputs=[(0, "should not run")])
+        result = MiniAgentRunner(
+            self.settings,
+            sandbox,
+            chat.complete,
+            config=MiniAgentConfig(max_steps=2, max_total_tokens=10000, escalate_total_tokens=1),
+            run_id="mini-threshold",
+        ).run("继续任务")
+        self.assertEqual(result.exit_status, "TokenThresholdReached")
+        self.assertEqual(len(sandbox.requests), 0)
+        self.assertIn("达到阈值", result.escalation_reason)

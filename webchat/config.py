@@ -120,6 +120,7 @@ class Settings:
     mini_agent_max_output_chars: int = 4000
     mini_agent_max_consecutive_errors: int = 2
     mini_agent_max_total_tokens: int = 60000
+    mini_agent_escalate_total_tokens: int = 20000
     deepseek_min_balance_cny: float = 2.0
     pi_agent_enabled: bool = False
     pi_agent_admin_only: bool = True
@@ -239,6 +240,9 @@ class Settings:
             mini_agent_max_consecutive_errors=max(1, int(os.getenv("WEBCHAT_MINI_AGENT_MAX_CONSECUTIVE_ERRORS", "2"))),
             mini_agent_max_total_tokens=max(
                 0, int(os.getenv("WEBCHAT_MINI_AGENT_MAX_TOTAL_TOKENS", "60000"))
+            ),
+            mini_agent_escalate_total_tokens=max(
+                0, int(os.getenv("WEBCHAT_MINI_AGENT_ESCALATE_TOTAL_TOKENS", "20000"))
             ),
             deepseek_min_balance_cny=float(
                 os.getenv("WEBCHAT_DEEPSEEK_MIN_BALANCE_CNY", "2.0")
