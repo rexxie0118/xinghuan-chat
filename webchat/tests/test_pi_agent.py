@@ -189,8 +189,6 @@ class PiRpcClientTest(unittest.TestCase):
         self.assertEqual(usage.provider, "deepseek")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class FakeManagedClient:
@@ -578,3 +576,126 @@ class LocalPiProcessSpawnTest(unittest.TestCase):
             process.close(force=True)
             process._proc.stdout.close()
             process._proc.stderr.close()
+
+
+class PiEscalationPersistenceTest(unittest.TestCase):
+    def settings(self, **overrides):
+        from types import SimpleNamespace
+
+        values = {
+            "sandbox": "local",
+            "pi_agent_restart_attempts": 3,
+            "pi_agent_restart_backoff_seconds": 0.0,
+            "pi_agent_idle_close_seconds": 1800,
+            "pi_agent_enabled": True,
+            "pi_agent_max_escalations": 1,
+            "pi_agent_escalation_bonus_tokens": 100,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def fake_manager(self, settings, usage_store=None, temp=None):
+        clients: list[FakeManagedClient] = []
+
+        def factory(user_id, conversation_id):
+            client = FakeManagedClient(PiAgentManager.session_id(user_id, conversation_id))
+            clients.append(client)
+            return client
+
+        manager = PiAgentManager(
+            settings,
+            client_factory=factory,
+            sleep=lambda _seconds: None,
+            usage_store=usage_store,
+        )
+        return manager, clients
+
+    def test_once_per_conversation_cap_persists(self):
+        import tempfile
+        from pathlib import Path
+
+        from webchat.db import init_db
+        from webchat.pi_usage import PiUsageStore
+
+        path = Path(tempfile.mkdtemp(prefix="pi-escalation-")) / "app.sqlite3"
+        init_db(path)
+        store = PiUsageStore(path)
+        manager, _clients = self.fake_manager(self.settings(), usage_store=store)
+        first = manager.request_escalation_budget(
+            user_id="u1", conversation_id="c1", reason="step limit",
+            mini_exit_status="LimitsExceeded", mini_tokens=220,
+        )
+        second = manager.request_escalation_budget(user_id="u1", conversation_id="c1")
+        self.assertTrue(first["allowed"])
+        self.assertTrue(first["persisted"])
+        self.assertEqual(first["extra_tokens"], 100)
+        self.assertFalse(second["allowed"])
+        self.assertEqual(second["escalations"], 1)
+        persisted = store.get_escalation("c1")
+        self.assertEqual(persisted["reason"], "step limit")
+        self.assertEqual(persisted["mini_tokens"], 220)
+        # The cap applies to the same conversation even if manager memory resets.
+        manager._escalations.clear()
+        third = manager.request_escalation_budget(user_id="u1", conversation_id="c1")
+        self.assertFalse(third["allowed"])
+
+    def test_run_prompt_writes_local_handoff(self):
+        import tempfile
+        from pathlib import Path
+
+        settings = self.settings(data_dir=Path(tempfile.mkdtemp(prefix="pi-handoff-manager-")))
+        manager, clients = self.fake_manager(settings)
+        result = manager.run_prompt(
+            user_id="u1",
+            conversation_id="c1",
+            prompt="continue",
+            handoff_brief="# Mini → Pi Handoff\n## 当前卡点\nstep limit",
+        )
+        self.assertEqual(result.text, "hello")
+        path = Path(result.handoff_path)
+        self.assertEqual(path.name, "HANDOFF.md")
+        self.assertIn("step limit", path.read_text(encoding="utf-8"))
+        self.assertEqual(clients[0].prompts, 1)
+
+    def test_container_handoff_uses_workspace_exec(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        from webchat.sandbox.apple_runtime import RuntimeInfo
+
+        calls = []
+
+        class FakeRuntime:
+            def ensure(self, key):
+                return RuntimeInfo(key, "xh-rt", "xh-vol", "image", "running", "xh-rt")
+
+            def exec(self, key, command, **kwargs):
+                calls.append((key, command, kwargs))
+
+        workspace_service = SimpleNamespace(
+            ensure_workspace=lambda user_id, conversation_id: {
+                "runtime_key": "user:1",
+                "workspace_path": "/workspace/sessions/c1",
+            }
+        )
+        settings = self.settings(sandbox="apple-container")
+        manager = PiAgentManager(
+            settings,
+            workspace_service=workspace_service,
+            runtime=FakeRuntime(),
+            client_factory=lambda *_args: FakeManagedClient("pi-session"),
+        )
+        result = manager.write_handoff(
+            user_id="1", conversation_id="c1", content="handoff brief"
+        )
+        self.assertEqual(result.path, "/workspace/sessions/c1/HANDOFF.md")
+        key, command, kwargs = calls[0]
+        self.assertEqual(key, "user:1")
+        self.assertEqual(command[0], "sh")
+        self.assertEqual(command[2][:6], "printf")
+        self.assertIn("base64 -d > '/workspace/sessions/c1/HANDOFF.md'", command[2])
+        self.assertEqual(kwargs["timeout"], 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

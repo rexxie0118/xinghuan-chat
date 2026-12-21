@@ -209,6 +209,18 @@ SCHEMA = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_pi_usage_user_created ON pi_usage_events(user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_pi_usage_conversation ON pi_usage_events(conversation_id, created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS pi_escalations (
+        conversation_id  TEXT PRIMARY KEY,
+        user_id          TEXT NOT NULL DEFAULT '',
+        reason           TEXT NOT NULL DEFAULT '',
+        mini_exit_status TEXT NOT NULL DEFAULT '',
+        mini_tokens      INTEGER NOT NULL DEFAULT 0,
+        session_id       TEXT NOT NULL DEFAULT '',
+        created_at       TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_pi_escalations_user ON pi_escalations(user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_audit_request ON audit_events(request_id)",
     "CREATE INDEX IF NOT EXISTS idx_audit_user_created ON audit_events(user_id, created_at DESC)",
     """

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import base64
 import hashlib
 import logging
 import queue
@@ -324,6 +325,7 @@ class PiRunResult:
     usage: PiUsage | None = None
     session_id: str = ""
     session_file: str = ""
+    handoff_path: str = ""
     aborted: bool = False
     quota: dict[str, Any] = field(default_factory=dict)
 
@@ -599,6 +601,12 @@ class ManagedPiSession:
     escalations: int = 0
 
 
+@dataclass
+class HandoffResult:
+    path: str
+    persisted: bool = False
+
+
 class PiAgentManager:
     """Resident per-user/session pi process registry with crash recovery.
 
@@ -805,13 +813,22 @@ class PiAgentManager:
             extra_tokens=max(0, int(extra_tokens)),
         )
 
-    def request_escalation_budget(self, *, user_id: str, conversation_id: str) -> dict[str, Any]:
-        """Reserve M3's one-shot escalation bonus without clearing used quota."""
+    def request_escalation_budget(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        reason: str = "",
+        mini_exit_status: str = "",
+        mini_tokens: int = 0,
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        """Reserve the one-shot escalation bonus without clearing used quota."""
         key = (user_id, conversation_id)
         max_escalations = int(getattr(self.settings, "pi_agent_max_escalations", 1))
         bonus = int(getattr(self.settings, "pi_agent_escalation_bonus_tokens", 0))
         with self._lock_for(key):
-            current = self._escalations.get(key, 0)
+            current = self._escalation_count(user_id, conversation_id)
             if current >= max_escalations or bonus <= 0:
                 decision = {
                     "allowed": False,
@@ -822,14 +839,26 @@ class PiAgentManager:
                 }
             else:
                 current += 1
-                self._escalations[key] = current
+                if self.usage_store is not None:
+                    self.usage_store.record_escalation(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        reason=str(reason or ""),
+                        mini_exit_status=str(mini_exit_status or ""),
+                        mini_tokens=int(mini_tokens or 0),
+                        session_id=str(session_id or self.session_id(user_id, conversation_id)),
+                    )
+                else:
+                    self._escalations[key] = current
                 decision = {
                     "allowed": True,
                     "escalations": current,
                     "max_escalations": max_escalations,
                     "extra_tokens": bonus,
                     "reason": "",
+                    "persisted": self.usage_store is not None,
                 }
+            decision["persisted"] = self.usage_store is not None
         self._audit(
             event_type="pi_budget_escalation",
             action="escalation_budget",
@@ -840,6 +869,61 @@ class PiAgentManager:
         )
         return decision
 
+    def _escalation_count(self, user_id: str, conversation_id: str) -> int:
+        if self.usage_store is not None:
+            existing = self.usage_store.get_escalation(conversation_id)
+            if existing is not None and str(existing.get("user_id") or "") == str(user_id):
+                return 1
+            if existing is not None:
+                return 1
+            return 0
+        return self._escalations.get((user_id, conversation_id), 0)
+
+    def write_handoff(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        content: str,
+    ) -> HandoffResult:
+        """Persist HANDOFF.md on the same volume/workspace used by pi."""
+        from .pi_handoff import HANDOFF_FILENAME
+
+        encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+        if str(getattr(self.settings, "sandbox", "local")).startswith("apple"):
+            if self.workspace_service is None or self.runtime is None:
+                raise PiAgentError("pi 容器模式缺少 workspace/runtime 适配器")
+            mapping = self.workspace_service.ensure_workspace(user_id, conversation_id)
+            key = str(mapping.get("runtime_key") or f"user:{user_id}")
+            workspace_path = str(mapping.get("workspace_path") or "/workspace/sessions/default")
+            handoff_path = f"{workspace_path.rstrip('/')}/{HANDOFF_FILENAME}"
+            command = f"printf %s '{encoded}' | base64 -d > '{handoff_path}'"
+            self.runtime.exec(key, ["sh", "-c", command], timeout=20)
+            self._audit(
+                event_type="pi_handoff",
+                action="container_write",
+                metadata={"path": handoff_path, "bytes": len(content.encode("utf-8"))},
+                user_id=user_id,
+                conversation_id=conversation_id,
+            )
+            return HandoffResult(path=handoff_path, persisted=True)
+
+        root = Path(self.settings.data_dir).expanduser() / "runs" / "pi"
+        path = (
+            root / self._safe_segment(user_id) / self._safe_segment(conversation_id)
+            / HANDOFF_FILENAME
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        self._audit(
+            event_type="pi_handoff",
+            action="local_write",
+            metadata={"path": str(path), "bytes": len(content.encode("utf-8"))},
+            user_id=user_id,
+            conversation_id=conversation_id,
+        )
+        return HandoffResult(path=str(path), persisted=True)
+
     def run_prompt(
         self,
         *,
@@ -849,12 +933,21 @@ class PiAgentManager:
         timeout: float | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         estimated_prompt_tokens: int = 0,
+        handoff_brief: str = "",
     ) -> PiRunResult:
         key = (user_id, conversation_id)
         with self._lock_for(key):
             last_error: PiAgentError | None = None
             attempts = max(1, int(getattr(self.settings, "pi_agent_restart_attempts", 3)))
             estimated = max(0, int(estimated_prompt_tokens)) or estimate_tokens(prompt) + 8
+            handoff_path = ""
+            if handoff_brief:
+                handoff = self.write_handoff(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    content=handoff_brief,
+                )
+                handoff_path = handoff.path
             extra_tokens = (
                 self._escalations.get(key, 0)
                 * int(getattr(self.settings, "pi_agent_escalation_bonus_tokens", 0))
@@ -940,6 +1033,7 @@ class PiAgentManager:
                         )
                         raise PiQuotaExceeded(actual_decision)
                     result.quota = actual_decision
+                    result.handoff_path = handoff_path
                     self._audit(
                         event_type="pi_usage",
                         action="run_prompt",

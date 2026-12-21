@@ -215,3 +215,54 @@ class PiUsageStore:
             return [dict(row) for row in rows]
         finally:
             conn.close()
+
+    def get_escalation(self, conversation_id: str) -> dict[str, Any] | None:
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM pi_escalations WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def record_escalation(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        reason: str,
+        mini_exit_status: str = "",
+        mini_tokens: int = 0,
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        row = {
+            "conversation_id": conversation_id,
+            "user_id": user_id,
+            "reason": reason[:1000],
+            "mini_exit_status": mini_exit_status[:80],
+            "mini_tokens": max(0, int(mini_tokens)),
+            "session_id": session_id,
+            "created_at": iso(),
+        }
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO pi_escalations(
+                        conversation_id, user_id, reason, mini_exit_status,
+                        mini_tokens, session_id, created_at
+                    ) VALUES(?,?,?,?,?,?,?)
+                    ON CONFLICT(conversation_id) DO NOTHING
+                    """,
+                    (
+                        row["conversation_id"], row["user_id"], row["reason"],
+                        row["mini_exit_status"], row["mini_tokens"],
+                        row["session_id"], row["created_at"],
+                    ),
+                )
+        finally:
+            conn.close()
+        return self.get_escalation(conversation_id) or row
