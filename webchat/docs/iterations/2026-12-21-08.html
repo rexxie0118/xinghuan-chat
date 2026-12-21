@@ -1,0 +1,108 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-21-08</div>
+    <h1>pi 常驻进程 M1：容器 exec 适配、SSE 流式与生命周期</h1>
+    <p class="lede">
+      M1 在 M0 client 上增加常驻进程管理、Apple Container persistent-process 适配、admin-only 路由和 SSE 事件映射。
+      进程按 user/conversation 复用，崩溃后用确定性 session id 重启并 resume；idle reaper 先关 pi 进程，再让既有 workspace reaper
+      处理容器生命周期。开关默认关闭，非 admin 不分流。
+    </p>
+    <div class="meta-row">
+      <span>状态：M1 代码完成</span>
+      <span>测试：202 项通过（M1 新增 11 项）</span>
+      <span>架构：v61 · Resident M1</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>新增 <code>PiAgentManager</code>：以 <code>(user_id, conversation_id)</code> 管理常驻 client，prompt 后更新 <code>last_active</code>；同 key 复用进程，下一次请求不需要冷启动。</li>
+      <li>session id 用 <code>sha256(user_id, conversation_id)</code> 生成，进程崩溃、idle close 或应用重启后仍能定位同一持久 session 并 resume。</li>
+      <li>新增独立 <code>PopenPiProcess</code> 与 <code>ContainerPiProcessFactory</code>。Apple 模式先通过现有 <code>ContainerWorkspaceService.ensure_workspace</code> 建立用户容器和 <code>/workspace/sessions/&lt;conversation&gt;</code>，再启动 <code>container exec ... pi --mode rpc</code>；没有复用/ overload 一次性 <code>RunRequest</code>。</li>
+      <li>Apple exec 的 DeepSeek key 只进 <code>container exec -e</code> 参数；host <code>Popen</code> 环境只保留 PATH/HOME，单测确认 key 不进入 host process env。</li>
+      <li>崩溃重启：<code>PiProcessError</code> 触发 force close、指数退避并重建进程，最多 <code>WEBCHAT_PI_AGENT_RESTART_ATTEMPTS</code> 次；同一 session 文件保持 resume 语义。</li>
+      <li>新增 idle reaper：先关闭超过阈值的 pi RPC 进程，随后既有 workspace reaper 仍按 stop/delete/purge 处理容器和卷；应用 shutdown 时统一关闭所有 pi 进程。</li>
+      <li><code>AgentRunner</code> 增加第 ⑤ 分流环：admin + <code>WEBCHAT_PI_AGENT=true</code> 时先尝试 pi；失败自动回退现有 mini/tool loop。非 admin、导入 Agent 路径不受影响。</li>
+      <li><code>message_update.text_delta</code> 映射为 SSE <code>delta</code>；<code>tool_execution_*</code> 和 <code>agent_settled</code> 映射为 SSE <code>status</code>。最终 assistant 消息仍走现有持久化/result 路径，meta 记录 session 和 PiUsage。</li>
+      <li>/api/meta 暴露 <code>pi_agent</code> 状态；<code>.env.example</code> 记录默认关闭、admin-only、超时、idle 和 restart 配置。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>M1 验收自查</h2>
+    <pre class="record-pre">container exec adapter:
+  ensure user runtime/volume → container exec -e KEY=... -w /workspace/sessions/c1 pi --mode rpc ✓
+  session-dir=/workspace/pi-sessions（用户 named volume）✓
+  host Popen env 不含 DEEPSEEK_API_KEY ✓
+
+process lifecycle:
+  resident reuse ✓
+  force close + exponential backoff + deterministic resume ✓
+  idle close + shutdown close ✓
+
+SSE:
+  message_update.text_delta → delta ✓
+  tool_execution_* / agent_settled → status ✓
+  admin API fake-pi e2e → delta + persisted done message ✓
+
+tests: 202 passed
+secret scan: 0</pre>
+    <p><strong>部署边界</strong>：本 worktree 没有 <code>container</code> CLI，真实 Apple Container exec 没有在本机执行；相关路径由 fake exec / fake process 覆盖。
+    镜像仍需要 Node ≥22.19 和 pinned pi 1.9.1。真实容器部署验收需要在 Rex 的 Apple Container 环境执行，公网和非 admin 仍默认关闭。</p>
+  </section>
+
+  <section>
+    <h2>未做 / M2 边界</h2>
+    <ul>
+      <li>未把 PiUsage 入库，也未按 user_id 做累计配额拦截；目前只是在 result/trace/meta 中可观测。</li>
+      <li>未开放 pi 工具链；M0/M1 仍保持 <code>--no-tools</code> 最小权限。工具白名单、project trust、审计和注入演练属于 M2。</li>
+      <li>未实现 mini → pi 动态升级和交接包；M3 处理。</li>
+      <li>未做真实容器镜像构建和长时 idle stop/delete e2e；Rex 环境验收后再合并门禁。</li>
+      <li>client prompt 仍是同步阻塞 API，通过回调即时推送 SSE；异步 abort/steer 面留给后续扩展。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>Apple Container CLI 的 exec/env/workdir 参数在不同版本间可能有差异；当前按现有 runtime 封装与 fake exec 快照测试，首次真实部署时要确认。</li>
+      <li>容器被 workspace reaper 停止时，Python 侧可能仍持有 broken Popen entry；下一次 prompt 会识别并重启，但 idle reaper 的作用就是降低这个窗口。</li>
+      <li>session 文件在用户卷中包含模型上下文；它是运行时数据且 gitignored，但 M2 需要明确 admin 清理/审计策略。</li>
+      <li>普通用户访问不会路由 pi；开关误开且 admin-only 被改为 false 后，必须先完成 M2 配额和权限加固。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 202 tests ... OK
+
+覆盖新增：
+- resident manager reuse / crash restart / restart exhausted / idle reap
+- Apple container exec argv + secret-free host env
+- AgentRunner admin gating and fallback
+- message_update/tool/settled → SSE delta/status
+- admin fake-pi API e2e persistence
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>Rex 环境真实容器验收：构建/指定 pi 1.9.1 镜像，admin 发消息、idle stop、再次 resume。</li>
+      <li>M2：PiUsage 按用户入库、配额拦截、升级预算规则、工具白名单与权限画像、bash 命令审计。</li>
+      <li>M2 注入演练：用户工作区恶意指令文件不得逃逸容器，也不能加载项目本地扩展。</li>
+      <li>M3：mini ESCALATE/6-step/token 阈值升级协议与交接包。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-21-pi-resident-m1.svg" alt="v61 M1 pi resident architecture" />
+      <figcaption>v61 M1：admin-only AgentRunner 分流到 PiAgentManager；Apple 模式使用独立 persistent-process exec adapter 和用户卷 session。</figcaption>
+    </figure>
+  </section>
+</article>

@@ -3,6 +3,16 @@
   "updated_at": "2026-12-21",
   "iterations": [
     {
+      "id": "2026-12-21-08",
+      "title": "pi 常驻进程 M1：容器 exec 适配、SSE 流式与生命周期",
+      "date": "2026-12-21",
+      "summary": "PiAgentManager 按用户/会话复驻进程，崩溃后确定性 resume；Apple exec 独立适配用户卷，admin-only SSE 映射通过，开关默认关闭。",
+      "record": "iterations/2026-12-21-08.html",
+      "diagrams": [
+        "architecture/2026-12-21-pi-resident-m1.svg"
+      ]
+    },
+    {
       "id": "2026-12-21-07",
       "title": "pi RPC PoC：跨进程 resume、事件与 usage 打通",
       "date": "2026-12-21",
@@ -1057,6 +1067,13 @@
       "date": "2026-12-21",
       "src": "architecture/2026-12-21-pi-rpc-poc.svg",
       "note": "PiRpcClient 与 AgentRunner 解耦；pi session 跨进程 resume 与 usage 提取通过。"
+    },
+    {
+      "id": "2026-12-21-v61-m1",
+      "label": "v61 M1 · pi Resident",
+      "date": "2026-12-21",
+      "src": "architecture/2026-12-21-pi-resident-m1.svg",
+      "note": "admin-only resident pi manager + container exec adapter + SSE mapping；真实 Apple 部署待环境验收。"
     }
   ]
 }
