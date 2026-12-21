@@ -24,10 +24,12 @@ import httpx
 
 from .agent_defs import ImportedAgent, cited_indices
 from .config import Settings
-from kb.context_budget import ContextBudget, Section
+from kb.context_budget import ContextBudget, Section, estimate_tokens
 from .external_agent import ExternalAgentClient
+from .cost_guard import TokenBudgetExceeded
 from .knowledge import KnowledgeService
 from .mini_agent import MiniAgentRunner
+from .pi_agent import PiQuotaExceeded
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -732,7 +734,44 @@ class AgentRunner:
                 user_id=str(user.get("id") or ""),
                 conversation_id=str(conversation.get("id") or ""),
                 prompt=prompt,
+                estimated_prompt_tokens=estimate_tokens(prompt),
                 on_event=forward_pi_event,
+            )
+        except PiQuotaExceeded as exc:
+            status("pi 配额拦截", "本次请求未发送到模型")
+            return AgentResult(
+                answer=str(exc),
+                citations=[],
+                trace=[
+                    _step(
+                        "pi 配额拦截",
+                        "窗口配额检查未通过",
+                        kind="error",
+                        data={"decision": exc.decision},
+                    )
+                ],
+                engine="pi-rpc",
+                mode="agent",
+                warnings=["pi 配额超限，请求已优雅拒绝"],
+                meta={"answer_mode": "pi_quota_blocked", "quota": exc.decision},
+            )
+        except TokenBudgetExceeded as exc:
+            status("pi run 预算拦截", "本次请求已停止")
+            return AgentResult(
+                answer=str(exc),
+                citations=[],
+                trace=[
+                    _step(
+                        "pi run 预算拦截",
+                        "v60 TokenBudget 检查未通过",
+                        kind="error",
+                        data={"token_usage": exc.usage.public()},
+                    )
+                ],
+                engine="pi-rpc",
+                mode="agent",
+                warnings=["pi 单次 token 预算超限"],
+                meta={"answer_mode": "pi_budget_blocked", "token_usage": exc.usage.public()},
             )
         except Exception as exc:  # noqa: BLE001 - fall through to the existing chain
             status("pi 不可用", "回退到现有 agent 引擎")

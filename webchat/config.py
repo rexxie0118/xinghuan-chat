@@ -132,6 +132,14 @@ class Settings:
     pi_agent_idle_close_seconds: int = 1800
     pi_agent_restart_attempts: int = 3
     pi_agent_restart_backoff_seconds: float = 0.5
+    pi_agent_tools: str = "read,edit,write,bash"
+    pi_agent_quota_window_seconds: int = 86400
+    pi_agent_max_total_tokens_per_window: int = 500000
+    pi_agent_max_cost_per_window_cny: float = 1.0
+    pi_agent_max_run_tokens: int = 120000
+    pi_agent_output_reserve_tokens: int = 4000
+    pi_agent_max_escalations: int = 1
+    pi_agent_escalation_bonus_tokens: int = 100000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -253,6 +261,30 @@ class Settings:
             ),
             pi_agent_restart_backoff_seconds=max(
                 0.0, float(os.getenv("WEBCHAT_PI_AGENT_RESTART_BACKOFF_SECONDS", "0.5"))
+            ),
+            pi_agent_tools=(os.getenv("WEBCHAT_PI_AGENT_TOOLS") or "read,edit,write,bash").strip(),
+            pi_agent_quota_window_seconds=max(
+                60, int(os.getenv("WEBCHAT_PI_AGENT_QUOTA_WINDOW_SECONDS", "86400"))
+            ),
+            pi_agent_max_total_tokens_per_window=max(
+                0,
+                int(os.getenv("WEBCHAT_PI_AGENT_MAX_TOTAL_TOKENS_PER_WINDOW", "500000")),
+            ),
+            pi_agent_max_cost_per_window_cny=max(
+                0.0,
+                float(os.getenv("WEBCHAT_PI_AGENT_MAX_COST_PER_WINDOW_CNY", "1.0")),
+            ),
+            pi_agent_max_run_tokens=max(
+                0, int(os.getenv("WEBCHAT_PI_AGENT_MAX_RUN_TOKENS", "120000"))
+            ),
+            pi_agent_output_reserve_tokens=max(
+                0, int(os.getenv("WEBCHAT_PI_AGENT_OUTPUT_RESERVE_TOKENS", "4000"))
+            ),
+            pi_agent_max_escalations=max(
+                0, int(os.getenv("WEBCHAT_PI_AGENT_MAX_ESCALATIONS", "1"))
+            ),
+            pi_agent_escalation_bonus_tokens=max(
+                0, int(os.getenv("WEBCHAT_PI_AGENT_ESCALATION_BONUS_TOKENS", "100000"))
             ),
         )
         settings.ensure_dirs()

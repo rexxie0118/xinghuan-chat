@@ -14,6 +14,7 @@ import os
 import hashlib
 import logging
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -24,6 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from kb.context_budget import estimate_tokens
+from .cost_guard import TokenBudget, TokenBudgetExceeded
+from .observability import AuditLog
+from .pi_usage import PiUsageStore
+
 
 PI_VERSION = "1.9.1"
 PI_SESSION_FORMAT = "pi-rpc-jsonl-1"
@@ -31,6 +37,14 @@ PI_SESSION_FORMAT = "pi-rpc-jsonl-1"
 
 class PiAgentError(RuntimeError):
     """Base error for pi RPC integration."""
+
+
+class PiQuotaExceeded(PiAgentError):
+    """The persisted user/window quota refused this run before model work."""
+
+    def __init__(self, decision: dict[str, Any]) -> None:
+        self.decision = decision
+        super().__init__(decision.get("reason") or "pi 配额已用尽")
 
 
 class PiProcessError(PiAgentError):
@@ -250,6 +264,7 @@ class PiAgentConfig:
     session_id: str = ""
     provider: str = "deepseek"
     model: str = "deepseek-chat"
+    tools: str = "read,edit,write,bash"
     agent_dir: str = ""
     inherit_env: bool = True
     env_keys: tuple[str, ...] = ()
@@ -310,6 +325,7 @@ class PiRunResult:
     session_id: str = ""
     session_file: str = ""
     aborted: bool = False
+    quota: dict[str, Any] = field(default_factory=dict)
 
 
 class PiRpcClient:
@@ -351,9 +367,13 @@ class PiRpcClient:
             "--no-prompt-templates",
             "--no-themes",
             "--no-context-files",
-            "--no-tools",
             "--thinking", "off",
         ]
+        tools = config.tools.strip()
+        if tools:
+            argv.extend(["--tools", tools])
+        else:
+            argv.append("--no-tools")
         if config.agent_dir:
             argv.extend(["--agent-dir", str(Path(config.agent_dir).expanduser())])
         if config.session_id:
@@ -576,6 +596,7 @@ class PiRpcClient:
 class ManagedPiSession:
     client: PiRpcClient
     last_active: float
+    escalations: int = 0
 
 
 class PiAgentManager:
@@ -594,15 +615,20 @@ class PiAgentManager:
         runtime: Any | None = None,
         client_factory: Callable[[str, str], PiRpcClient] | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        usage_store: PiUsageStore | None = None,
+        audit: AuditLog | None = None,
     ) -> None:
         self.settings = settings
         self.workspace_service = workspace_service
         self.runtime = runtime
         self._external_client_factory = client_factory
         self._sleep = sleep
+        self.usage_store = usage_store
+        self.audit = audit
         self._sessions: dict[tuple[str, str], ManagedPiSession] = {}
         self._locks: dict[tuple[str, str], threading.RLock] = {}
         self._guard = threading.RLock()
+        self._escalations: dict[tuple[str, str], int] = {}
 
     @staticmethod
     def session_id(user_id: str, conversation_id: str) -> str:
@@ -632,6 +658,7 @@ class PiAgentManager:
                 session_id=self.session_id(user_id, conversation_id),
                 provider=str(self.settings.pi_provider),
                 model=str(self.settings.pi_model),
+                tools=str(getattr(self.settings, "pi_agent_tools", "")),
                 agent_dir="/workspace/pi-agent",
                 start_timeout=float(self.settings.pi_start_timeout),
                 run_timeout=float(self.settings.pi_run_timeout),
@@ -653,6 +680,7 @@ class PiAgentManager:
             session_id=self.session_id(user_id, conversation_id),
             provider=str(self.settings.pi_provider),
             model=str(self.settings.pi_model),
+            tools=str(getattr(self.settings, "pi_agent_tools", "")),
             agent_dir=str(root / "agent-dir"),
             start_timeout=float(self.settings.pi_start_timeout),
             run_timeout=float(self.settings.pi_run_timeout),
@@ -679,6 +707,139 @@ class PiAgentManager:
             self._sessions[key] = entry
             return entry
 
+    @staticmethod
+    def _redact_bash_command(command: str) -> str:
+        value = str(command or "")
+        replacements = [
+            (r"(sk|pk)-[A-Za-z0-9_-]{8,}", r"\1-***"),
+            (r"(?i)(DEEPSEEK_API_KEY|API_KEY|TOKEN|PASSWORD)\s*=\s*[^\s&;]+", r"\1=***"),
+            (r"(?i)(Authorization\s*:\s*Bearer\s+)[^\s&;]+", r"\1***"),
+        ]
+        for pattern, replacement in replacements:
+            value = re.sub(pattern, replacement, value)
+        return " ".join(value.split())[:1000]
+
+    def _audit(
+        self,
+        *,
+        event_type: str,
+        action: str,
+        status: str = "ok",
+        metadata: dict[str, Any] | None = None,
+        user_id: str = "",
+        conversation_id: str = "",
+    ) -> None:
+        if self.audit is None:
+            return
+        self.audit.record(
+            event_type=event_type,
+            component="pi_agent",
+            action=action,
+            status=status,
+            metadata=metadata or {},
+            user_id=user_id,
+            conversation_id=conversation_id,
+        )
+
+    def _observe_events(
+        self,
+        *,
+        on_event: Callable[[dict[str, Any]], None] | None,
+        user_id: str,
+        conversation_id: str,
+    ) -> Callable[[dict[str, Any]], None] | None:
+        if self.audit is None:
+            return on_event
+
+        def observe(record: dict[str, Any]) -> None:
+            if (
+                record.get("type") == "tool_execution_start"
+                and record.get("toolName") == "bash"
+            ):
+                args = record.get("args")
+                command = args.get("command") if isinstance(args, dict) else ""
+                command_text = self._redact_bash_command(command)
+                self._audit(
+                    event_type="pi_bash_command",
+                    action="bash",
+                    metadata={
+                        "command": command_text,
+                        "command_sha256": hashlib.sha256(command_text.encode("utf-8")).hexdigest(),
+                        "tool_call_id": str(record.get("toolCallId") or ""),
+                    },
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                )
+            if on_event is not None:
+                on_event(record)
+
+        return observe
+
+    def _quota_decision(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        projected_tokens: int,
+        extra_tokens: int = 0,
+    ) -> dict[str, Any]:
+        if self.usage_store is None:
+            return {
+                "allowed": True,
+                "reason": "",
+                "summary": {},
+                "max_total_tokens": 0,
+                "token_limit_with_bonus": 0,
+                "projected_total_tokens": projected_tokens,
+                "max_cost_total": 0.0,
+                "extra_tokens": extra_tokens,
+            }
+        return self.usage_store.check_quota(
+            user_id,
+            window_seconds=int(getattr(self.settings, "pi_agent_quota_window_seconds", 86400)),
+            max_total_tokens=int(
+                getattr(self.settings, "pi_agent_max_total_tokens_per_window", 0)
+            ),
+            max_cost_total=float(getattr(self.settings, "pi_agent_max_cost_per_window_cny", 0)),
+            projected_tokens=max(0, int(projected_tokens)),
+            extra_tokens=max(0, int(extra_tokens)),
+        )
+
+    def request_escalation_budget(self, *, user_id: str, conversation_id: str) -> dict[str, Any]:
+        """Reserve M3's one-shot escalation bonus without clearing used quota."""
+        key = (user_id, conversation_id)
+        max_escalations = int(getattr(self.settings, "pi_agent_max_escalations", 1))
+        bonus = int(getattr(self.settings, "pi_agent_escalation_bonus_tokens", 0))
+        with self._lock_for(key):
+            current = self._escalations.get(key, 0)
+            if current >= max_escalations or bonus <= 0:
+                decision = {
+                    "allowed": False,
+                    "escalations": current,
+                    "max_escalations": max_escalations,
+                    "extra_tokens": 0,
+                    "reason": "升级预算次数已用尽" if current >= max_escalations else "未配置升级预算",
+                }
+            else:
+                current += 1
+                self._escalations[key] = current
+                decision = {
+                    "allowed": True,
+                    "escalations": current,
+                    "max_escalations": max_escalations,
+                    "extra_tokens": bonus,
+                    "reason": "",
+                }
+        self._audit(
+            event_type="pi_budget_escalation",
+            action="escalation_budget",
+            status="ok" if decision["allowed"] else "blocked",
+            metadata=decision,
+            user_id=user_id,
+            conversation_id=conversation_id,
+        )
+        return decision
+
     def run_prompt(
         self,
         *,
@@ -687,20 +848,109 @@ class PiAgentManager:
         prompt: str,
         timeout: float | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        estimated_prompt_tokens: int = 0,
     ) -> PiRunResult:
         key = (user_id, conversation_id)
         with self._lock_for(key):
             last_error: PiAgentError | None = None
             attempts = max(1, int(getattr(self.settings, "pi_agent_restart_attempts", 3)))
+            estimated = max(0, int(estimated_prompt_tokens)) or estimate_tokens(prompt) + 8
+            extra_tokens = (
+                self._escalations.get(key, 0)
+                * int(getattr(self.settings, "pi_agent_escalation_bonus_tokens", 0))
+            )
+            decision = self._quota_decision(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                projected_tokens=estimated,
+                extra_tokens=extra_tokens,
+            )
+            if not decision.get("allowed"):
+                self._audit(
+                    event_type="pi_quota",
+                    action="run_prompt",
+                    status="blocked",
+                    metadata={"decision": decision},
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                )
+                raise PiQuotaExceeded(decision)
+            budget = TokenBudget(int(getattr(self.settings, "pi_agent_max_run_tokens", 0)))
+            budget.check_headroom(
+                estimated,
+                int(getattr(self.settings, "pi_agent_output_reserve_tokens", 4000)),
+            )
+            observed = self._observe_events(
+                on_event=on_event,
+                user_id=user_id,
+                conversation_id=conversation_id,
+            )
             for attempt in range(1, attempts + 1):
                 entry = self._get_or_start(key, user_id, conversation_id)
                 try:
                     result = entry.client.prompt(
                         prompt,
                         timeout=timeout,
-                        on_event=on_event,
+                        on_event=observed,
                     )
                     entry.last_active = time.time()
+                    usage = result.usage
+                    if usage is not None and usage.total_tokens > 0:
+                        budget.record(
+                            prompt_tokens=usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+                            completion_tokens=usage.output_tokens,
+                            estimated=False,
+                        )
+                    else:
+                        budget.record(
+                            prompt_tokens=estimated,
+                            completion_tokens=estimate_tokens(result.text),
+                            estimated=True,
+                        )
+                    if self.usage_store is not None:
+                        self.usage_store.record(
+                            user_id=user_id,
+                            conversation_id=conversation_id,
+                            session_id=result.session_id,
+                            session_file=result.session_file,
+                            provider=usage.provider if usage else "",
+                            model=usage.model if usage else "",
+                            input_tokens=usage.input_tokens if usage else 0,
+                            output_tokens=usage.output_tokens if usage else 0,
+                            cache_read_tokens=usage.cache_read_tokens if usage else 0,
+                            cache_write_tokens=usage.cache_write_tokens if usage else 0,
+                            total_tokens=usage.total_tokens if usage else budget.usage.total_tokens,
+                            cost_total=usage.cost_total if usage else 0.0,
+                            status="aborted" if result.aborted else "ok",
+                        )
+                    actual_decision = self._quota_decision(
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                        projected_tokens=0,
+                        extra_tokens=extra_tokens,
+                    )
+                    if not actual_decision.get("allowed"):
+                        self._audit(
+                            event_type="pi_quota",
+                            action="run_prompt",
+                            status="exceeded",
+                            metadata={"decision": actual_decision},
+                            user_id=user_id,
+                            conversation_id=conversation_id,
+                        )
+                        raise PiQuotaExceeded(actual_decision)
+                    result.quota = actual_decision
+                    self._audit(
+                        event_type="pi_usage",
+                        action="run_prompt",
+                        metadata={
+                            "session_id": result.session_id,
+                            "token_usage": result.usage.public() if result.usage else budget.snapshot(),
+                            "quota": result.quota,
+                        },
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                    )
                     return result
                 except PiProcessError as exc:
                     last_error = exc
@@ -715,6 +965,8 @@ class PiAgentManager:
                             * (2 ** (attempt - 1))
                         )
                         continue
+                    raise
+                except (TokenBudgetExceeded, PiQuotaExceeded):
                     raise
             raise last_error or PiAgentError("pi run 未能完成")
 
@@ -745,6 +997,17 @@ class PiAgentManager:
                 "restart_attempts": int(
                     getattr(self.settings, "pi_agent_restart_attempts", 3)
                 ),
+                "tools": str(getattr(self.settings, "pi_agent_tools", "")),
+                "quota_window_seconds": int(
+                    getattr(self.settings, "pi_agent_quota_window_seconds", 86400)
+                ),
+                "max_total_tokens_per_window": int(
+                    getattr(self.settings, "pi_agent_max_total_tokens_per_window", 0)
+                ),
+                "max_cost_per_window_cny": float(
+                    getattr(self.settings, "pi_agent_max_cost_per_window_cny", 0)
+                ),
+                "max_escalations": int(getattr(self.settings, "pi_agent_max_escalations", 1)),
             }
 
     def close(self) -> None:

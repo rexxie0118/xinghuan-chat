@@ -791,3 +791,62 @@ print("preflight-ok")
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PiUsageApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="webchat-pi-usage-"))
+        settings = Settings(
+            root=ROOT,
+            data_dir=cls.tmp,
+            db_path=cls.tmp / "webchat.sqlite3",
+            kb_path=cls.tmp / "kb.sqlite3",
+            kb_config_path=ROOT / "kb.config.json",
+            knowledge_dir=ROOT / "knowledge",
+            static_dir=ROOT / "static",
+            agent_url=None,
+            agent_token=None,
+            agent_timeout=10,
+            session_days=7,
+            secure_cookie=False,
+            kb_provider="mock",
+            seed_demo_users=True,
+            pi_agent_enabled=True,
+        )
+        cls.app = create_app(settings)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_admin_sees_per_user_pi_usage(self):
+        from webchat.pi_usage import PiUsageStore
+
+        store = PiUsageStore(self.app.state.settings.db_path)
+        with TestClient(self.app) as client:
+            resp = client.post("/api/auth/login", json={"username": "admin", "password": "admin1234"})
+            self.assertEqual(resp.status_code, 200)
+            admin = resp.json()["user"]
+            store.record(
+                user_id=admin["id"], conversation_id="c1", total_tokens=123,
+                input_tokens=100, output_tokens=23, cost_total=0.012,
+            )
+            data = client.get("/api/admin/pi/usage").json()
+            row = next(row for row in data["users"] if row["user_id"] == admin["id"])
+            self.assertEqual(row["runs"], 1)
+            self.assertEqual(row["total_tokens"], 123)
+            self.assertEqual(data["settings"]["max_total_tokens_per_window"], 500000)
+
+    def test_member_cannot_read_other_pi_usage_and_sees_own(self):
+        from webchat.pi_usage import PiUsageStore
+
+        store = PiUsageStore(self.app.state.settings.db_path)
+        with TestClient(self.app) as client:
+            resp = client.post("/api/auth/login", json={"username": "demo", "password": "demo1234"})
+            user = resp.json()["user"]
+            store.record(user_id=user["id"], conversation_id="c1", total_tokens=7)
+            self.assertEqual(client.get("/api/admin/pi/usage").status_code, 403)
+            data = client.get("/api/pi/usage").json()
+            self.assertEqual(data["summary"]["total_tokens"], 7)
+            self.assertEqual(data["recent"][0]["user_id"], user["id"])

@@ -157,3 +157,68 @@ class PiRoutingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PiQuotaRoutingTest(unittest.TestCase):
+    def settings(self, **overrides):
+        values = {
+            "pi_agent_enabled": True,
+            "pi_agent_admin_only": True,
+            "mini_agent_enabled": False,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_quota_exceeded_returns_graceful_block_without_fallback(self):
+        from webchat.pi_agent import PiQuotaExceeded
+
+        manager = FakePiManager(
+            error=PiQuotaExceeded({
+                "allowed": False,
+                "reason": "pi token 配额不足",
+                "projected_total_tokens": 200,
+                "token_limit_with_bonus": 100,
+            })
+        )
+        runner = AgentRunner(self.settings(), sandbox=None, pi_agent_manager=manager)
+        statuses = []
+        answer = runner._run_pi_agent(
+            question="hello",
+            result={"hits": [{"text": "evidence"}]},
+            history=[],
+            memories=[],
+            user={"id": "u1", "role": "admin"},
+            conversation={"id": "c1"},
+            status=lambda title, detail: statuses.append((title, detail)),
+            on_event=None,
+            cancel_token=None,
+        )
+        self.assertIsNotNone(answer)
+        assert answer is not None
+        self.assertIn("pi token 配额不足", answer.answer)
+        self.assertEqual(answer.meta["answer_mode"], "pi_quota_blocked")
+        self.assertFalse(answer.meta["quota"]["allowed"])
+        self.assertIn(("pi 配额拦截", "本次请求未发送到模型"), statuses)
+
+    def test_run_budget_exceeded_returns_graceful_block(self):
+        from webchat.cost_guard import TokenBudgetExceeded, TokenUsage
+
+        manager = FakePiManager(
+            error=TokenBudgetExceeded(TokenUsage(max_total_tokens=100, prompt_tokens=100, completion_tokens=20))
+        )
+        runner = AgentRunner(self.settings(), sandbox=None, pi_agent_manager=manager)
+        answer = runner._run_pi_agent(
+            question="hello",
+            result={"hits": [{"text": "evidence"}]},
+            history=[],
+            memories=[],
+            user={"id": "u1", "role": "admin"},
+            conversation={"id": "c1"},
+            status=lambda *_args: None,
+            on_event=None,
+            cancel_token=None,
+        )
+        self.assertIsNotNone(answer)
+        assert answer is not None
+        self.assertEqual(answer.meta["answer_mode"], "pi_budget_blocked")
+        self.assertEqual(answer.meta["token_usage"]["total_tokens"], 120)

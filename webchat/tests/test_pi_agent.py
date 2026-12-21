@@ -11,6 +11,7 @@ from webchat.pi_agent import (
     PiAgentConfig,
     PiProcessError,
     PiProtocolError,
+    PiQuotaExceeded,
     PiRunResult,
     PiRpcClient,
     PiTimeoutError,
@@ -88,7 +89,7 @@ class PiRpcClientTest(unittest.TestCase):
         self.assertIn("--mode rpc", joined)
         self.assertIn("--session-dir /tmp/sessions", joined)
         self.assertIn("--session-id abc123", joined)
-        self.assertIn("--no-tools", joined)
+        self.assertIn("--tools read,edit,write,bash", joined)
         self.assertIn("--no-extensions", joined)
         self.assertIn("--no-context-files", joined)
 
@@ -391,3 +392,157 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
         self.assertEqual(captured["env"], {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root"})
         self.assertNotIn("DEEPSEEK_API_KEY", captured["env"])
         process.close(force=True)
+
+
+class PiUsageQuotaTest(unittest.TestCase):
+    def settings(self, **overrides):
+        from types import SimpleNamespace
+
+        values = {
+            "sandbox": "local",
+            "pi_agent_restart_attempts": 3,
+            "pi_agent_restart_backoff_seconds": 0.0,
+            "pi_agent_idle_close_seconds": 1800,
+            "pi_agent_enabled": True,
+            "pi_agent_tools": "read,edit,write,bash",
+            "pi_agent_quota_window_seconds": 86400,
+            "pi_agent_max_total_tokens_per_window": 100,
+            "pi_agent_max_cost_per_window_cny": 0.0,
+            "pi_agent_max_run_tokens": 0,
+            "pi_agent_output_reserve_tokens": 4000,
+            "pi_agent_max_escalations": 1,
+            "pi_agent_escalation_bonus_tokens": 100,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def manager(self, settings, usage_store=None, audit=None, failures=None):
+        clients: list[FakeManagedClient] = []
+
+        def factory(user_id, conversation_id):
+            client = FakeManagedClient(
+                PiAgentManager.session_id(user_id, conversation_id),
+                list(failures or []),
+            )
+            clients.append(client)
+            return client
+
+        manager = PiAgentManager(
+            settings,
+            client_factory=factory,
+            sleep=lambda _seconds: None,
+            usage_store=usage_store,
+            audit=audit,
+        )
+        return manager, clients
+
+    def test_persisted_quota_blocks_before_process_prompt(self):
+        import tempfile
+        from pathlib import Path
+
+        from webchat.db import init_db
+        from webchat.pi_usage import PiUsageStore
+
+        path = Path(tempfile.mkdtemp(prefix="pi-usage-")) / "app.sqlite3"
+        init_db(path)
+        store = PiUsageStore(path)
+        store.record(
+            user_id="u1", conversation_id="c1", total_tokens=90,
+            input_tokens=80, output_tokens=10,
+        )
+        manager, clients = self.manager(
+            self.settings(pi_agent_max_total_tokens_per_window=100),
+            usage_store=store,
+        )
+        with self.assertRaises(PiQuotaExceeded) as ctx:
+            # The prompt estimate alone crosses the remaining 10-token quota.
+            manager.run_prompt(
+                user_id="u1", conversation_id="c1", prompt="x" * 500,
+                estimated_prompt_tokens=20,
+            )
+        self.assertFalse(ctx.exception.decision["allowed"])
+        self.assertEqual(len(clients), 0)
+        self.assertEqual(store.summary("u1", window_seconds=86400)["runs"], 1)
+
+    def test_completed_usage_is_persisted_then_blocks_next_run(self):
+        import tempfile
+        from pathlib import Path
+
+        from webchat.db import init_db
+        from webchat.pi_usage import PiUsageStore
+
+        path = Path(tempfile.mkdtemp(prefix="pi-usage-")) / "app.sqlite3"
+        init_db(path)
+        store = PiUsageStore(path)
+        clients = []
+
+        def factory(user_id, conversation_id):
+            client = FakeManagedClient(PiAgentManager.session_id(user_id, conversation_id))
+            client.failures = []
+            def prompt(message, *, timeout=None, on_event=None):
+                client.prompts += 1
+                if on_event is not None:
+                    on_event({"type": "agent_settled", "aborted": False})
+                client._last = "hello"
+                client._last_usage = {"input": 80, "output": 20}
+                return PiRunResult(
+                    text="hello",
+                    usage=PiUsage(input_tokens=100, output_tokens=20, total_tokens=120),
+                    session_id=client.session_id,
+                )
+            client.prompt = prompt
+            clients.append(client)
+            return client
+
+        manager = PiAgentManager(
+            self.settings(pi_agent_max_total_tokens_per_window=100),
+            client_factory=factory,
+            sleep=lambda _seconds: None,
+            usage_store=store,
+        )
+        with self.assertRaises(PiQuotaExceeded):
+            manager.run_prompt(user_id="u1", conversation_id="c1", prompt="short")
+        self.assertEqual(clients[0].prompts, 1)
+        self.assertEqual(store.summary("u1", window_seconds=86400)["total_tokens"], 120)
+        with self.assertRaises(PiQuotaExceeded):
+            manager.run_prompt(user_id="u1", conversation_id="c1", prompt="short")
+
+    def test_bash_commands_are_audited_and_redacted(self):
+        import tempfile
+        from pathlib import Path
+
+        from webchat.db import init_db
+        from webchat.observability import AuditLog
+
+        path = Path(tempfile.mkdtemp(prefix="pi-audit-")) / "app.sqlite3"
+        init_db(path)
+        audit = AuditLog(path)
+        manager, clients = self.manager(self.settings(), audit=audit)
+        seen = []
+        manager.run_prompt(
+            user_id="u1",
+            conversation_id="c1",
+            prompt="run a command",
+            on_event=seen.append,
+        )
+        events = audit.query(user_id="u1", event_type="pi_bash_command")
+        # FakeManagedClient itself emits no tool events, so directly exercise the observer.
+        observer = manager._observe_events(on_event=seen.append, user_id="u1", conversation_id="c1")
+        observer({
+            "type": "tool_execution_start", "toolName": "bash", "toolCallId": "call-1",
+            "args": {"command": "export DEEPSEEK_API_KEY=supersecret && echo hello"},
+        })
+        events = audit.query(user_id="u1", event_type="pi_bash_command")
+        self.assertEqual(len(events), 1)
+        command = events[0]["metadata"]["command"]
+        self.assertIn("DEEPSEEK_API_KEY=***", command)
+        self.assertNotIn("supersecret", command)
+        self.assertEqual(events[0]["metadata"]["tool_call_id"], "call-1")
+
+    def test_escalation_budget_is_one_shot_and_accumulates(self):
+        manager, _clients = self.manager(self.settings())
+        first = manager.request_escalation_budget(user_id="u1", conversation_id="c1")
+        second = manager.request_escalation_budget(user_id="u1", conversation_id="c1")
+        self.assertTrue(first["allowed"])
+        self.assertEqual(first["extra_tokens"], 100)
+        self.assertFalse(second["allowed"])

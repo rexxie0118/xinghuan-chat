@@ -62,6 +62,7 @@ from .sandbox.apple_pool import AppleContainerPool
 from .sandbox.apple_network import network_policy
 from .container_workspaces import ContainerWorkspaceService, RuntimeReaper
 from .pi_agent import PiAgentIdleReaper, PiAgentManager
+from .pi_usage import PiUsageStore
 from .tools import ToolError, build_tool_registry
 from .websearch import register_web_tools
 from .user_memory import MemoryConflict, UserMemoryService
@@ -332,10 +333,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             semantic_judge = LLMSemanticJudge(judge_service.provider.chat)
             LOG.info("semantic memory merge enabled (LLM judge)")
     memory_store = UserMemoryService(settings.db_path, semantic_judge=semantic_judge)
+    pi_usage_store = PiUsageStore(settings.db_path)
     pi_agent_manager = PiAgentManager(
         settings,
         workspace_service=workspace_service,
         runtime=container_runtime,
+        usage_store=pi_usage_store,
+        audit=audit,
     )
     runner = AgentRunner(
         settings,
@@ -487,6 +491,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.active_runs = active_runs
     app.state.gate = gate
     app.state.user_memory = memory_store
+    app.state.pi_usage_store = pi_usage_store
     app.state.runner = runner
     app.state.kernel = kernel
     app.state.tools = tools
@@ -1265,6 +1270,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"users": [repo.user_public(row) for row in rows]}
         finally:
             db.close()
+
+    @app.get("/api/admin/pi/usage")
+    def admin_pi_usage(
+        window_seconds: int = Query(default=86400, ge=60, le=2592000),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: dict[str, Any] = User,
+    ) -> dict[str, Any]:
+        require_admin(user)
+        return {
+            "settings": pi_agent_manager.status(),
+            "window_seconds": window_seconds,
+            "users": pi_usage_store.summary_by_user(window_seconds=window_seconds),
+            "recent": pi_usage_store.recent(limit=limit),
+        }
+
+    @app.get("/api/pi/usage")
+    def pi_usage_current(
+        window_seconds: int = Query(default=86400, ge=60, le=2592000),
+        user: dict[str, Any] = User,
+    ) -> dict[str, Any]:
+        return {
+            "summary": pi_usage_store.summary(
+                user["id"], window_seconds=window_seconds
+            ),
+            "limits": {
+                "window_seconds": settings.pi_agent_quota_window_seconds,
+                "max_total_tokens": settings.pi_agent_max_total_tokens_per_window,
+                "max_cost_total_cny": settings.pi_agent_max_cost_per_window_cny,
+            },
+            "recent": pi_usage_store.recent(user["id"], limit=50),
+        }
 
     @app.patch("/api/admin/users/{user_id}")
     def admin_patch_user(
