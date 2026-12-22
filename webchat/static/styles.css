@@ -2193,3 +2193,15 @@ html, body { overflow-x: clip; }
 @media (max-width: 860px) {
   .composer textarea { max-height: 38dvh; }
 }
+
+/* 移动端输入框固定底部：滚动/工具栏收起时钉死不动，背景不透明防内容透出 */
+@media (max-width: 860px) {
+  .composer-wrap {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .main { padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
+}
