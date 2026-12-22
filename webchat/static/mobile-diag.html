@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<link rel="stylesheet" href="/static/styles.css?v=hsbc2">
+<title>星环 · 移动端诊断</title></head>
+<body style="font:16px/1.6 -apple-system,'PingFang SC',sans-serif;background:#fff;color:#111;padding:24px">
+<h2 style="color:#db0011">星环 · 移动端诊断</h2>
+<div id="out" style="font-size:15px">检测中…</div>
+<script>
+(function(){
+  var out = document.getElementById("out");
+  var cssLoaded = false;
+  try {
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      try { if (document.styleSheets[i].cssRules.length > 100) cssLoaded = true; } catch(e) {}
+    }
+  } catch(e) {}
+  var bubble = null;
+  try {
+    var probe = document.createElement("div");
+    probe.className = "msg user"; probe.innerHTML = '<div class="msg-bubble">x</div>';
+    document.body.appendChild(probe);
+    bubble = getComputedStyle(probe.querySelector(".msg-bubble"));
+    document.body.removeChild(probe);
+  } catch(e) {}
+  var lines = [
+    "① 屏幕内宽 innerWidth: <b>" + window.innerWidth + "</b> px",
+    "② 页面宽 clientWidth: <b>" + document.documentElement.clientWidth + "</b> px",
+    "③ 页面高 clientHeight: " + document.documentElement.clientHeight + " px",
+    "④ 媒体查询 ≤860 匹配: <b>" + matchMedia("(max-width: 860px)").matches + "</b>",
+    "⑤ 设备像素比 dpr: " + window.devicePixelRatio,
+    "⑥ HTML data-theme: <b>" + document.documentElement.dataset.theme + "</b>",
+    "⑦ CSS 加载: <b>" + (cssLoaded ? "是" : "否（缓存了旧文件！）") + "</b>",
+    "⑧ 用户气泡背景: <b>" + (bubble ? bubble.backgroundImage.slice(0,40) : "?") + "</b>",
+    "⑨ 用户气泡文字色: <b>" + (bubble ? bubble.color : "?") + "</b>",
+    "⑩ 横向溢出: <b>" + (document.documentElement.scrollWidth > window.innerWidth ? "有（超宽 " + document.documentElement.scrollWidth + "px）" : "无") + "</b>",
+    "⑪ UserAgent 前60字: " + navigator.userAgent.slice(0,60)
+  ];
+  out.innerHTML = lines.join("<br>") + "<br><br>👉 截图发给 Rex";
+  setTimeout(function(){ location.reload && 0; }, 0);
+})();
+</script>
+</body></html>
