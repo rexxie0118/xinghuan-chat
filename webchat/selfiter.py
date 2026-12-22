@@ -794,9 +794,27 @@ class PiImplementerBackend:
 
         return PiRpcClient(config)
 
-    def _build_prompt(self, worktree: Path, task: TaskSpec) -> str:
+    def _skills_section(self, settings, worktree: Path | None = None) -> str:
+        """``## 可用技能`` prompt section from SQLite-enabled generated skills.
+
+        Progressive disclosure: only names + five-elements digests are
+        injected; draft/disabled/unauthorized skills never appear.  Any
+        failure here must not block a pi run, so it degrades to "".
+        """
+        try:
+            from .skills_registry import available_skills_section, load_available_skills
+
+            skills = load_available_skills(
+                getattr(settings, "db_path", None), cwd=worktree
+            )
+            return available_skills_section(skills)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("可用技能注入不可用（soft）：%s", exc)
+            return ""
+
+    def _build_prompt(self, worktree: Path, task: TaskSpec, settings=None) -> str:
         wt = str(worktree.resolve())
-        return (
+        base = (
             f"开发任务：{task.title}\n\n{task.instructions}\n\n"
             f"工作区（git worktree）绝对路径：{wt}\n\n"
             "硬性要求：\n"
@@ -808,6 +826,15 @@ class PiImplementerBackend:
             "5. 只做任务要求的改动，不修改范围外文件；\n"
             "6. 完成后简短总结改动与已运行的目标测试。\n"
         )
+        if settings is None:
+            try:
+                settings = self._settings()
+            except Exception:  # noqa: BLE001 - 未配置时等价于无可用技能
+                settings = None
+        section = self._skills_section(settings, worktree) if settings is not None else ""
+        if section:
+            base += "\n" + section + "\n"
+        return base
 
     def _audit(self, *, event_type: str, action: str, status: str = "ok", metadata=None, conversation_id: str = "") -> None:
         if self.audit is None:
@@ -941,7 +968,7 @@ class PiImplementerBackend:
 
         settings = self._settings()
         conversation_id = self._safe_segment(task.task_id)
-        prompt = self._build_prompt(worktree, task)
+        prompt = self._build_prompt(worktree, task, settings)
         config = self._build_config(settings, worktree, task)
         session_dir = Path(config.session_dir)
         budget = TokenBudget(self.max_total_tokens)
