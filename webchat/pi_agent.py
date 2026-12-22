@@ -296,6 +296,10 @@ class ContainerPiProcessFactory:
             command,
             cwd=None,
             env=popen_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
         )
         return PopenPiProcess.attach(proc)
 
