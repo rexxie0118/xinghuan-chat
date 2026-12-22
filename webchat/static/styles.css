@@ -2120,7 +2120,9 @@ body { background: var(--bg); }
   border: none;
   border-radius: 12px 4px 12px 12px;
 }
-.msg.user .msg-head .msg-author, .msg.user .msg-head .msg-time { color: rgba(255,255,255,.85); }
+/* 气泡外的作者/时间戳在白底上，保持主题深色 */
+.msg.user .msg-head .msg-author { color: var(--text-soft); }
+.msg.user .msg-head .msg-time { color: var(--faint); }
 
 /* 认证页：白底 + 红色三角视觉 */
 .auth-shell { background: #ffffff; }
