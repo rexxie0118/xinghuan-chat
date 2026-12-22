@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import queue
+import subprocess
 import unittest
+from unittest import mock
 
 from webchat.pi_agent import (
     LocalPiProcess,
@@ -92,6 +94,39 @@ class PiRpcClientTest(unittest.TestCase):
         self.assertIn("--tools read,edit,write,bash", joined)
         self.assertIn("--no-extensions", joined)
         self.assertIn("--no-context-files", joined)
+
+    def test_container_argv_keeps_absolute_pi_path_without_host_lookup(self):
+        config = PiAgentConfig(
+            command="/usr/local/bin/pi",
+            cwd="/workspace/sessions/c1",
+            session_dir="/workspace/pi-sessions",
+            session_id="pi-container-1",
+        )
+        argv = PiRpcClient.build_argv(config, resolve_host_binary=False)
+        self.assertEqual(argv[0], "/usr/local/bin/pi")
+        self.assertIn("--mode", argv)
+        self.assertIn("rpc", argv)
+        self.assertIn("--session-dir", argv)
+
+    def test_workspace_session_dir_does_not_mkdir_on_host(self):
+        script = [
+            {"_on": "get_state", "type": "response", "id": "@id", "success": True,
+             "data": {"sessionId": "pi-container-1", "sessionFile": "/workspace/pi-sessions/x.jsonl"}},
+        ]
+        proc = FakePiProcess(script)
+        config = PiAgentConfig(
+            command="/usr/local/bin/pi",
+            cwd="/workspace/sessions/c1",
+            session_dir="/workspace/pi-sessions",
+            session_id="pi-container-1",
+        )
+        client = PiRpcClient(config, process_factory=lambda *_: proc)
+        with mock.patch("webchat.pi_agent.Path.mkdir") as host_mkdir:
+            state = client.start()
+        self.assertEqual(state["sessionId"], "pi-container-1")
+        host_mkdir.assert_not_called()
+        self.assertTrue(proc.commands[0]["type"] == "get_state")
+        client.close()
 
     def test_prompt_collects_delta_settled_usage_and_text(self):
         script = [
@@ -370,7 +405,7 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
             os.close(out_w)
             os.close(err_w)
             os.close(stdin_r)
-            captured.update(command=command, cwd=cwd, env=env)
+            captured.update(command=command, cwd=cwd, env=env, popen_kwargs=kwargs)
             return FakeRawProcess()
 
         runtime = SimpleNamespace(
@@ -401,6 +436,10 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
             **{k: os.environ[k] for k in ("DOCKER_HOST", "DOCKER_CONTEXT") if os.environ.get(k)},
         })
         self.assertNotIn("DEEPSEEK_API_KEY", captured["env"])
+        self.assertEqual(captured["popen_kwargs"]["stdin"], subprocess.PIPE)
+        self.assertEqual(captured["popen_kwargs"]["stdout"], subprocess.PIPE)
+        self.assertEqual(captured["popen_kwargs"]["stderr"], subprocess.PIPE)
+        self.assertEqual(captured["popen_kwargs"]["bufsize"], 0)
         process.close(force=True)
 
 
@@ -707,6 +746,10 @@ class PiEscalationPersistenceTest(unittest.TestCase):
         self.assertEqual(command[2][:6], "printf")
         self.assertIn("base64 -d > '/workspace/sessions/c1/HANDOFF.md'", command[2])
         self.assertEqual(kwargs["timeout"], 20)
+        # The handoff file lives under a pi-owned workspace; root cannot chown
+        # or write there once ALL capabilities are dropped except the init set.
+        self.assertEqual(kwargs["user"], "10001:10001")
+        self.assertNotIn("chown", command[2])
 
 
 if __name__ == "__main__":

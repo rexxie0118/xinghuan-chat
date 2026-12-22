@@ -40,6 +40,7 @@ class FakeDockerCLI:
         if args[:1] == ["run"]:
             self.run_calls.append(args)
             values = {}
+            host_config = {}
             for index, value in enumerate(args):
                 if value in {"--name", "--label"}:
                     if value == "--name":
@@ -48,6 +49,10 @@ class FakeDockerCLI:
                         values["key"] = args[index + 1].split("=", 1)[1]
                 if value == "--volume":
                     values["volume"] = args[index + 1].split(":", 1)[0]
+                if value == "--cap-drop":
+                    host_config.setdefault("CapDrop", []).append(args[index + 1])
+                if value == "--cap-add":
+                    host_config.setdefault("CapAdd", []).append(args[index + 1])
             self.containers[values["name"]] = {
                 "Id": "docker-id-123",
                 "State": {"Status": "running"},
@@ -55,6 +60,7 @@ class FakeDockerCLI:
                     "Image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
                     "User": "",
                 },
+                "HostConfig": host_config,
             }
             return self.result(args, 0, values["name"])
         if args[:1] == ["start"]:
@@ -119,6 +125,18 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertEqual(second.state, "running")
         self.assertEqual(len(cli.run_calls), 1)
         self.assertNotIn("--user", cli.run_calls[0])
+        args = cli.run_calls[0]
+        self.assertTrue(any(
+            pair == ("--security-opt", "no-new-privileges")
+            for pair in zip(args, args[1:])
+        ))
+        cap_add = [
+            args[index + 1]
+            for index, value in enumerate(args)
+            if value == "--cap-add"
+        ]
+        self.assertEqual(set(cap_add), {"CHOWN", "SETUID", "SETGID", "FOWNER"})
+        self.assertEqual(cap_add.count("CHOWN"), 1)
 
     def test_ensure_recreates_stale_container_with_container_level_user(self):
         from webchat.sandbox.docker_runtime import DockerContainerRuntime
@@ -143,12 +161,61 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertNotIn("--user", cli.run_calls[0])
         self.assertEqual(cli.rm_calls, [["rm", "--force", "legacy-id"]])
 
+    def test_ensure_recreates_cap_drop_all_container_without_init_caps(self):
+        from webchat.sandbox.docker_runtime import DockerContainerRuntime
+
+        cli = FakeDockerCLI()
+        name, volume = DockerContainerRuntime.names_for("user:no-caps")
+        cli.volumes.add(volume)
+        cli.containers[name] = {
+            "Id": "cap-stale-id",
+            "State": {"Status": "exited"},
+            "Config": {
+                "Image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
+                "User": "",
+            },
+            "HostConfig": {"CapDrop": ["ALL"], "CapAdd": ["CHOWN"]},
+        }
+        runtime = DockerContainerRuntime(self.settings(), runner=cli)
+        info = runtime.ensure("user:no-caps")
+
+        self.assertEqual(info.state, "running")
+        self.assertEqual(info.cap_drop, ["ALL"])
+        self.assertEqual(set(info.cap_add), {"CHOWN", "SETUID", "SETGID", "FOWNER"})
+        self.assertEqual(cli.rm_calls, [["rm", "--force", "cap-stale-id"]])
+        self.assertEqual(len(cli.run_calls), 1)
+
+    def test_ensure_starts_container_when_all_init_caps_are_granted(self):
+        from webchat.sandbox.docker_runtime import DockerContainerRuntime
+
+        cli = FakeDockerCLI()
+        name, volume = DockerContainerRuntime.names_for("user:current")
+        cli.volumes.add(volume)
+        cli.containers[name] = {
+            "Id": "current-id",
+            "State": {"Status": "exited"},
+            "Config": {
+                "Image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
+                "User": "",
+            },
+            "HostConfig": {
+                "CapDrop": ["ALL"],
+                "CapAdd": ["FOWNER", "SETGID", "SETUID", "CHOWN"],
+            },
+        }
+        runtime = DockerContainerRuntime(self.settings(), runner=cli)
+        info = runtime.ensure("user:current")
+
+        self.assertEqual(info.state, "running")
+        self.assertEqual(cli.rm_calls, [])
+        self.assertEqual(cli.run_calls, [])
+
     def test_stop_delete_and_exec(self):
         from webchat.sandbox.docker_runtime import DockerContainerRuntime
 
         cli = FakeDockerCLI()
         runtime = DockerContainerRuntime(self.settings(), runner=cli)
-        runtime.ensure("user:u1")
+        info = runtime.ensure("user:u1")
         mkdir = runtime.exec("user:u1", ["mkdir", "-p", "/workspace/sessions/new"])
         self.assertEqual(mkdir.returncode, 0)
         self.assertIn("--user", cli.exec_calls[-1])
@@ -157,6 +224,10 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertIn("10001:10001", cli.exec_calls[-1])
         self.assertIn("/workspace/sessions/new", cli.exec_calls[-1])
         self.assertNotIn("chown", " ".join(cli.exec_calls[-1]))
+        prep_args = cli.exec_calls[-1]
+        self.assertEqual(prep_args[-4:-1], [info.container_id, "mkdir", "-p"])
+        # The complete path is the final argv token; no root shell/chown indirection.
+        self.assertTrue(prep_args[-1].startswith("/workspace/sessions/"))
         proc = runtime.exec(
             "user:u1", ["/usr/local/bin/pi", "--version"],
             env={"DEEPSEEK_API_KEY": "runtime-only"},
@@ -167,6 +238,15 @@ class DockerRuntimeTest(unittest.TestCase):
         self.assertIn("DEEPSEEK_API_KEY=runtime-only", cli.exec_calls[1])
         self.assertIn("-w", cli.exec_calls[1])
         self.assertIn("/workspace/sessions/c1", cli.exec_calls[1])
+        handoff = runtime.exec(
+            "user:u1", ["sh", "-c", "printf %s x | base64 -d > /tmp/handoff"],
+            user="10001:10001", timeout=20,
+        )
+        self.assertEqual(handoff.returncode, 0)
+        self.assertEqual(
+            cli.exec_calls[-1][:4],
+            ["exec", "--user", "10001:10001", info.container_id],
+        )
         stopped = runtime.stop("user:u1")
         self.assertEqual(stopped.state, "exited")
         self.assertTrue(runtime.delete("user:u1", delete_volume=True))

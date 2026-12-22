@@ -177,7 +177,7 @@ class DockerContainerRuntime:
         # to pi. RPC exec keeps --user 10001:10001.
         init_caps = {"CHOWN", "SETUID", "SETGID", "FOWNER"}
         stale = bool(current.container_user) or (
-            "ALL" in current.cap_drop and not (init_caps & set(current.cap_add))
+            "ALL" in current.cap_drop and not (init_caps <= set(current.cap_add))
         )
         if stale:
             if current.state not in {"missing", "unknown"}:
