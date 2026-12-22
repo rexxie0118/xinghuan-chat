@@ -235,7 +235,9 @@ def container_exec_argv(
     workdir: str | None = None,
 ) -> list[str]:
     """Build Apple Container exec args without exposing secret values in logs."""
-    command = [binary, "exec"]
+    # -i keeps stdin attached: the RPC session lives on stdin/stdout and pi
+    # exits cleanly as soon as it sees EOF without it.
+    command = [binary, "exec", "-i"]
     if user:
         command += ["--user", user]
     for name, value in env.items():

@@ -322,7 +322,7 @@ class PiAgentManagerTest(unittest.TestCase):
         self.assertEqual(
             command,
             [
-                "container", "exec", "-e", "DEEPSEEK_API_KEY=runtime-only",
+                "container", "exec", "-i", "-e", "DEEPSEEK_API_KEY=runtime-only",
                 "-w", "/workspace/sessions/c1", "xh-rt-test",
                 "/usr/local/bin/pi", "--mode", "rpc",
             ],
@@ -387,8 +387,9 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
         self.assertIsInstance(process, PopenPiProcess)
         self.assertEqual(captured["command"][0], "docker")
         self.assertEqual(captured["command"][1], "exec")
-        self.assertEqual(captured["command"][2], "--user")
-        self.assertEqual(captured["command"][3], "10001:10001")
+        self.assertEqual(captured["command"][2], "-i")  # stdin stays attached for RPC
+        self.assertEqual(captured["command"][3], "--user")
+        self.assertEqual(captured["command"][4], "10001:10001")
         self.assertIn("-e", captured["command"])
         self.assertIn("DEEPSEEK_API_KEY=runtime-only", captured["command"])
         self.assertEqual(captured["cwd"], None)
