@@ -92,8 +92,8 @@ class DockerRuntimeTest(unittest.TestCase):
         values = {
             "pi_container_cli": "docker",
             "pi_container_image": "xinghuan/pi-agent:1.9.1-node22-bookworm",
-            "pi_container_cpus": 2,
-            "pi_container_memory": "2G",
+            "pi_container_cpus": "1",
+            "pi_container_memory": "768m",
             "pi_container_network": "default",
         }
         values.update(overrides)
@@ -137,6 +137,60 @@ class DockerRuntimeTest(unittest.TestCase):
         ]
         self.assertEqual(set(cap_add), {"CHOWN", "SETUID", "SETGID", "FOWNER"})
         self.assertEqual(cap_add.count("CHOWN"), 1)
+
+    def test_ensure_run_argv_uses_custom_memory_and_cpus(self):
+        from webchat.sandbox.docker_runtime import DockerContainerRuntime
+
+        cli = FakeDockerCLI()
+        runtime = DockerContainerRuntime(
+            self.settings(pi_container_cpus="0.5", pi_container_memory="256m"),
+            runner=cli,
+        )
+        runtime.ensure("user:custom-limits")
+
+        args = cli.run_calls[0]
+        self.assertEqual(args[args.index("--cpus") + 1], "0.5")
+        self.assertEqual(args[args.index("--memory") + 1], "256m")
+
+    def test_runtime_default_container_limits_are_tightened(self):
+        import dataclasses
+        from webchat.config import Settings
+        from webchat.sandbox.docker_runtime import DockerContainerRuntime
+
+        defaults = {
+            field.name: field.default
+            for field in dataclasses.fields(Settings)
+            if field.name in {"pi_container_cpus", "pi_container_memory"}
+        }
+        self.assertEqual(defaults["pi_container_cpus"], "1")
+        self.assertEqual(defaults["pi_container_memory"], "768m")
+
+        runtime = DockerContainerRuntime(self.settings(), runner=FakeDockerCLI())
+
+        self.assertEqual(runtime.cpus, "1")
+        self.assertEqual(runtime.memory, "768m")
+
+    def test_settings_env_overrides_container_limits(self):
+        import tempfile
+        from unittest.mock import patch
+        from pathlib import Path
+
+        from webchat.config import Settings
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_dir = Path(temp_dir)
+            env = {
+                "WEBCHAT_DATA_DIR": str(data_dir),
+                "WEBCHAT_DB": str(data_dir / "webchat.sqlite3"),
+                "WEBCHAT_KB_DB": str(data_dir / "kb.sqlite3"),
+                "WEBCHAT_PI_CONTAINER_CPUS": "0.25",
+                "WEBCHAT_PI_CONTAINER_MEMORY": "128m",
+            }
+            with patch.dict("os.environ", env, clear=True):
+                settings = Settings.from_env()
+
+        self.assertEqual(settings.pi_container_cpus, "0.25")
+        self.assertEqual(settings.pi_container_memory, "128m")
 
     def test_ensure_recreates_stale_container_with_container_level_user(self):
         from webchat.sandbox.docker_runtime import DockerContainerRuntime

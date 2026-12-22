@@ -130,8 +130,8 @@ class Settings:
     pi_container_runtime: str = "docker"
     pi_container_cli: str = "docker"
     pi_container_image: str = "xinghuan/pi-agent:1.9.1-node22-bookworm"
-    pi_container_cpus: int = 2
-    pi_container_memory: str = "2G"
+    pi_container_cpus: str = "1"
+    pi_container_memory: str = "768m"
     pi_container_network: str = "default"
     pi_command: str = "pi"
     pi_container_command: str = "/usr/local/bin/pi"
@@ -277,10 +277,8 @@ class Settings:
                 os.getenv("WEBCHAT_PI_CONTAINER_IMAGE")
                 or "xinghuan/pi-agent:1.9.1-node22-bookworm"
             ).strip(),
-            pi_container_cpus=max(
-                1, int(os.getenv("WEBCHAT_PI_CONTAINER_CPUS", "2"))
-            ),
-            pi_container_memory=(os.getenv("WEBCHAT_PI_CONTAINER_MEMORY") or "2G").strip(),
+            pi_container_cpus=(os.getenv("WEBCHAT_PI_CONTAINER_CPUS") or "1").strip(),
+            pi_container_memory=(os.getenv("WEBCHAT_PI_CONTAINER_MEMORY") or "768m").strip(),
             pi_container_network=(
                 os.getenv("WEBCHAT_PI_CONTAINER_NETWORK") or "default"
             ).strip(),
