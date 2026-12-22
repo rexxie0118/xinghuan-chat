@@ -2175,3 +2175,9 @@ html, body { overflow-x: clip; }
 
 /* 诊断页探针（仅 mobile-diag.html 使用） */
 .css-probe::after { content: "styles.css 加载失败（Safari 缓存）— 请清除网站数据"; color: #c02942; font-weight: 700; }
+
+/* iOS Safari: 聚焦字号<16px 的输入框会自动放大页面（含 KeyChain 唤起时）。
+   16px 起步即可阻止自动缩放，避免整页溢出。 */
+@media (max-width: 860px) {
+  input, select, textarea { font-size: 16px !important; }
+}
