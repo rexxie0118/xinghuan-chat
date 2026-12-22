@@ -1246,21 +1246,116 @@ class PiAgentManager:
                     raise
             raise last_error or PiAgentError("pi run 未能完成")
 
+    def _container_idle_stop_enabled(self) -> bool:
+        """Whether an idle can also stop the user's container.
+
+        Off by default only when no runtime is wired up; a configured runtime
+        opts in unless ``pi_container_idle_stop`` is explicitly false.
+        """
+        if self.runtime is None:
+            return False
+        return bool(getattr(self.settings, "pi_container_idle_stop", True))
+
+    def _user_has_active_session(self, user_id: str) -> bool:
+        # A session is active while its key lock is held (a prompt is running).
+        with self._guard:
+            keys = [key for key in self._sessions if key[0] == user_id]
+            locks = [self._locks.get(key) for key in keys]
+        for lock in locks:
+            if lock is not None and not lock.acquire(blocking=False):
+                return True
+            if lock is not None:
+                lock.release()
+        return False
+
     def reap_idle(self, *, max_idle_seconds: float, now: float | None = None) -> dict[str, int]:
         current = time.time() if now is None else now
+        # Sessions with a held key lock are running a prompt right now: they
+        # are never idle, even when the caller passes a far-future ``now``.
         stale: list[tuple[tuple[str, str], ManagedPiSession]] = []
+        busy: set[tuple[str, str]] = set()
         with self._guard:
-            for key, entry in self._sessions.items():
-                if current - entry.last_active >= max_idle_seconds:
-                    stale.append((key, entry))
+            candidates = [
+                (key, entry)
+                for key, entry in self._sessions.items()
+                if current - entry.last_active >= max_idle_seconds
+            ]
+            locks = {key: self._locks.get(key) for key, _entry in candidates}
+        for key, entry in candidates:
+            lock = locks.get(key)
+            if lock is None:
+                stale.append((key, entry))
+                continue
+            if not lock.acquire(blocking=False):
+                busy.add(key)
+                continue
+            try:
+                # Re-read after taking the lock: a prompt that just finished may
+                # have refreshed ``last_active`` so the entry is no longer idle.
+                with self._guard:
+                    current_entry = self._sessions.get(key)
+                if current_entry is not entry:
+                    continue
+                if current - entry.last_active < max_idle_seconds:
+                    continue
+                stale.append((key, entry))
+            finally:
+                lock.release()
+        with self._guard:
             for key, entry in stale:
-                self._sessions.pop(key, None)
+                if self._sessions.get(key) is entry:
+                    self._sessions.pop(key, None)
         for _key, entry in stale:
             try:
                 entry.client.close()
             except Exception:  # noqa: BLE001 - idle cleanup must not break reaper
                 pass
-        return {"closed": len(stale)}
+        stopped = self._stop_idle_containers(
+            [key[0] for key, _entry in stale],
+            busy_users={key[0] for key in busy | set(self._sessions.keys())},
+        )
+        summary: dict[str, int] = {"closed": len(stale)}
+        if stopped:
+            summary["container_stopped"] = stopped
+        return summary
+
+    def _stop_idle_containers(self, user_ids: list[str], *, busy_users: set[str]) -> int:
+        """Stop the per-user container once its last session went idle.
+
+        The workspace data lives in the mounted volume and the pi session file
+        is persisted, so the next request recreates the container via
+        ``ensure()`` and resumes the same session.
+        """
+        if not self._container_idle_stop_enabled():
+            return 0
+        stopped = 0
+        seen: set[str] = set()
+        for user_id in user_ids:
+            if user_id in seen:
+                continue
+            seen.add(user_id)
+            try:
+                if user_id in busy_users or self._user_has_active_session(user_id):
+                    continue
+                with self._guard:
+                    if any(key[0] == user_id for key in self._sessions):
+                        continue
+                self.runtime.stop(self._runtime_key_for(user_id))
+                stopped += 1
+            except Exception as exc:  # noqa: BLE001 - idle cleanup must not break reaper
+                logging.getLogger("webchat.pi_agent").warning(
+                    "pi container idle stop failed for %s: %s", user_id, exc
+                )
+        return stopped
+
+    @staticmethod
+    def _runtime_key_for(user_id: str) -> str:
+        try:
+            from .container_workspaces import runtime_key
+
+            return runtime_key(user_id)
+        except Exception:  # noqa: BLE001 - keep key shape stable without the module
+            return f"user:{user_id}"
 
     def status(self) -> dict[str, Any]:
         with self._guard:
@@ -1320,7 +1415,7 @@ class PiAgentIdleReaper:
                 summary = self.manager.reap_idle(
                     max_idle_seconds=float(self.manager.settings.pi_agent_idle_close_seconds)
                 )
-                if summary.get("closed"):
+                if summary.get("closed") or summary.get("container_stopped"):
                     logging.getLogger("webchat.pi_agent").info("pi idle reap: %s", summary)
             except Exception as exc:  # noqa: BLE001
                 logging.getLogger("webchat.pi_agent").warning("pi idle reap failed: %s", exc)
