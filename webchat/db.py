@@ -254,6 +254,18 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_department_agents_dept ON department_agents(department, enabled)",
+    """
+    CREATE TABLE IF NOT EXISTS conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        summary         TEXT NOT NULL DEFAULT '',
+        key_items       TEXT NOT NULL DEFAULT '[]',
+        model           TEXT NOT NULL DEFAULT '',
+        created_at      TEXT NOT NULL,
+        stale           INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_conversation_summaries_stale"
+    " ON conversation_summaries(stale, created_at DESC)",
 ]
 
 
@@ -433,6 +445,17 @@ def init_db(path: Path | str) -> None:
                     "source_url": "TEXT NOT NULL DEFAULT ''",
                     "source_ref": "TEXT NOT NULL DEFAULT ''",
                     "source_path": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
+            _ensure_columns(
+                conn,
+                "conversation_summaries",
+                {
+                    "summary": "TEXT NOT NULL DEFAULT ''",
+                    "key_items": "TEXT NOT NULL DEFAULT '[]'",
+                    "model": "TEXT NOT NULL DEFAULT ''",
+                    "created_at": "TEXT NOT NULL DEFAULT ''",
+                    "stale": "INTEGER NOT NULL DEFAULT 0",
                 },
             )
             conn.execute(

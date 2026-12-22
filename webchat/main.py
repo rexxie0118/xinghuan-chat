@@ -40,6 +40,7 @@ from .github_importer import GitHubImportError, import_from_github
 from .jobs import RedisJobQueue, new_job
 from .concurrency import ConcurrencyGate, QueueFullError, QueueTimeoutError
 from .connectors import ConnectorError, ConnectorService, known_for, parse_spec, propose_with_llm
+from .conversation_summaries import SummaryGenerator
 from .config import Settings
 from .db import connect, database_url, init_db, is_integrity_error
 from .history_search import search_messages
@@ -333,6 +334,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     audit = AuditLog(settings.db_path)
     tools = build_tool_registry(settings, audit=audit)
+
+    def summary_chat() -> Any:
+        """Cheap chat provider for the L1 conversation directory (lazy, optional)."""
+        try:
+            infos = registry.infos
+            if not infos:
+                return None
+            service = registry.get(infos[0].id)
+            return getattr(getattr(service, "provider", None), "chat", None)
+        except Exception as exc:  # noqa: BLE001 - summaries are optional
+            LOG.warning("summary chat provider unavailable: %s", exc)
+            return None
+
+    def refresh_conversation_summary(user_id: str, conversation_id: str) -> None:
+        """Lazy L1 directory refresh after a chat run: never raises."""
+        chat = summary_chat()
+        if chat is None or not conversation_id:
+            return
+        sdb = connect(settings.db_path)
+        try:
+            generator = SummaryGenerator(sdb, chat)
+            generator.mark_stale(conversation_id)
+            if generator.is_fresh(conversation_id):
+                return
+            messages = repo.list_messages(
+                sdb, conversation_id=conversation_id, user_id=user_id
+            )
+            generator.maybe_generate(conversation_id, messages)
+        except Exception as exc:  # noqa: BLE001 - never break the chat flow
+            LOG.warning("conversation summary failed: %s", exc)
+        finally:
+            sdb.close()
+
     register_web_tools(tools, settings)
     connector_service = ConnectorService(settings, tools)
     try:
@@ -2075,6 +2109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "user_message": user_message,
                         },
                     )
+                    # L1 directory: lazily summarize the conversation on done.
+                    refresh_conversation_summary(user["id"], conversation_id)
                 except RunCancelled:
                     audit.record(
                         event_type="chat_run",
