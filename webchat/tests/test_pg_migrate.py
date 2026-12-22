@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from webchat import repository as repo
 from webchat.db import PgConnection, init_db
-from webchat.pg_migrate import TABLES, _insert_sql, _source_plan, migrate
+from webchat.pg_migrate import TABLES, _insert_sql, _source_plan, _verify_table, migrate
 
 
 class PgMigrateTest(unittest.TestCase):
@@ -76,6 +76,60 @@ class PgMigrateTest(unittest.TestCase):
         memory_plan = next(item for item in report["tables"] if item["table"] == "user_memories")
         self.assertIn("scope", memory_plan["columns"] if isinstance(memory_plan["columns"], list) else [])
         self.assertTrue(report["dry_run"])
+
+    def test_plan_includes_runtime_metering_and_attachment_tables(self):
+        names = {table for table, _ in TABLES}
+        self.assertIn("pi_usage_events", names)
+        self.assertIn("pi_escalations", names)
+        self.assertIn("memory_attachments", names)
+
+    def test_verify_matches_exact_rows_and_content(self):
+        sqlite = sqlite3.connect(self.db)
+        sqlite.row_factory = sqlite3.Row
+        try:
+            source_rows = [dict(row) for row in sqlite.execute("SELECT * FROM users").fetchall()]
+        finally:
+            sqlite.close()
+        columns = list(source_rows[0])
+
+        class Cursor:
+            def __init__(self, value):
+                self.value = value
+
+            def fetchone(self):
+                return self.value
+
+            def fetchall(self):
+                return self.value
+
+            def __iter__(self):
+                return iter(self.value)
+
+        class Dest:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def execute(self, _sql, _params=()):
+                if _sql.startswith("SELECT COUNT(*)"):
+                    return Cursor(self.rows[0])
+                return Cursor(self.rows[1])
+
+            def close(self):
+                pass
+
+        verified = _verify_table(
+            Dest([{"c": len(source_rows)}, source_rows]),
+            table="users", primary_key="id", columns=columns,
+            source_rows=source_rows,
+        )
+        self.assertEqual(verified["rows"], len(source_rows))
+        self.assertEqual(verified["source_sha256"], verified["destination_sha256"])
+        with self.assertRaisesRegex(RuntimeError, "row count mismatch"):
+            _verify_table(
+                Dest([{"c": len(source_rows) + 1}, source_rows]),
+                table="users", primary_key="id", columns=columns,
+                source_rows=source_rows,
+            )
 
     def test_insert_sql_uses_postgres_upsert(self):
         sql = _insert_sql("users", ["id", "username"], "id", "upsert")

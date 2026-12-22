@@ -12,6 +12,7 @@ Passwords/DSNs are never printed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -34,8 +35,11 @@ TABLES: list[tuple[str, str]] = [
     ("container_workspaces", "conversation_id"),
     ("container_checkpoints", "conversation_id"),
     ("user_memories", "id"),
+    ("memory_attachments", "id"),
     ("connectors", "id"),
     ("audit_events", "id"),
+    ("pi_usage_events", "id"),
+    ("pi_escalations", "conversation_id"),
     ("department_agents", "id"),
 ]
 
@@ -83,6 +87,74 @@ def _source_plan(sqlite_path: Path) -> list[tuple[str, str, list[str], int]]:
         src.close()
 
 
+def _canonical_row(row: dict[str, Any]) -> str:
+    normalized = {}
+    for key in sorted(row):
+        value = row[key]
+        if isinstance(value, float):
+            # IEEE representations can differ after SQLite -> PG round trips.
+            # Twelve significant digits are ample for cost/token accounting.
+            value = float(f"{value:.12g}")
+        normalized[key] = value
+    return json.dumps(
+        normalized,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _verify_table(
+    dest: PgConnection,
+    *,
+    table: str,
+    primary_key: str,
+    columns: list[str],
+    source_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    destination_count = int(
+        dest.execute(f'SELECT COUNT(*) AS c FROM "{table}"').fetchone()["c"]
+    )
+    if destination_count != len(source_rows):
+        raise RuntimeError(
+            f"{table}: row count mismatch source={len(source_rows)} destination={destination_count}"
+        )
+
+    quoted_columns = ",".join(f'"{column}"' for column in columns)
+    destination_rows = [
+        dict(row)
+        for row in dest.execute(
+            f'SELECT {quoted_columns} FROM "{table}" ORDER BY "{primary_key}"'
+        )
+    ]
+    source_by_key = {str(row[primary_key]): row for row in source_rows}
+    destination_by_key = {str(row[primary_key]): row for row in destination_rows}
+    if set(source_by_key) != set(destination_by_key):
+        missing = sorted(set(source_by_key) - set(destination_by_key))[:5]
+        extra = sorted(set(destination_by_key) - set(source_by_key))[:5]
+        raise RuntimeError(
+            f"{table}: primary key mismatch missing={missing} extra={extra}"
+        )
+    for key in source_by_key:
+        if _canonical_row(source_by_key[key]) != _canonical_row(destination_by_key[key]):
+            raise RuntimeError(f"{table}: row content mismatch for {primary_key}={key}")
+
+    source_digest = hashlib.sha256(
+        "\n".join(_canonical_row(source_by_key[key]) for key in sorted(source_by_key)).encode("utf-8")
+    ).hexdigest()
+    destination_digest = hashlib.sha256(
+        "\n".join(_canonical_row(destination_by_key[key]) for key in sorted(destination_by_key)).encode("utf-8")
+    ).hexdigest()
+    if source_digest != destination_digest:
+        raise RuntimeError(f"{table}: digest mismatch")
+    return {
+        "rows": destination_count,
+        "source_sha256": source_digest,
+        "destination_sha256": destination_digest,
+    }
+
+
 def migrate(
     sqlite_path: Path,
     dsn: str,
@@ -120,6 +192,7 @@ def migrate(
     src.row_factory = sqlite3.Row
     dest = PgConnection(dsn)
     results: list[TableResult] = []
+    verification: dict[str, Any] = {}
     try:
         for table, pk, columns, _count in plan:
             rows = _sqlite_rows(src, table)
@@ -135,13 +208,13 @@ def migrate(
                     else:
                         skipped += 1
             if verify:
-                destination_rows = int(
-                    dest.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+                verification[table] = _verify_table(
+                    dest,
+                    table=table,
+                    primary_key=pk,
+                    columns=columns,
+                    source_rows=rows,
                 )
-                if destination_rows < len(rows):
-                    raise RuntimeError(
-                        f"{table}: destination rows {destination_rows} < source {len(rows)}"
-                    )
             results.append(TableResult(table, len(rows), copied, skipped))
     finally:
         dest.close()
@@ -149,6 +222,7 @@ def migrate(
     return {
         "dry_run": False,
         "tables": [result.__dict__ for result in results],
+        "verification": verification,
         "source": str(sqlite_path),
         "total_rows": sum(result.source_rows for result in results),
     }
