@@ -27,6 +27,7 @@ from .config import Settings
 from kb.context_assembler import ContextAssembler
 from kb.context_budget import ContextBudget, Section, estimate_tokens
 from .conversation_summaries import SummaryGenerator
+from .complexity import ComplexityClassifier, ComplexityResult
 from .external_agent import ExternalAgentClient
 from .cost_guard import TokenBudgetExceeded
 from .db import connect
@@ -123,6 +124,7 @@ class AgentRunner:
         memory_store: UserMemoryService | None = None,
         pi_agent_manager: Any | None = None,
         audit: AuditLog | None = None,
+        complexity_classifier: ComplexityClassifier | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
@@ -130,6 +132,7 @@ class AgentRunner:
         self.memory_store = memory_store
         self.pi_agent_manager = pi_agent_manager
         self.audit = audit
+        self.complexity_classifier = complexity_classifier or ComplexityClassifier(settings)
         self.plugin_host = None
         self.hooks: HookBus | None = None
         self.hook_context: HookContext | None = None
@@ -195,6 +198,67 @@ class AgentRunner:
             conversation_id=str((conversation or {}).get("id") or ""),
         )
 
+    def _summarize_question(self, question: str, limit: int = 100) -> str:
+        """Audit needs a replayable label but not the complete user prompt."""
+        value = re.sub(r"\s+", " ", (question or "").strip())
+        return value[:limit] + ("…" if len(value) > limit else "")
+
+    def _classify_complexity(
+        self,
+        *,
+        question: str,
+        intent: str,
+        kb: KnowledgeService,
+        history: list[dict[str, str]],
+        user: dict[str, Any],
+        conversation: dict[str, Any],
+    ) -> ComplexityResult | None:
+        if not getattr(self.settings, "complexity_router_enabled", True):
+            return None
+        context = {
+            "conversation_id": str((conversation or {}).get("id") or ""),
+            "user_id": str((user or {}).get("id") or ""),
+            "kb": kb,
+            "history": history,
+            "intent": intent,
+        }
+        result = self.complexity_classifier.classify(question, context)
+        if self.audit is not None:
+            self.audit.record(
+                event_type="complexity_classify",
+                component="complexity_router",
+                action=result.routed_as,
+                status="ok",
+                duration_ms=result.duration_ms,
+                failure_class=result.reason if result.source == "fallback" else "",
+                metadata={
+                    "question_summary": self._summarize_question(question),
+                    "classification": result.level,
+                    "routed_as": result.routed_as,
+                    "source": result.source,
+                    "cached": result.cached,
+                    "model": result.model,
+                },
+                user_id=str((user or {}).get("id") or ""),
+                conversation_id=str((conversation or {}).get("id") or ""),
+            )
+        return result
+
+    @staticmethod
+    def _label_complexity(
+        result: AgentResult, classification: ComplexityResult | None
+    ) -> AgentResult:
+        if classification is None:
+            return result
+        result.meta["complexity"] = {
+            "classification": classification.level,
+            "routed_as": classification.routed_as,
+            "source": classification.source,
+            "cached": classification.cached,
+            "duration_ms": classification.duration_ms,
+        }
+        return result
+
     def _emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.hooks is not None and self.hook_context is not None:
             self.hooks.emit(event, payload, self.hook_context)
@@ -231,6 +295,26 @@ class AgentRunner:
             return smalltalk
 
         retrieval_query = self._retrieval_query(question, history)
+        classification = self._classify_complexity(
+            question=question,
+            intent=retrieval_query,
+            kb=kb,
+            history=history,
+            user=user,
+            conversation=conversation,
+        )
+        if classification is not None:
+            status(
+                "复杂度路由",
+                (
+                    f"判定 {classification.level}"
+                    + (
+                        "；Planner 未上线，按 medium 执行"
+                        if classification.level == "complex"
+                        else "；保持现有执行路径"
+                    )
+                ),
+            )
         status("检索知识库", "向量 + 全文 + 图谱三路召回，RRF 融合")
         started = time.perf_counter()
         self._emit(
@@ -323,6 +407,29 @@ class AgentRunner:
                 ),
             ),
         ]
+        if classification is not None:
+            base_trace.append(
+                _step(
+                    "复杂度路由",
+                    (
+                        f"{classification.level} → {classification.routed_as}"
+                        if classification.level == "complex"
+                        else classification.level
+                    ),
+                    kind="think",
+                    data={
+                        "classification": classification.level,
+                        "routed_as": classification.routed_as,
+                        "source": classification.source,
+                        "cached": classification.cached,
+                    },
+                    logic=(
+                        "单次便宜模型 JSON 分类；失败安全回退 medium；"
+                        "同会话相同意图 5 分钟内命中内存 LRU。"
+                        "第一阶段 complex 暂按 medium 走现有路径，等待 Planner。"
+                    ),
+                )
+            )
         if mode == "agent":
             graph = result.get("graph", {})
             base_trace.append(
@@ -384,7 +491,7 @@ class AgentRunner:
 
         if imported_agent is not None:
             status("运行导入 Agent", f"执行 {imported_agent.entrypoint or '知识库回答'}")
-            return self._run_imported(
+            imported_result = self._run_imported(
                 agent=imported_agent,
                 question=question,
                 result=result,
@@ -394,6 +501,7 @@ class AgentRunner:
                 memories=memories,
                 cancel_token=cancel_token,
             )
+            return self._label_complexity(imported_result, classification)
 
         if self.settings.agent_enabled:
             self._check_cancel(cancel_token)
@@ -410,7 +518,7 @@ class AgentRunner:
                 cancel_token=cancel_token,
             )
             if external is not None:
-                return external
+                return self._label_complexity(external, classification)
 
         if (mode == "agent" or live) and imported_agent is None:
             self._check_cancel(cancel_token)
@@ -428,7 +536,7 @@ class AgentRunner:
                     context_assembler=assembler,
                 )
                 if pi_result is not None:
-                    return pi_result
+                    return self._label_complexity(pi_result, classification)
             if self.settings.mini_agent_enabled:
                 mini_result = self._run_mini_loop(
                     question=question,
@@ -444,7 +552,7 @@ class AgentRunner:
                     context_assembler=assembler,
                 )
                 if mini_result is not None:
-                    return mini_result
+                    return self._label_complexity(mini_result, classification)
             tool_result = self._run_tool_loop(
                 question=question,
                 history=history,
@@ -456,7 +564,7 @@ class AgentRunner:
                 cancel_token=cancel_token,
             )
             if tool_result is not None:
-                return tool_result
+                return self._label_complexity(tool_result, classification)
 
         self._check_cancel(cancel_token)
         status("生成回答", "基于证据生成引用式回答")
@@ -533,7 +641,7 @@ class AgentRunner:
                 warnings = [
                     "知识库没有足够证据，已使用模型通用知识回答；该回答没有知识库引用"
                 ]
-                return AgentResult(
+                general_result = AgentResult(
                     answer=general,
                     citations=[],
                     trace=trace,
@@ -557,6 +665,7 @@ class AgentRunner:
                         },
                     },
                 )
+                return self._label_complexity(general_result, classification)
 
         trace = list(base_trace)
         trace.append(
@@ -598,7 +707,7 @@ class AgentRunner:
             )
 
         warnings = list(answer_dict.get("warnings") or []) + list(result.get("warnings") or [])
-        return AgentResult(
+        local_result = AgentResult(
             answer=answer_dict.get("answer", ""),
             citations=answer_dict.get("citations", []),
             trace=trace,
@@ -623,6 +732,7 @@ class AgentRunner:
                 "context_assembler": context_meta,
             },
         )
+        return self._label_complexity(local_result, classification)
 
     @staticmethod
     def _general_answer(
