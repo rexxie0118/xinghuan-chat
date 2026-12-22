@@ -33,7 +33,7 @@ class ContextAssemblerTest(unittest.TestCase):
         assembler = ContextAssembler(FakeSettings())
         self.assertEqual(
             list(assembler._sources),
-            ["kb_evidence", "user_memory", "history_recent", "graph", "memory_l1", "history_l2"],
+            ["kb_evidence", "user_memory", "history_recent", "graph", "memory_l1", "history_l2", "web_lookup"],
         )
         context = assembler.assemble(
             "年假制度是什么",

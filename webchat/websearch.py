@@ -1,7 +1,7 @@
 """Web research tools: search, fetch, source ranking and conflict detection.
 
-The LLM never gets an arbitrary browser. It gets three bounded tools:
-``web.search``, ``web.fetch`` and ``web.research``. Every URL is HTTPS-only and
+The LLM never gets an arbitrary browser. It gets bounded tools for search,
+fetch, research, and Open-Meteo weather. Research/fetch URLs are HTTPS-only and
 SSRF-guarded; results carry source, timestamp and trust metadata.
 """
 
@@ -39,6 +39,38 @@ LOW_QUALITY = ("contentfarm.example", "spam.example")
 
 class WebSearchError(RuntimeError):
     pass
+
+
+WEATHER_CODES = {
+    0: "晴",
+    1: "基本晴",
+    2: "局部多云",
+    3: "阴",
+    45: "雾",
+    48: "雾凇",
+    51: "小毛雨",
+    53: "毛雨",
+    55: "大毛雨",
+    56: "轻冻毛雨",
+    57: "冻毛雨",
+    61: "小雨",
+    63: "中雨",
+    65: "大雨",
+    66: "轻冻雨",
+    67: "冻雨",
+    71: "小雪",
+    73: "中雪",
+    75: "大雪",
+    77: "雪粒",
+    80: "小阵雨",
+    81: "阵雨",
+    82: "强阵雨",
+    85: "小阵雪",
+    86: "大阵雪",
+    95: "雷阵雨",
+    96: "雷阵雨伴小冰雹",
+    99: "雷阵雨伴大冰雹",
+}
 
 
 @dataclass
@@ -461,8 +493,135 @@ class WebResearchService:
         }
 
 
-def register_web_tools(tools: Any, settings: Any) -> None:
+def _weather_text(code: Any) -> str:
+    try:
+        return WEATHER_CODES.get(int(code), f"天气代码 {code}")
+    except (TypeError, ValueError):
+        return f"天气代码 {code}"
+
+
+def _number(value: Any, field: str = "") -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise WebSearchError(f"Open-Meteo 返回的 {field or '数值'} 无效") from exc
+
+
+class OpenMeteoService:
+    """Server-side geocoding and forecast lookup using the key-free API."""
+
+    def __init__(self, http_client: Any = httpx) -> None:
+        self.http = http_client
+
+    def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            response = self.http.get(url, params=params, timeout=15)
+        except Exception as exc:  # noqa: BLE001 - turn transport failures into tool errors
+            raise WebSearchError(f"Open-Meteo 请求失败：{type(exc).__name__}: {exc}") from exc
+        if response.status_code >= 400:
+            raise WebSearchError(f"Open-Meteo HTTP {response.status_code}")
+        try:
+            data = response.json()
+        except (ValueError, TypeError) as exc:
+            raise WebSearchError("Open-Meteo 返回不是有效 JSON") from exc
+        if not isinstance(data, dict):
+            raise WebSearchError("Open-Meteo 返回结构无效")
+        return data
+
+    def geocode(self, city: str) -> dict[str, Any]:
+        query = str(city or "").strip()
+        if not query:
+            raise WebSearchError("city 不能为空")
+        data = self._get_json(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            {"name": query, "language": "zh"},
+        )
+        results = data.get("results") or []
+        if not results:
+            raise WebSearchError(f"未找到城市：{query}")
+        result = results[0]
+        return {
+            "name": str(result.get("name") or query),
+            "admin1": str(result.get("admin1") or ""),
+            "country": str(result.get("country") or ""),
+            "latitude": _number(result.get("latitude"), "latitude"),
+            "longitude": _number(result.get("longitude"), "longitude"),
+        }
+
+    def forecast(self, latitude: float, longitude: float) -> dict[str, Any]:
+        data = self._get_json(
+            "https://api.open-meteo.com/v1/forecast",
+            {
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": "temperature_2m,weather_code,wind_speed_10m",
+                "daily": "temperature_2m_max,temperature_2m_min,weather_code",
+                "timezone": "auto",
+            },
+        )
+        current = data.get("current") or {}
+        daily = data.get("daily") or {}
+        times = [str(item) for item in (daily.get("time") or [])]
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        codes = daily.get("weather_code") or []
+        if not times:
+            raise WebSearchError("Open-Meteo 没有返回今日预报")
+        if len(times) < 2:
+            raise WebSearchError("Open-Meteo 没有返回明日预报")
+        days: list[dict[str, Any]] = []
+        for index, date in enumerate(times[:2]):
+            code = codes[index] if index < len(codes) else None
+            days.append({
+                "date": date,
+                "temp_min_c": _number(lows[index] if index < len(lows) else None, "daily最低温"),
+                "temp_max_c": _number(highs[index] if index < len(highs) else None, "daily最高温"),
+                "weather_code": code,
+                "weather": _weather_text(code),
+            })
+        current_code = current.get("weather_code")
+        current_temperature = _number(current.get("temperature_2m"), "current温度")
+        current_wind = _number(current.get("wind_speed_10m"), "current风速")
+        return {
+            "current": {
+                "temperature_c": current_temperature,
+                "weather_code": current_code,
+                "weather": _weather_text(current_code),
+                "wind_speed_kmh": current_wind,
+            },
+            "daily": days,
+            "timezone": str(data.get("timezone") or ""),
+        }
+
+    def weather(self, args: dict[str, Any]) -> dict[str, Any]:
+        location = self.geocode(str(args.get("city") or ""))
+        forecast = self.forecast(location["latitude"], location["longitude"])
+        current = forecast["current"]
+        today, tomorrow = forecast["daily"][0], forecast["daily"][1]
+        summary = (
+            f"{location['name']}当前 {current['temperature_c']:.1f}°C，"
+            f"{current['weather']}，风速 {current['wind_speed_kmh']:.1f} km/h；"
+            f"今天 {today['temp_min_c']:.1f}~{today['temp_max_c']:.1f}°C，"
+            f"{today['weather']}；明天 {tomorrow['temp_min_c']:.1f}~"
+            f"{tomorrow['temp_max_c']:.1f}°C，{tomorrow['weather']}。"
+        )
+        return {
+            "summary": summary,
+            "city": location["name"],
+            "location": location,
+            "current": current,
+            "today": today,
+            "tomorrow": tomorrow,
+            "source": "Open-Meteo",
+        }
+
+    def weather_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.weather(args)
+
+
+def register_web_tools(tools: Any, settings: Any, *, open_meteo: OpenMeteoService | None = None) -> None:
     service = WebResearchService()
+    weather_service = open_meteo or OpenMeteoService()
 
     def run(fn):
         def handler(args: dict[str, Any]) -> dict[str, Any]:
@@ -514,4 +673,15 @@ def register_web_tools(tools: Any, settings: Any) -> None:
         },
         handler=run(service.research),
         timeout=45,
+    )
+    tools.register_local(
+        name="web.weather",
+        description="查询城市当前天气和今明预报；使用免 key 的 Open-Meteo。",
+        input_schema={
+            "type": "object",
+            "properties": {"city": {"type": "string", "minLength": 1}},
+            "required": ["city"],
+        },
+        handler=run(weather_service.weather_tool),
+        timeout=25,
     )

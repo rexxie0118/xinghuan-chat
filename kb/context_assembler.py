@@ -25,9 +25,21 @@ PREFERENCE_RE = __import__("re").compile(
 HISTORY_RE = __import__("re").compile(
     r"(上次|之前|以前|上周|上个月|那天|当时|历史记录|上次会话)"
 )
+WEB_LOOKUP_RE = re.compile(r"(天气|气温|新闻|现在|最新|今天)")
 DEFAULT_REBUILD_THRESHOLD = 3
 MEMORY_TOOL_MAX_CALLS = 4
 MEMORY_TOOL_MAX_CHARS = 1200
+WEB_LOOKUP_TEXT = (
+    "当用户询问天气/时效性事实时，容器内可直接访问外网。"
+    "天气：先 curl "
+    "'https://geocoding-api.open-meteo.com/v1/search?name=<城市>&language=zh' "
+    "取 latitude/longitude，再 curl "
+    "'https://api.open-meteo.com/v1/forecast?"
+    "latitude=<lat>&longitude=<lon>&current=temperature_2m,weather_code,"
+    "wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code"
+    "&timezone=auto'。"
+    "当前事件：curl 'https://api.duckduckgo.com/?q=<问题>&format=json'。"
+)
 LOG = logging.getLogger(__name__)
 
 
@@ -172,6 +184,9 @@ class ContextAssembler:
             "history_l2": SourceSpec(
                 "history_l2", "历史原始证据", 4, self._fetch_history_l2
             ),
+            "web_lookup": SourceSpec(
+                "web_lookup", "联网能力说明", 6, self._fetch_web_lookup
+            ),
         }
 
     # ------------------------------------------------------------- session
@@ -268,6 +283,8 @@ class ContextAssembler:
             signals.append("user_preference")
         if HISTORY_RE.search(query):
             signals.append("history_recall")
+        if WEB_LOOKUP_RE.search(query):
+            signals.append("web_lookup")
         return signals
 
     @staticmethod
@@ -279,6 +296,7 @@ class ContextAssembler:
             "graph": 4,
             "memory_l1": 4,
             "history_l2": 4,
+            "web_lookup": 8,
         }
         if "continuous_conversation" in signals:
             priorities["history_recent"] = 1
@@ -288,7 +306,12 @@ class ContextAssembler:
             priorities["memory_l1"] = 2
             priorities["history_l2"] = 2
             priorities["kb_evidence"] = 4
+        if "web_lookup" in signals:
+            priorities["web_lookup"] = 3
         return priorities
+
+    def _fetch_web_lookup(self, _request: dict[str, Any]) -> dict[str, str]:
+        return {"label": "联网能力说明", "text": WEB_LOOKUP_TEXT}
 
     # ------------------------------------------------------------ fetching
 
@@ -509,6 +532,11 @@ class ContextAssembler:
             lines.append(f"立即生效偏好：{key}={value}")
         return "会话状态：\n" + "\n".join(lines)
 
+    @staticmethod
+    def _web_lookup_text(item: dict[str, Any]) -> str:
+        text = str(item.get("text") or WEB_LOOKUP_TEXT)
+        return "联网能力说明：\n" + text
+
     # ------------------------------------------------------------ assembly
 
     def assemble(
@@ -579,6 +607,11 @@ class ContextAssembler:
             sections.append(Section(
                 "history_l2", self._l2_text(fetched["history_l2"]), priorities["history_l2"]
             ))
+        if fetched["web_lookup"]:
+            sections.append(Section(
+                "web_lookup", self._web_lookup_text(fetched["web_lookup"]),
+                priorities["web_lookup"],
+            ))
 
         budget = ContextBudget(
             int(getattr(self.settings, "context_max_tokens", 12000)),
@@ -588,7 +621,7 @@ class ContextAssembler:
         sources_hit = [
             name for name in (
                 "kb_evidence", "user_memory", "history_recent", "graph",
-                "memory_l1", "history_l2",
+                "memory_l1", "history_l2", "web_lookup",
             )
             if fetched[name]
         ]
