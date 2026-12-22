@@ -425,7 +425,9 @@ class PiRpcClient:
             return self.state
         # Local runtime keeps its session dir on the host; container modes own
         # the in-container path (the image pre-creates /workspace/pi-sessions).
-        if self.workspace_service is None:
+        if getattr(self, "workspace_service", None) is None and not str(
+            self.config.session_dir
+        ).startswith("/workspace"):
             Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
         argv = self.build_argv(self.config)
         if self.config.inherit_env:
