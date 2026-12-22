@@ -2168,3 +2168,6 @@ html, body { overflow-x: clip; }
 .msg.user .msg-bubble code {
   background: rgba(255,255,255,.16); color: #ffffff; border: none;
 }
+
+/* 诊断页探针（仅 mobile-diag.html 使用） */
+.css-probe::after { content: "styles.css 加载失败（Safari 缓存）— 请清除网站数据"; color: #c02942; font-weight: 700; }

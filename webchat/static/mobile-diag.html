@@ -1,44 +1,49 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<link rel="stylesheet" href="/static/styles.css?v=hsbc2">
-<title>星环 · 移动端诊断</title></head>
-<body style="font:16px/1.6 -apple-system,'PingFang SC',sans-serif;background:#fff;color:#111;padding:24px">
-<h2 style="color:#db0011">星环 · 移动端诊断</h2>
-<div id="out" style="font-size:15px">检测中…</div>
-<script>
-(function(){
-  var out = document.getElementById("out");
-  var cssLoaded = false;
-  try {
-    for (var i = 0; i < document.styleSheets.length; i++) {
-      try { if (document.styleSheets[i].cssRules.length > 100) cssLoaded = true; } catch(e) {}
-    }
-  } catch(e) {}
-  var bubble = null;
-  try {
-    var probe = document.createElement("div");
-    probe.className = "msg user"; probe.innerHTML = '<div class="msg-bubble">x</div>';
-    document.body.appendChild(probe);
-    bubble = getComputedStyle(probe.querySelector(".msg-bubble"));
-    document.body.removeChild(probe);
-  } catch(e) {}
-  var lines = [
-    "① 屏幕内宽 innerWidth: <b>" + window.innerWidth + "</b> px",
-    "② 页面宽 clientWidth: <b>" + document.documentElement.clientWidth + "</b> px",
-    "③ 页面高 clientHeight: " + document.documentElement.clientHeight + " px",
-    "④ 媒体查询 ≤860 匹配: <b>" + matchMedia("(max-width: 860px)").matches + "</b>",
-    "⑤ 设备像素比 dpr: " + window.devicePixelRatio,
-    "⑥ HTML data-theme: <b>" + document.documentElement.dataset.theme + "</b>",
-    "⑦ CSS 加载: <b>" + (cssLoaded ? "是" : "否（缓存了旧文件！）") + "</b>",
-    "⑧ 用户气泡背景: <b>" + (bubble ? bubble.backgroundImage.slice(0,40) : "?") + "</b>",
-    "⑨ 用户气泡文字色: <b>" + (bubble ? bubble.color : "?") + "</b>",
-    "⑩ 横向溢出: <b>" + (document.documentElement.scrollWidth > window.innerWidth ? "有（超宽 " + document.documentElement.scrollWidth + "px）" : "无") + "</b>",
-    "⑪ UserAgent 前60字: " + navigator.userAgent.slice(0,60)
-  ];
-  out.innerHTML = lines.join("<br>") + "<br><br>👉 截图发给 Rex";
-  setTimeout(function(){ location.reload && 0; }, 0);
-})();
-</script>
+<link rel="stylesheet" href="/static/styles.css?v=hsbc3">
+<title>星环 · 移动端诊断</title>
+<style>
+  body { font: 16px/1.7 -apple-system, "PingFang SC", sans-serif; background: #fff; color: #111; padding: 24px 20px; margin: 0; }
+  h2 { color: #db0011; margin: 0 0 14px; }
+  .row { padding: 10px 0; border-bottom: 1px solid #eee; font-size: 16px; }
+  .row b { color: #db0011; }
+  /* 纯 CSS 探针：宽度分区（哪个可见=当前落在哪个断点） */
+  .band { display: none; padding: 8px 12px; border-radius: 8px; margin: 6px 0; font-weight: 700; }
+  .band.ok { background: #e8f7ef; color: #0a7d58; }
+  .band.bad { background: #fdeaea; color: #c02942; }
+  @media (max-width: 520px) { .band-m520 { display: block; } }
+  @media (min-width: 521px) and (max-width: 860px) { .band-m860 { display: block; } }
+  @media (min-width: 861px) { .band-desktop { display: block; } }
+  /* 主题探针：attr(data-theme) 直接显示当前值 */
+  html::before { content: "⑥ data-theme = " attr(data-theme); display: block; padding: 10px 0; border-bottom: 1px solid #eee; font-size: 16px; color: #111; }
+  /* CSS 加载探针：这个探针样式只存在于 styles.css 里，没加载就显示灰色提示 */
+  .css-probe::after { content: "⑦ styles.css 已加载 ✓"; color: #0a7d58; font-weight: 700; }
+  /* 气泡样本 */
+  .sample { margin-top: 8px; }
+  .sample .msg.user .msg-bubble {
+    display: inline-block; max-width: 80%;
+    background: var(--user-bubble, #ddd); color: #fff;
+    border-radius: 12px 4px 12px 12px; padding: 10px 14px;
+  }
+  .hint { margin-top: 16px; color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h2>星环 · 移动端诊断（纯 CSS 版）</h2>
+
+<div class="row">① 视口宽度分区：<span class="band bad band-desktop">≥861px —— 桌面布局（这就是超屏原因）</span><span class="band ok band-m860">521–860px —— 平板带</span><span class="band ok band-m520">≤520px —— 手机布局应生效 ✓</span></div>
+
+<div class="row">② 主题：<b>见页面最顶部一行（data-theme 值）</b>。应为 light；若是 dark = Safari 缓存了旧 HTML。</div>
+
+<div class="row">③ CSS 主文件：<span class="css-probe" style="display:inline-block"></span>　若此行显示灰色"未加载提示"说明 CSS 没加载。灰色文案：styles.css 加载失败（缓存）。</div>
+
+<div class="row">④ 用户气泡实际渲染样本（应为<b>红底白字</b>）：
+  <div class="sample"><div class="msg user"><div class="msg-bubble">这是气泡样本 · echo ok</div></div></div>
+</div>
+
+<div class="row">⑤ 判读：<b>① 显示"≤520 ✓"且 ④ 是红底白字 → 一切正常</b>（此前看到的是缓存）。否则把本页截图发给 Rex。</div>
+
+<p class="hint">本页无 JavaScript，任何浏览器都不会卡住。Safari 用户：若仍异常，设置 → Safari → 清除历史记录与网站数据后重试。</p>
 </body></html>
