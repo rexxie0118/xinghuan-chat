@@ -45,6 +45,7 @@ class ChunkHit:
     modified_at: str = ""
     doc_family: str = ""
     source_uri: str = ""
+    source_type: str = "kb"
 
     @property
     def citation(self) -> str:

@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from . import repository as repo
 from .db import connect, init_db
+from .history_search import search_messages
 from .user_memory import UserMemoryService
 
 
@@ -162,6 +163,73 @@ def _rollback(service: UserMemoryService, users: dict[str, dict[str, Any]]) -> s
     return "delete snapshot restores memory"
 
 
+def _store_remote_detail(
+    service: UserMemoryService, user: dict[str, Any], content: str
+) -> None:
+    """Store raw L2 only; the point is that no extracted summary retains it."""
+    conn = connect(service.db_path)
+    try:
+        conversation = repo.create_conversation(conn, user_id=user["id"], mode="agent")
+        repo.add_message(
+            conn,
+            conversation_id=conversation["id"],
+            user_id=user["id"],
+            role="user",
+            content=content,
+        )
+    finally:
+        conn.close()
+
+
+def _remote_command(service: UserMemoryService, users: dict[str, dict[str, Any]]) -> str:
+    user = users["product"]
+    _store_remote_detail(
+        service, user,
+        "关键命令：xh-cli deploy --env prod --release 2026Q4 --verify",
+    )
+    conn = connect(service.db_path)
+    try:
+        hits = search_messages(conn, user_id=user["id"], query="--release 2026Q4")
+    finally:
+        conn.close()
+    assert hits and "--release 2026Q4" in hits[0]["snippet"], hits
+    return "remote release command recalled from raw message, not an L0 summary"
+
+
+def _remote_error_code(service: UserMemoryService, users: dict[str, dict[str, Any]]) -> str:
+    user = users["product"]
+    _store_remote_detail(
+        service, user,
+        "上次失败错误码 XH-4177：cache lock timeout while rebuilding index",
+    )
+    conn = connect(service.db_path)
+    try:
+        hits = search_messages(conn, user_id=user["id"], query="XH-4177")
+    finally:
+        conn.close()
+    assert hits and "XH-4177" in hits[0]["snippet"], hits
+    return "low-frequency remote error code recovered by exact retrieval"
+
+
+def _remote_artifact_path(
+    service: UserMemoryService, users: dict[str, dict[str, Any]]
+) -> str:
+    user = users["product"]
+    _store_remote_detail(
+        service, user,
+        "工件路径 artifacts/xh-audit-2026-12-18.tar.zst（校验完成）",
+    )
+    conn = connect(service.db_path)
+    try:
+        hits = search_messages(
+            conn, user_id=user["id"], query="xh-audit-2026-12-18.tar.zst"
+        )
+    finally:
+        conn.close()
+    assert hits and "xh-audit-2026-12-18.tar.zst" in hits[0]["snippet"], hits
+    return "artifact path recovered although it was not summarized as L0 fact"
+
+
 CASES: list[tuple[str, Callable[[UserMemoryService, dict[str, dict[str, Any]]], str]]] = [
     ("early_constraint", _early_constraint),
     ("stale_fact", _stale_fact),
@@ -169,6 +237,9 @@ CASES: list[tuple[str, Callable[[UserMemoryService, dict[str, dict[str, Any]]], 
     ("approval_gate", _approval_gate),
     ("provenance_and_quality", _provenance_and_quality),
     ("rollback", _rollback),
+    ("remote_command", _remote_command),
+    ("remote_error_code", _remote_error_code),
+    ("remote_artifact_path", _remote_artifact_path),
 ]
 
 

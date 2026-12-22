@@ -16,6 +16,7 @@ def answer(payload):
         payload["result"],
         history=payload.get("history"),
         memories=payload.get("memories") or [],
+        session_evidence=payload.get("session_evidence") or [],
     )
 
 

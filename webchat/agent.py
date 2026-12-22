@@ -27,6 +27,8 @@ from .config import Settings
 from kb.context_budget import ContextBudget, Section, estimate_tokens
 from .external_agent import ExternalAgentClient
 from .cost_guard import TokenBudgetExceeded
+from .db import connect
+from .history_search import session_evidence
 from .knowledge import KnowledgeService
 from .mini_agent import MiniAgentRunner
 from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
@@ -148,6 +150,31 @@ class AgentRunner:
         getter = getattr(host, "get_capability", None)
         return getter(kind, name) if getter else None
 
+    def _history_evidence(
+        self,
+        *,
+        user: dict[str, Any],
+        conversation: dict[str, Any],
+        query: str,
+    ) -> list[dict[str, Any]]:
+        """Fetch the user's own L2 evidence; retrieval failure stays soft."""
+        if not user.get("id") or not conversation.get("id"):
+            return []
+        db = connect(self.settings.db_path)
+        try:
+            return session_evidence(
+                db,
+                user_id=user["id"],
+                query=query,
+                conversation_id=conversation["id"],
+                limit=3,
+            )
+        except Exception as exc:  # noqa: BLE001 - L2 is additive context
+            LOG.warning("history evidence retrieval failed: %s", exc)
+            return []
+        finally:
+            db.close()
+
     def _emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.hooks is not None and self.hook_context is not None:
             self.hooks.emit(event, payload, self.hook_context)
@@ -205,6 +232,11 @@ class AgentRunner:
             )
         retrieval_ms = int((time.perf_counter() - started) * 1000)
         self._check_cancel(cancel_token)
+        result["history_evidence"] = self._history_evidence(
+            user=user,
+            conversation=conversation,
+            query=retrieval_query,
+        )
         memories: list[dict[str, Any]] = []
         if self.memory_store is not None and user.get("id"):
             try:
@@ -418,6 +450,7 @@ class AgentRunner:
                         "kb": kb,
                         "history": history,
                         "memories": memories,
+                        "session_evidence": result.get("history_evidence", []),
                     }
                 )
             else:
