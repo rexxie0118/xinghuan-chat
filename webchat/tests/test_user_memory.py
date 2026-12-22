@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -208,6 +209,206 @@ class UserMemoryTest(unittest.TestCase):
         result = self.service.consolidate_all(expire_days=0)
         self.assertGreaterEqual(result["users"], 1)
         self.assertIn("merged", result)
+
+    def test_same_message_key_retry_is_idempotent(self):
+        first = self.service.remember(
+            self.user["id"], kind="fact", content="我的名字是张三",
+            subject="用户", predicate="名字", object_text="张三",
+            source_message_id="msg-retry", source_ts="2026-01-01T00:00:00+00:00",
+        )
+        second = self.service.remember(
+            self.user["id"], kind="fact", content="我的名字是张三",
+            subject="用户", predicate="名字", object_text="张三",
+            source_message_id="msg-retry", source_ts="2026-01-01T00:00:00+00:00",
+        )
+        self.assertEqual(second["status"], "duplicate")
+        self.assertEqual(second["id"], first["id"])
+        conn = connect(self.db)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM user_memories WHERE source_message_id=?", ("msg-retry",)
+            ).fetchall()
+            index = conn.execute("PRAGMA index_list(user_memories)").fetchall()
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(user_memories)")}
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_ts"], "2026-01-01T00:00:00+00:00")
+        self.assertIn("uq_user_memories_active_idempotency", {row["name"] for row in index})
+        self.assertLessEqual({"source_ts", "source_category", "use_authorized"}, columns)
+
+    def test_concurrent_sqlite_writers_hit_unique_backstop(self):
+        barrier = threading.Barrier(2)
+        results = []
+
+        def write():
+            barrier.wait()
+            results.append(UserMemoryService(self.db).remember(
+                self.user["id"], kind="fact", content="并发幂等",
+                subject="用户", predicate="并发", object_text="并发幂等",
+                source_message_id="msg-race", source_ts="2026-01-01T00:00:00+00:00",
+            ))
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual({item["status"] for item in results}, {"created", "duplicate"})
+        self.assertEqual(len({item["id"] for item in results}), 1)
+        conn = connect(self.db)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM user_memories WHERE source_message_id='msg-race'"
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+
+    def test_late_older_write_is_retained_but_inactive_and_audited(self):
+        newer = self.service.remember(
+            self.user["id"], kind="fact", content="我的名字是李四",
+            subject="用户", predicate="名字", object_text="李四",
+            source_message_id="msg-new", source_ts="2026-02-01T00:00:00+00:00",
+        )
+        late = self.service.remember(
+            self.user["id"], kind="fact", content="我的名字是张三",
+            subject="用户", predicate="名字", object_text="张三",
+            source_message_id="msg-old", source_ts="2026-01-01T00:00:00+00:00",
+        )
+        self.assertEqual(late["status"], "stale_write")
+        self.assertIsNotNone(late["snapshot"]["valid_to"])
+        conn = connect(self.db)
+        try:
+            audit = conn.execute(
+                "SELECT * FROM audit_events WHERE action='stale_write'"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(audit), 1)
+        self.assertIn("张三", late["snapshot"]["content"])
+        recalled = self.service.recall(self.user["id"], "我叫什么")
+        self.assertEqual([item["id"] for item in recalled], [newer["id"]])
+
+    def test_late_inferred_candidate_is_pending_and_inactive(self):
+        active = self.service.remember(
+            self.user["id"], kind="fact", content="负责人是王五",
+            subject="项目", predicate="负责人", object_text="王五",
+            source_message_id="msg-inferred-new", source_ts="2026-02-01T00:00:00+00:00",
+        )
+        late = self.service.remember(
+            self.user["id"], kind="fact", content="负责人是赵六",
+            subject="项目", predicate="负责人", object_text="赵六",
+            source_message_id="msg-inferred-old", source_ts="2026-01-01T00:00:00+00:00",
+            source_category="inferred", confidence=0.9,
+        )
+        self.assertEqual(late["status"], "stale_write")
+        self.assertEqual(late["snapshot"]["status"], "pending")
+        self.assertIsNotNone(late["snapshot"]["valid_to"])
+        self.assertFalse(any(
+            item["id"] == late["id"]
+            for item in self.service.recall(self.user["id"], "负责人")
+        ))
+        self.assertEqual(active["snapshot"]["status"], "active")
+
+    def test_inferred_requires_second_evidence_and_then_recalls(self):
+        candidate = self.service.remember(
+            self.user["id"], kind="fact", content="用户偏好深夜工作",
+            subject="用户", predicate="work_pattern", object_text="深夜工作",
+            source_message_id="msg-infer-1", source_ts="2026-01-01T00:00:00+00:00",
+            source_category="inferred", confidence=0.9,
+        )
+        self.assertEqual(candidate["status"], "created")
+        self.assertEqual(candidate["snapshot"]["status"], "pending")
+        self.assertEqual(self.service.recall(self.user["id"], "工作"), [])
+        confirmed = self.service.remember(
+            self.user["id"], kind="fact", content="用户偏好深夜工作",
+            subject="用户", predicate="work_pattern", object_text="深夜工作",
+            source_message_id="msg-infer-2", source_ts="2026-01-02T00:00:00+00:00",
+            source_category="observed", confidence=0.9,
+        )
+        self.assertEqual(confirmed["status"], "duplicate")
+        self.assertEqual(confirmed["snapshot"]["status"], "active")
+        self.assertTrue(self.service.recall(self.user["id"], "工作"))
+
+    def test_equal_causal_user_statements_are_disputed_not_silently_resolved(self):
+        first = self.service.remember(
+            self.user["id"], kind="fact", content="负责人是张三",
+            subject="项目", predicate="负责人", object_text="张三",
+            source_message_id="msg-dispute-1", source_ts="2026-01-01T00:00:00+00:00",
+        )
+        second = self.service.remember(
+            self.user["id"], kind="fact", content="负责人是李四",
+            subject="项目", predicate="负责人", object_text="李四",
+            source_message_id="msg-dispute-2", source_ts="2026-01-01T00:00:00+00:00",
+        )
+        self.assertEqual(second["status"], "disputed")
+        recalled = self.service.recall(self.user["id"], "负责人")
+        self.assertEqual({item["id"] for item in recalled}, {first["id"], second["id"]})
+        self.assertTrue(all(item["disputed"] for item in recalled))
+        self.assertTrue(all("[争议·未裁决]" in item["content"] for item in recalled))
+        ruling = self.service.remember(
+            self.user["id"], kind="fact", content="负责人是王五",
+            subject="项目", predicate="负责人", object_text="王五",
+            source_message_id="msg-dispute-3", source_ts="2026-01-02T00:00:00+00:00",
+        )
+        self.assertEqual(ruling["status"], "superseded")
+        self.assertEqual(len(self.service.list(self.user["id"])), 1)
+
+    def test_tombstone_blocks_immediately_and_retry_and_invalidates_summary(self):
+        conn = connect(self.db)
+        try:
+            conversation = repo.create_conversation(
+                conn, user_id=self.user["id"], mode="chat"
+            )
+            message = repo.add_message(
+                conn, conversation_id=conversation["id"], user_id=self.user["id"],
+                role="user", content="请记住项目代号北极星",
+            )
+            with conn:
+                conn.execute(
+                    "INSERT INTO conversation_summaries(conversation_id, summary,"
+                    " key_items, model, created_at, stale) VALUES(?,?,?,?,?,0)",
+                    (conversation["id"], "项目代号北极星", "[]", "test", message["created_at"]),
+                )
+        finally:
+            conn.close()
+        created = self.service.remember(
+            self.user["id"], kind="fact", content="项目代号北极星",
+            subject="项目", predicate="代号", object_text="北极星",
+            source_conversation_id=conversation["id"], source_message_id=message["id"],
+        )
+        self.assertTrue(self.service.forget(self.user["id"], created["id"]))
+        self.assertEqual(self.service.list(self.user["id"]), [])
+        self.assertEqual(self.service.recall(self.user["id"], "北极星"), [])
+        self.assertIsNone(self.service.snapshot(created["id"]))
+        retry = self.service.remember(
+            self.user["id"], kind="fact", content="项目代号北极星",
+            subject="项目", predicate="代号", object_text="北极星",
+            source_conversation_id=conversation["id"], source_message_id=message["id"],
+        )
+        self.assertEqual(retry["status"], "deleted_write_blocked")
+        conn = connect(self.db)
+        try:
+            row = conn.execute(
+                "SELECT * FROM user_memories WHERE id=?", (created["id"],)
+            ).fetchone()
+            summary = conn.execute(
+                "SELECT * FROM conversation_summaries WHERE conversation_id=?",
+                (conversation["id"],),
+            ).fetchone()
+            events = {
+                row["action"]
+                for row in conn.execute(
+                    "SELECT action FROM audit_events WHERE event_type='memory_delete'"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+        self.assertEqual(row["status"], "deleted")
+        self.assertIsNotNone(row["valid_to"])
+        self.assertEqual(int(summary["stale"]), 1)
+        self.assertEqual(events, {"tombstone", "derived_cleanup"})
 
     def test_semantic_judge_merges_paraphrase(self):
         class Judge:

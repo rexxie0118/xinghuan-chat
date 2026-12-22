@@ -135,6 +135,7 @@ SCHEMA = [
         hits                   INTEGER NOT NULL DEFAULT 0,
         source_conversation_id TEXT NOT NULL DEFAULT '',
         source_message_id      TEXT NOT NULL DEFAULT '',
+        source_ts              TEXT NOT NULL DEFAULT '',
         created_at             TEXT NOT NULL,
         valid_from             TEXT NOT NULL DEFAULT '',
         updated_at             TEXT NOT NULL,
@@ -149,6 +150,8 @@ SCHEMA = [
         approved_by            TEXT NOT NULL DEFAULT '',
         approved_at            TEXT NOT NULL DEFAULT '',
         authority              INTEGER NOT NULL DEFAULT 0,
+        source_category        TEXT NOT NULL DEFAULT 'user_stated',
+        use_authorized         INTEGER NOT NULL DEFAULT 0,
         valid_to               TEXT,
         superseded_by          TEXT NOT NULL DEFAULT ''
     )
@@ -278,6 +281,25 @@ SCHEMA = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_skills_registry_enabled"
     " ON skills_registry(enabled, scope)",
+    # Keep one active write for each retry key before creating the constraint.
+    """
+    UPDATE user_memories SET
+        valid_to = updated_at,
+        superseded_by = 'idempotency-migration',
+        updated_at = updated_at
+    WHERE valid_to IS NULL AND source_message_id <> '' AND id NOT IN (
+        SELECT max(id) FROM user_memories
+        WHERE valid_to IS NULL AND source_message_id <> ''
+        GROUP BY user_id, source_message_id, predicate
+    )
+    """,
+    # Memory write idempotency is enforced by the database for PostgreSQL and
+    # is also checked before insertion for SQLite racing writers.
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_user_memories_active_idempotency
+    ON user_memories(user_id, source_message_id, predicate)
+    WHERE valid_to IS NULL AND source_message_id <> ''
+    """,
 ]
 
 
@@ -442,12 +464,24 @@ def init_db(path: Path | str) -> None:
                     "agent_id": "TEXT NOT NULL DEFAULT ''",
                     "source_uri": "TEXT NOT NULL DEFAULT ''",
                     "evidence_snippet": "TEXT NOT NULL DEFAULT ''",
+                    "source_ts": "TEXT NOT NULL DEFAULT ''",
                     "created_by": "TEXT NOT NULL DEFAULT ''",
                     "status": "TEXT NOT NULL DEFAULT 'active'",
                     "approved_by": "TEXT NOT NULL DEFAULT ''",
                     "approved_at": "TEXT NOT NULL DEFAULT ''",
                     "authority": "INTEGER NOT NULL DEFAULT 0",
+                    "source_category": "TEXT NOT NULL DEFAULT 'user_stated'",
+                    "use_authorized": "INTEGER NOT NULL DEFAULT 0",
                 },
+            )
+            conn.execute(
+                """
+                UPDATE user_memories SET source_ts = (
+                    SELECT m.created_at FROM messages m
+                    WHERE m.id = user_memories.source_message_id
+                )
+                WHERE source_ts = '' AND source_message_id <> ''
+                """
             )
             _ensure_columns(
                 conn,

@@ -17,14 +17,15 @@ from typing import Any
 
 from kb.textutil import embed_tokens
 
-from .db import connect
-from .util import iso, new_id
+from .db import connect, is_integrity_error
+from .util import dump_json, iso, new_id
 
 LOG = logging.getLogger("webchat.memory")
 
 VALID_KINDS = {"fact", "preference", "task"}
 VALID_SCOPES = {"personal", "department", "org"}
-VALID_STATUSES = {"active", "pending", "rejected", "archived"}
+VALID_STATUSES = {"active", "pending", "rejected", "archived", "disputed", "deleted"}
+VALID_SOURCE_CATEGORIES = {"user_stated", "observed", "inferred"}
 PREFERENCE_DIMENSIONS = frozenset(
     {
         "output_style",
@@ -133,6 +134,7 @@ def extract_candidates(text: str) -> list[dict[str, Any]]:
                         else (0.8 if kind == "preference" else 0.7)
                     ),
                     "confidence": 0.8,
+                    "source_category": "user_stated",
                 }
             )
 
@@ -202,6 +204,56 @@ def _preference_recall_content(item: dict[str, Any]) -> str:
     return f"[偏好·{dimension}] {item.get('object_text') or item['content']}"
 
 
+def _timestamp(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or ""))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_audit(
+    conn: Any,
+    *,
+    event_type: str,
+    action: str,
+    user_id: str = "",
+    memory_id: str = "",
+    status: str = "ok",
+    metadata: dict[str, Any],
+) -> None:
+    """Persist a lifecycle event in the caller's transaction."""
+    conn.execute(
+        """
+        INSERT INTO audit_events(
+            id, user_id, event_type, component, action, status, metadata_json, created_at
+        ) VALUES(?,?,?,?,?,?,?,?)
+        """,
+        (
+            new_id("audit"),
+            user_id,
+            event_type,
+            "memory",
+            action,
+            status,
+            dump_json({**metadata, "memory_id": memory_id}),
+            iso(),
+        ),
+    )
+
+
+def _pg_advisory_lock(conn: Any, *parts: Any) -> None:
+    """Serialize competing writes/deletes on one stable memory key."""
+    if not getattr(conn, "is_postgres", False):
+        return
+    key = 1469598103934665603
+    for part in parts:
+        value = str(part or "").encode("utf-8")
+        for byte in value:
+            key = ((key ^ byte) * 1099511628211) % (1 << 63)
+    conn.execute("SELECT pg_advisory_xact_lock(?)", (key,))
+
+
 class UserMemoryService:
     def __init__(self, db_path: Path | str, *, semantic_judge: Any = None) -> None:
         self.db_path = Path(db_path)
@@ -244,12 +296,15 @@ class UserMemoryService:
         confidence: float = 0.7,
         source_conversation_id: str = "",
         source_message_id: str = "",
+        source_ts: str = "",
         scope: str = "personal",
         scope_id: str = "",
         agent_id: str = "",
         source_uri: str = "",
         evidence_snippet: str = "",
         status: str = "active",
+        source_category: str = "user_stated",
+        use_authorized: int | bool = 0,
         auto: bool = False,
     ) -> dict[str, Any]:
         if kind not in VALID_KINDS:
@@ -259,6 +314,10 @@ class UserMemoryService:
         if status not in VALID_STATUSES:
             raise ValueError(f"未知记忆状态：{status}")
         if scope != "personal" and status == "active":
+            status = "pending"
+        if source_category not in VALID_SOURCE_CATEGORIES:
+            raise ValueError(f"未知记忆来源类别：{source_category}")
+        if source_category == "inferred":
             status = "pending"
         agent_id = str(agent_id or "").strip()[:80]
         if scope == "personal":
@@ -272,123 +331,326 @@ class UserMemoryService:
         predicate = (predicate or "").strip()[:80]
         object_text = (object_text or content).strip()[:MAX_CONTENT_CHARS]
         if auto:
-            ok, reason = _quality(
-                {
-                    "content": content,
-                    "confidence": confidence,
-                }
-            )
+            ok, reason = _quality({"content": content, "confidence": confidence})
             if not ok:
                 return {"status": "skipped", "reason": reason}
         now = iso()
+        if source_ts.strip():
+            source_ts = source_ts.strip()
+        elif source_message_id:
+            source_conn = self._conn()
+            try:
+                source = source_conn.execute(
+                    "SELECT created_at FROM messages WHERE id=?", (source_message_id,)
+                ).fetchone()
+                source_ts = str(source["created_at"] or "") if source else now
+            finally:
+                source_conn.close()
+        else:
+            source_ts = now
+        use_authorized = 1 if int(bool(use_authorized)) else 0
         conn = self._conn()
+        result: dict[str, Any] | None = None
         try:
             with conn:
-                if scope == "personal":
-                    active = conn.execute(
-                        "SELECT * FROM user_memories WHERE user_id=? AND scope='personal'"
-                        " AND valid_to IS NULL AND status IN ('active','pending')",
-                        (user_id,),
-                    ).fetchall()
+                _pg_advisory_lock(conn, user_id, source_message_id, predicate)
+                # A user deletion is authoritative. Validate it in the same
+                # transaction as the attempted retry/write-through backfill.
+                if source_message_id:
+                    tombstone_values: tuple[Any, ...] = (source_message_id, predicate)
+                    tombstone_clause = "source_message_id=? AND predicate=?"
                 else:
-                    active = conn.execute(
-                        "SELECT * FROM user_memories WHERE scope=? AND scope_id=?"
-                        " AND valid_to IS NULL AND status IN ('active','pending')",
-                        (scope, scope_id),
-                    ).fetchall()
-
-                # 1. Near-duplicate / exact duplicate: merge into the existing row.
-                for row in active:
-                    similarity = _similarity(row["content"], content)
-                    semantic = (
-                        similarity >= SEMANTIC_CANDIDATE
-                        and row["kind"] == kind
-                        and self._semantically_same(row["content"], content, kind)
+                    tombstone_values = (subject, predicate, object_text)
+                    tombstone_clause = "subject=? AND predicate=? AND object_text=?"
+                tombstone = conn.execute(
+                    "SELECT * FROM user_memories WHERE user_id=? AND scope=?"
+                    " AND scope_id=? AND status='deleted' AND " + tombstone_clause,
+                    (user_id, scope, scope_id, *tombstone_values),
+                ).fetchone()
+                if tombstone is not None:
+                    _record_audit(
+                        conn,
+                        event_type="memory_write",
+                        action="deleted_write_blocked",
+                        user_id=user_id,
+                        memory_id=str(tombstone["id"]),
+                        metadata={
+                            "source_message_id": source_message_id,
+                            "subject": subject,
+                            "predicate": predicate,
+                        },
                     )
-                    duplicate = (
-                        (subject and predicate and row["subject"] == subject
-                         and row["predicate"] == predicate and row["object_text"] == object_text)
-                        or _normalise(row["content"]) == _normalise(content)
-                        or similarity >= NEAR_DUPLICATE
-                        or semantic
-                    )
-                    if not duplicate:
-                        continue
-                    conn.execute(
-                        "UPDATE user_memories SET hits=hits+1, last_used_at=?, updated_at=?,"
-                        " importance=CASE WHEN importance > ? THEN importance ELSE ? END,"
-                        " confidence=CASE WHEN confidence > ? THEN confidence ELSE ? END"
-                        " WHERE id=?",
-                        (now, now, float(importance), float(importance), float(confidence), float(confidence), row["id"]),
-                    )
-                    return {"status": "duplicate", "id": row["id"], "snapshot": dict(row)}
-
-                memory_id = new_id("umem")
-                superseded: list[str] = []
-                superseded_snapshots: list[dict[str, Any]] = []
-                if scope == "personal" and subject and predicate:
-                    for row in active:
-                        if row["subject"] != subject or row["predicate"] != predicate:
-                            continue
-                        superseded_snapshots.append(dict(row))
+                    result = {
+                        "status": "deleted_write_blocked",
+                        "id": tombstone["id"],
+                        "snapshot": dict(tombstone),
+                    }
+                elif source_message_id:
+                    # The pre-check covers both dialects. The PG partial unique
+                    # index is the concurrency backstop when two writers race.
+                    keyed = conn.execute(
+                        "SELECT * FROM user_memories WHERE user_id=?"
+                        " AND source_message_id=? AND predicate=?"
+                        " ORDER BY valid_to IS NOT NULL, created_at DESC LIMIT 1",
+                        (user_id, source_message_id, predicate),
+                    ).fetchone()
+                    if keyed is not None and keyed["valid_to"] is None:
                         conn.execute(
-                            "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
-                            " WHERE id=?",
-                            (now, memory_id, now, row["id"]),
+                            "UPDATE user_memories SET hits=hits+1, last_used_at=?,"
+                            " updated_at=? WHERE id=?",
+                            (now, now, keyed["id"]),
                         )
-                        superseded.append(row["id"])
+                        fresh = conn.execute(
+                            "SELECT * FROM user_memories WHERE id=?", (keyed["id"],)
+                        ).fetchone()
+                        result = {
+                            "status": "duplicate",
+                            "id": keyed["id"],
+                            "snapshot": dict(fresh or keyed),
+                        }
+                    elif keyed is not None:
+                        result = {
+                            "status": "stale_write",
+                            "id": keyed["id"],
+                            "snapshot": dict(keyed),
+                        }
 
-                conn.execute(
-                    """
-                    INSERT INTO user_memories(id, user_id, kind, content, subject,
-                        predicate, object_text, importance, confidence, hits,
-                        source_conversation_id, source_message_id, created_at,
-                        updated_at, last_used_at, valid_from, scope, scope_id,
-                        agent_id, source_uri, evidence_snippet, created_by, status,
-                        approved_by, approved_at, authority, valid_to, superseded_by)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        memory_id,
-                        user_id,
-                        kind,
-                        content,
-                        subject,
-                        predicate,
-                        object_text,
-                        max(0.0, min(1.0, float(importance))),
-                        max(0.0, min(1.0, float(confidence))),
-                        0,
-                        source_conversation_id,
-                        source_message_id,
-                        now,
-                        now,
-                        now,
-                        now,
-                        scope,
-                        scope_id,
-                        agent_id,
-                        source_uri or (f"conversation:{source_conversation_id}" if source_conversation_id else ""),
-                        evidence_snippet[:MAX_CONTENT_CHARS],
-                        user_id,
-                        status,
-                        "",
-                        "",
-                        0,
-                        None,
-                        "",
-                    ),
-                )
+                if result is None:
+                    if scope == "personal":
+                        active = conn.execute(
+                            "SELECT * FROM user_memories WHERE user_id=?"
+                            " AND scope='personal' AND valid_to IS NULL"
+                            " AND status IN ('active','pending','disputed')",
+                            (user_id,),
+                        ).fetchall()
+                    else:
+                        active = conn.execute(
+                            "SELECT * FROM user_memories WHERE scope=? AND scope_id=?"
+                            " AND valid_to IS NULL"
+                            " AND status IN ('active','pending','disputed')",
+                            (scope, scope_id),
+                        ).fetchall()
+
+                    # Near-duplicate / exact duplicate merges into the existing
+                    # row. A second independent message can promote an inference.
+                    for row in active:
+                        similarity = _similarity(row["content"], content)
+                        semantic = (
+                            similarity >= SEMANTIC_CANDIDATE
+                            and row["kind"] == kind
+                            and self._semantically_same(row["content"], content, kind)
+                        )
+                        duplicate = (
+                            (
+                                subject and predicate
+                                and row["subject"] == subject
+                                and row["predicate"] == predicate
+                                and row["object_text"] == object_text
+                            )
+                            or _normalise(row["content"]) == _normalise(content)
+                            or similarity >= NEAR_DUPLICATE
+                            or semantic
+                        )
+                        if not duplicate:
+                            continue
+                        promotion = (
+                            row["status"] == "pending"
+                            and row["source_category"] == "inferred"
+                            and bool(source_message_id)
+                            and row["source_message_id"] != source_message_id
+                        )
+                        conn.execute(
+                            "UPDATE user_memories SET hits=hits+1, last_used_at=?, updated_at=?,"
+                            " status=CASE WHEN ? THEN 'active' ELSE status END,"
+                            " approved_by=CASE WHEN ? THEN 'second_evidence' ELSE approved_by END,"
+                            " approved_at=CASE WHEN ? THEN ? ELSE approved_at END,"
+                            " importance=CASE WHEN importance > ? THEN importance ELSE ? END,"
+                            " confidence=CASE WHEN confidence > ? THEN confidence ELSE ? END"
+                            " WHERE id=?",
+                            (
+                                now, now, promotion, promotion, promotion, now,
+                                float(importance), float(importance), float(confidence),
+                                float(confidence), row["id"],
+                            ),
+                        )
+                        if promotion:
+                            _record_audit(
+                                conn,
+                                event_type="memory_write",
+                                action="inferred_promoted",
+                                user_id=user_id,
+                                memory_id=row["id"],
+                                metadata={"source_message_id": source_message_id},
+                            )
+                        fresh = conn.execute(
+                            "SELECT * FROM user_memories WHERE id=?", (row["id"],)
+                        ).fetchone()
+                        result = {
+                            "status": "duplicate",
+                            "id": row["id"],
+                            "snapshot": dict(fresh or row),
+                        }
+                        break
+
+                if result is None:
+                    memory_id = new_id("umem")
+                    superseded: list[str] = []
+                    superseded_snapshots: list[dict[str, Any]] = []
+                    matching = [
+                        row for row in active
+                        if scope == "personal" and subject and predicate
+                        and row["subject"] == subject
+                        and row["predicate"] == predicate
+                    ]
+                    incoming_can_supersede = (
+                        source_category != "inferred" and status != "pending"
+                    )
+                    conflicting_same_ts = (
+                        incoming_can_supersede
+                        and bool(matching)
+                        and all(row["source_category"] == "user_stated" for row in matching)
+                        and all(str(row["source_ts"] or "") == source_ts for row in matching)
+                        and any(row["object_text"] != object_text for row in matching)
+                    )
+                    stale_write = False
+                    disputed = False
+                    for row in matching:
+                        row_dt = _timestamp(row["source_ts"])
+                        incoming_dt = _timestamp(source_ts)
+                        if row_dt is not None and incoming_dt is not None and incoming_dt < row_dt:
+                            stale_write = True
+                            break
+                    if incoming_can_supersede and not conflicting_same_ts and not stale_write:
+                        for row in matching:
+                            row_dt = _timestamp(row["source_ts"])
+                            incoming_dt = _timestamp(source_ts)
+                            if row_dt is not None and incoming_dt is not None and incoming_dt < row_dt:
+                                stale_write = True
+                                break
+                            superseded_snapshots.append(dict(row))
+                            updated = conn.execute(
+                                "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
+                                " WHERE id=? AND updated_at=?",
+                                (now, memory_id, now, row["id"], row["updated_at"]),
+                            )
+                            if int(updated.rowcount) == 0:
+                                # PG optimistic-lock guard: another writer won the
+                                # slot, so this late value must not overwrite it.
+                                latest = conn.execute(
+                                    "SELECT * FROM user_memories WHERE id=?", (row["id"],)
+                                ).fetchone()
+                                stale_write = True
+                                superseded_snapshots.pop()
+                                if latest is not None:
+                                    result = {
+                                        "status": "stale_write",
+                                        "id": memory_id,
+                                        "snapshot": dict(latest),
+                                    }
+                                break
+                            superseded.append(row["id"])
+
+                    if result is not None:
+                        _record_audit(
+                            conn,
+                            event_type="memory_write",
+                            action="stale_write",
+                            user_id=user_id,
+                            memory_id=memory_id,
+                            metadata={"reason": "optimistic_lock_conflict"},
+                        )
+                    else:
+                        if stale_write:
+                            effective_valid_to: str | None = now
+                        elif conflicting_same_ts:
+                            disputed = True
+                            effective_valid_to = None
+                            for row in matching:
+                                conn.execute(
+                                    "UPDATE user_memories SET status='disputed', updated_at=?"
+                                    " WHERE id=? AND valid_to IS NULL",
+                                    (now, row["id"]),
+                                )
+                            status = "disputed"
+                        else:
+                            effective_valid_to = None
+                        conn.execute(
+                            """
+                            INSERT INTO user_memories(id, user_id, kind, content, subject,
+                                predicate, object_text, importance, confidence, hits,
+                                source_conversation_id, source_message_id, source_ts,
+                                created_at, updated_at, last_used_at, valid_from, scope,
+                                scope_id, agent_id, source_uri, evidence_snippet, created_by,
+                                status, approved_by, approved_at, authority,
+                                source_category, use_authorized, valid_to, superseded_by)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            """,
+                            (
+                                memory_id, user_id, kind, content, subject, predicate,
+                                object_text, max(0.0, min(1.0, float(importance))),
+                                max(0.0, min(1.0, float(confidence))), 0,
+                                source_conversation_id, source_message_id, source_ts,
+                                now, now, now, now, scope, scope_id, agent_id,
+                                source_uri or (
+                                    f"conversation:{source_conversation_id}"
+                                    if source_conversation_id else ""
+                                ),
+                                evidence_snippet[:MAX_CONTENT_CHARS], user_id, status,
+                                "", "", 0, source_category, use_authorized,
+                                effective_valid_to, "",
+                            ),
+                        )
+                        inserted = conn.execute(
+                            "SELECT * FROM user_memories WHERE id=?", (memory_id,)
+                        ).fetchone()
+                        if stale_write:
+                            old = superseded_snapshots or [dict(item) for item in matching]
+                            _record_audit(
+                                conn,
+                                event_type="memory_write",
+                                action="stale_write",
+                                user_id=user_id,
+                                memory_id=memory_id,
+                                metadata={
+                                    "source_ts": source_ts,
+                                    "existing_source_ts": str(old[0].get("source_ts") or "") if old else "",
+                                },
+                            )
+                            result = {
+                                "status": "stale_write",
+                                "id": memory_id,
+                                "superseded": [],
+                                "superseded_snapshots": superseded_snapshots,
+                                "snapshot": dict(inserted),
+                            }
+                        else:
+                            result = {
+                                "status": "disputed" if disputed else (
+                                    "superseded" if superseded else "created"
+                                ),
+                                "id": memory_id,
+                                "superseded": superseded,
+                                "superseded_snapshots": superseded_snapshots,
+                                "snapshot": dict(inserted),
+                            }
+        except Exception as exc:
+            if is_integrity_error(exc):
+                conn.rollback()
+                retry = conn.execute(
+                    "SELECT * FROM user_memories WHERE user_id=?"
+                    " AND source_message_id=? AND predicate=? AND valid_to IS NULL",
+                    (user_id, source_message_id, predicate),
+                ).fetchone() if source_message_id else None
+                if retry is not None:
+                    return {
+                        "status": "duplicate",
+                        "id": retry["id"],
+                        "snapshot": dict(retry),
+                    }
+            raise
         finally:
             conn.close()
-        snapshot = self.snapshot(memory_id)
-        return {
-            "status": "superseded" if superseded else "created",
-            "id": memory_id,
-            "superseded": superseded,
-            "superseded_snapshots": superseded_snapshots,
-            "snapshot": snapshot,
-        }
+        return result
 
     def extract_and_remember(
         self,
@@ -482,7 +744,7 @@ class UserMemoryService:
             visible, params = self._visible_clause(user_id, user, agent_id=agent_id)
             rows = conn.execute(
                 "SELECT * FROM user_memories WHERE " + visible
-                + " AND valid_to IS NULL AND status='active'"
+                + " AND valid_to IS NULL AND status IN ('active','disputed')"
                 " ORDER BY last_used_at DESC LIMIT 200",
                 tuple(params),
             ).fetchall()
@@ -532,6 +794,14 @@ class UserMemoryService:
                     if item["kind"] == "preference"
                     else item["content"]
                 )
+                if item["status"] == "disputed":
+                    item["disputed"] = True
+                    item["dispute_group"] = "|".join((
+                        str(item["user_id"]), str(item["scope"]), str(item["scope_id"]),
+                        str(item["subject"]), str(item["predicate"]),
+                    ))
+                    rendered = "[争议·未裁决] " + rendered
+                    item["content"] = rendered
                 if item["kind"] == "preference" and len(rendered) <= int(max_chars):
                     item["preference_dimension"] = _preference_dimension_key(item)
                     item["content"] = rendered
@@ -557,13 +827,17 @@ class UserMemoryService:
         finally:
             conn.close()
 
-    def snapshot(self, memory_id: str) -> dict[str, Any] | None:
+    def snapshot(
+        self, memory_id: str, *, include_deleted: bool = False
+    ) -> dict[str, Any] | None:
         conn = self._conn()
         try:
             row = conn.execute(
                 "SELECT * FROM user_memories WHERE id=?", (memory_id,)
             ).fetchone()
-            return dict(row) if row else None
+            if row is None or (row["status"] == "deleted" and not include_deleted):
+                return None
+            return dict(row)
         finally:
             conn.close()
 
@@ -571,10 +845,11 @@ class UserMemoryService:
         columns = [
             "id", "user_id", "kind", "content", "subject", "predicate",
             "object_text", "importance", "confidence", "hits",
-            "source_conversation_id", "source_message_id", "created_at",
+            "source_conversation_id", "source_message_id", "source_ts", "created_at",
             "updated_at", "last_used_at", "valid_from", "scope", "scope_id",
             "agent_id", "source_uri", "evidence_snippet", "created_by", "status",
-            "approved_by", "approved_at", "authority", "valid_to", "superseded_by",
+            "approved_by", "approved_at", "authority", "source_category",
+            "use_authorized", "valid_to", "superseded_by",
         ]
         values = [snapshot.get(column) for column in columns]
         conn = self._conn()
@@ -614,9 +889,18 @@ class UserMemoryService:
                 conflicts = conn.execute(
                     "SELECT * FROM user_memories WHERE scope=? AND scope_id=?"
                     " AND subject=? AND predicate=? AND valid_to IS NULL"
-                    " AND status='active' AND id<>?",
+                    " AND status IN ('active','disputed') AND id<>?",
                     (scope, row["scope_id"], row["subject"], row["predicate"], memory_id),
                 ).fetchall() if row["subject"] and row["predicate"] else []
+                for conflict in conflicts:
+                    conflict_dt = _timestamp(conflict["source_ts"])
+                    row_dt = _timestamp(row["source_ts"])
+                    if (
+                        row["source_category"] == "inferred"
+                        and conflict_dt is not None and row_dt is not None
+                        and row_dt < conflict_dt
+                    ):
+                        return None
                 for conflict in conflicts:
                     if int(conflict["authority"] or 0) > authority:
                         raise MemoryConflict(
@@ -637,13 +921,14 @@ class UserMemoryService:
                 for conflict in conflicts:
                     conn.execute(
                         "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
-                        " WHERE id=?",
-                        (now, memory_id, now, conflict["id"]),
+                        " WHERE id=? AND updated_at=?",
+                        (now, memory_id, now, conflict["id"], conflict["updated_at"]),
                     )
                 conn.execute(
-                    "UPDATE user_memories SET status='active', approved_by=?,"
-                    " approved_at=?, authority=?, updated_at=? WHERE id=?",
-                    (approver, now, authority, now, memory_id),
+                        "UPDATE user_memories SET status='active', approved_by=?,"
+                        " approved_at=?, authority=?, updated_at=? WHERE id=?"
+                        " AND updated_at=?",
+                        (approver, now, authority, now, memory_id, row["updated_at"]),
                 )
             return self.snapshot(memory_id)
         finally:
@@ -672,8 +957,9 @@ class UserMemoryService:
             with conn:
                 conn.execute(
                     "UPDATE user_memories SET status='rejected', approved_by=?,"
-                    " approved_at=?, authority=0, updated_at=? WHERE id=?",
-                    (approver, now, now, memory_id),
+                    " approved_at=?, authority=0, updated_at=? WHERE id=?"
+                    " AND updated_at=?",
+                    (approver, now, now, memory_id, row["updated_at"]),
                 )
             return self.snapshot(memory_id)
         finally:
@@ -807,6 +1093,7 @@ class UserMemoryService:
         try:
             rows = conn.execute(
                 "SELECT * FROM user_memories WHERE " + visible
+                + " AND status <> 'deleted'"
                 + " ORDER BY created_at ASC LIMIT ?",
                 (*params, max(1, min(int(limit), 500))),
             ).fetchall()
@@ -855,7 +1142,9 @@ class UserMemoryService:
                 status = (
                     "current" if not end and row["status"] == "active"
                     else "pending" if row["status"] == "pending"
+                    else "disputed" if row["status"] == "disputed"
                     else "rejected" if row["status"] == "rejected"
+                    else "deleted" if row["status"] == "deleted"
                     else "historical"
                 )
                 edges.append({
@@ -944,7 +1233,8 @@ class UserMemoryService:
         try:
             with conn:
                 rows = conn.execute(
-                    "SELECT * FROM user_memories WHERE user_id=? AND valid_to IS NULL",
+                    "SELECT * FROM user_memories WHERE user_id=? AND valid_to IS NULL"
+                    " AND status IN ('active','disputed')",
                     (user_id,),
                 ).fetchall()
                 rows = sorted(
@@ -967,6 +1257,8 @@ class UserMemoryService:
                             and row["subject"] == other["subject"]
                             and row["predicate"] == other["predicate"]
                         )
+                        if same_slot and "disputed" in {row["status"], other["status"]}:
+                            continue
                         similarity = _similarity(row["content"], other["content"])
                         semantic = (
                             not same_slot
@@ -1039,6 +1331,11 @@ class UserMemoryService:
             return {
                 "active": int(active),
                 "pending": int(pending),
+                "disputed": int(conn.execute(
+                    "SELECT COUNT(*) AS c FROM user_memories WHERE " + visible
+                    + " AND valid_to IS NULL AND status='disputed'",
+                    tuple(params),
+                ).fetchone()["c"]),
                 "superseded": int(total - active),
                 "kinds": kinds,
                 "avg_confidence": round(float(avg or 0), 3),
@@ -1058,7 +1355,7 @@ class UserMemoryService:
             visible, params = self._visible_clause(user_id, user)
             rows = conn.execute(
                 "SELECT * FROM user_memories WHERE " + visible
-                + " AND valid_to IS NULL AND status IN ('active','pending')"
+                + " AND valid_to IS NULL AND status IN ('active','pending','disputed')"
                 " ORDER BY created_at DESC LIMIT ?",
                 (*params, max(1, min(int(limit), 200))),
             ).fetchall()
@@ -1074,11 +1371,13 @@ class UserMemoryService:
         user: dict[str, Any] | None = None,
     ) -> bool:
         conn = self._conn()
+        tombstone_row: dict[str, Any] | None = None
+        updated_count = 0
         try:
             row = conn.execute(
                 "SELECT * FROM user_memories WHERE id=?", (memory_id,)
             ).fetchone()
-            if row is None:
+            if row is None or row["status"] == "deleted":
                 return False
             scope = str(row["scope"] or "personal")
             allowed = row["user_id"] == user_id and scope == "personal"
@@ -1093,10 +1392,88 @@ class UserMemoryService:
                     )
             if not allowed:
                 return False
+            now = iso()
             with conn:
-                cur = conn.execute(
-                    "DELETE FROM user_memories WHERE id=?", (memory_id,)
+                _pg_advisory_lock(
+                    conn, row["user_id"], row["source_message_id"], row["predicate"]
                 )
-            return cur.rowcount > 0
+                row = conn.execute(
+                    "SELECT * FROM user_memories WHERE id=?", (memory_id,)
+                ).fetchone()
+                if row is None or row["status"] == "deleted":
+                    updated_count = 0
+                    tombstone_row = None
+                else:
+                    targets = [row]
+                    if row["source_message_id"] and row["predicate"]:
+                        targets.extend(conn.execute(
+                            "SELECT * FROM user_memories WHERE user_id=?"
+                            " AND source_message_id=? AND predicate=?"
+                            " AND status <> 'deleted' AND id<>?",
+                            (
+                                row["user_id"], row["source_message_id"],
+                                row["predicate"], memory_id,
+                            ),
+                        ).fetchall())
+                    for target in targets:
+                        updated = conn.execute(
+                            "UPDATE user_memories SET status='deleted', valid_to=?,"
+                            " use_authorized=0, superseded_by=?, updated_at=?"
+                            " WHERE id=? AND updated_at=?",
+                            (
+                                now, f"tombstone:{memory_id}", now,
+                                target["id"], target["updated_at"],
+                            ),
+                        )
+                    updated_count = int(updated.rowcount)
+                    if updated_count > 0:
+                        tombstone_row = dict(row)
+                        _record_audit(
+                            conn,
+                            event_type="memory_delete",
+                            action="tombstone",
+                            user_id=row["user_id"],
+                            memory_id=memory_id,
+                            metadata={
+                                "source_conversation_id": row["source_conversation_id"],
+                                "derived_cleanup": "queued",
+                            },
+                        )
+        finally:
+            conn.close()
+        if tombstone_row is not None:
+            self._mark_derived_stale(tombstone_row)
+        return tombstone_row is not None
+
+    def _mark_derived_stale(self, row: dict[str, Any]) -> None:
+        """Asynchronously invalidate derived artifacts (separate transaction).
+
+        The tombstone itself is committed first. L1 summaries are invalidated so
+        the next generation excludes the deleted memory. Memory evidence remains
+        on the tombstone for audit and is excluded from injection by status.
+        Profile/pi snapshot tables are optional and have no built-in references
+        in this schema; when they are added they must honor the same tombstone.
+        """
+        conversation_id = str(row.get("source_conversation_id") or "")
+        if not conversation_id:
+            return
+        conn = self._conn()
+        try:
+            with conn:
+                updated = conn.execute(
+                    "UPDATE conversation_summaries SET stale=1 WHERE conversation_id=?",
+                    (conversation_id,),
+                )
+                _record_audit(
+                    conn,
+                    event_type="memory_delete",
+                    action="derived_cleanup",
+                    user_id=str(row.get("user_id") or ""),
+                    memory_id=str(row.get("id") or ""),
+                    status="ok" if int(updated.rowcount) > 0 else "noop",
+                    metadata={"conversation_id": conversation_id},
+                )
+        except Exception as exc:  # noqa: BLE001 - derived cleanup is soft
+            LOG.warning("memory derived cleanup failed: %s", exc)
         finally:
             conn.close()
