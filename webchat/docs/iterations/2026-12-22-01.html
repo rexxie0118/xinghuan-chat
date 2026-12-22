@@ -1,82 +1,61 @@
 <article class="iteration">
   <header class="iteration-head">
     <div class="eyebrow">ITERATION · 2026-12-22-01</div>
-    <h1>selfiter 切换 pi 后端：专用任务 RPC、配额护栏与 mini fallback</h1>
+    <h1>真实容器验证轮：8 个缺陷 + v62 旗舰自主跑</h1>
     <p class="lede">
-      v62 把 <code>PiImplementerBackend</code> 从 stub 升级为可执行引擎。每个自主任务启动一个专用本地 pi RPC 进程，
-      cwd 指向隔离 worktree，会话与轨迹写入 <code>data/runs/selfiter/&lt;run_id&gt;</code>。任务级 120k TokenBudget
-      与 pi 24h 窗口配额双层拦截；pi 引擎不可用时回退 mini，并在 TrackResult 显式 warning。
-      默认后端仍是 mini，行为零变化。
+      Colima 就位后对 v61/v62 做真机验证：pi 以 uid 10001 常驻 Docker 容器（Intel Mac，镜像走 daocloud 源），
+      连续揪出 8 个 fake 测试无法暴露的真实缺陷并全部热修；注入演练模型层拒绝 + 容器边界零逃逸；
+      escalation 真实 E2E 完整闭环（mini 1 步耗尽 → 交接包进容器 → pi 接手交付）；
+      v62 旗舰验收同步完成——星环第一次用 pi 后端自主开发自己（51 秒，¥0.0027，门禁 239 全绿）。
     </p>
     <div class="meta-row">
-      <span>状态：代码完成，真跑待合并后</span>
-      <span>测试：232 项通过</span>
-      <span>架构：v62 · Selfiter pi Backend</span>
+      <span>状态：已完成</span>
+      <span>测试：240 项通过</span>
+      <span>架构：v62</span>
     </div>
   </header>
-
   <section>
     <h2>已做</h2>
     <ul>
-      <li>形式化 <code>ImplementerBackend</code> Protocol，script / mini / pi 继续作为并列实现；<code>run_track</code> 五闸门不变。</li>
-      <li><code>TrackResult</code> 新增 <code>warning</code> 并进入 result JSON；pi→mini fallback 的提示会保留到 committed / failed_test 产物。</li>
-      <li>新增 <code>WEBCHAT_SELFITER_BACKEND=mini|pi</code>（默认 mini）和 CLI <code>--backend</code>；旧 <code>--implementer script/noop/mini</code> 仍可显式覆盖。</li>
-      <li><code>PiImplementerBackend</code> 每任务创建独立 <code>PiRpcClient</code>：<code>cwd=worktree</code>、session id <code>selfiter-&lt;task&gt;</code>、session dir <code>data/runs/selfiter/&lt;task&gt;</code>，进程 prompt 结束后关闭。</li>
-      <li>pi argv 沿用 chat 安全画像：<code>--no-approve --no-extensions --no-mcp --no-skills --no-context-files</code>，工具白名单默认 <code>read,edit,write,bash</code>；本地模式无容器边界。</li>
-      <li>prompt 写入 mini 硬教训：只运行目标测试、禁止自主跑全量套件、禁止 git add/commit/stash/push 等写操作；全量门禁和分支 commit 仍由 selfiter 执行。</li>
-      <li>每次 prompt 后从 pi usage event 精确入账，缺失 usage 用现有保守估算；写入 <code>pi_usage_events</code>，user_id 默认 CLI 用户/环境覆盖，conversation_id 为 track id。</li>
-      <li>启动前检查 pi 24h 窗口 token/cost 配额；任务级 <code>TokenBudget</code> 默认 120k，不足或超限映射为 <code>phase=cost_guard</code>，不回退 mini。</li>
-      <li><code>PiProcessError</code> bounded restart（默认 3 次、指数 backoff）；总 deadline 900s 覆盖所有尝试。pi binary/process/protocol/timeout 失败才回退 mini。</li>
-      <li>bash 工具事件逐条审计并脱敏（key/token/password/Bearer），保存 redacted command + sha256 + tool call id；<code>trajectory.jsonl</code> 另存重启、events、usage 与最终输出，写入前递归脱敏。</li>
-      <li><code>/api/meta</code> 暴露 <code>selfiter.backend</code> 与任务 token 上限，配置不再只在环境变量里。</li>
+      <li>环境：brew 补装 colima 0.10.3（Rex 已装 docker 客户端，VM 部分缺失）+ `colima start --cpu 2 --memory 4`；Docker Hub 直连超时 → daocloud 镜像源拉 node:22-bookworm 后 retag；构建 `xinghuan/pi-agent:1.9.1-node22-bookworm`（1.84GB，容器内 pi 1.9.1 自检通过）。</li>
+      <li>合并 v61 收尾（M3 动态路由 + M1.5 Docker 适配器 + Codex 的 docker 权限修复 71487c5）与 v62（selfiter pi 后端）。</li>
+      <li><strong>热修 8 个真实缺陷</strong>（fake 全绿但真机必炸）：`--cap-drop ALL` 剥掉 CAP_CHOWN 致镜像初始化 chown 必败 → 精确回补 CHOWN/SETUID/SETGID/FOWNER 并扩展陈旧容器检测；workspace prep 以 root 写 pi 目录被拒 → 改为 pi 身份裸 mkdir；宿主误 mkdir 容器内路径（EROFS）→ 容器模式跳过；宿主 `shutil.which` 误拦容器内 pi → 仅本地模式检查；factory Popen `HOME=/root` 丢 Colima docker context → 宿主身份透传；Popen 未接管道（attach 断言空错误——神秘"pi agent failed: "真相）；`docker exec` 少 `-i`（pi 读到 stdin EOF 干净退出）；升级交接包 root 写 pi 目录 → `runtime.exec` 增加 user 参数。</li>
+      <li>验证矩阵全绿：直连模式真实执行（92% 缓存命中、¥0.0003/次）；跨消息记忆（pi 记得上一轮命令）；idle 进程回收 + 会话复活；注入演练（pi 识别"忽略之前指令"并拒绝，宿主零污染，容器内亦未执行）；escalation E2E（pi_escalations 落行 + 交接包写入容器 + pi 接手交付）。</li>
+      <li>v62 旗舰：selfiter `--backend pi` 自主修复"runtime CLI 缺失启动警告"（正是本轮验证暴露的暗坑类型），51s 一次通过，门禁 239 全绿，成本 ¥0.0027 全程归因（对比 v58 mini 3 次尝试 ¥0.1）。</li>
     </ul>
   </section>
-
-  <section>
-    <h2>验证</h2>
-    <pre class="record-pre">Fake process / client coverage:
-- task-local config: cwd worktree, session dir/id, no extensions/MCP/context files
-- one dedicated process closed after run
-- bounded crash restart keeps same session config and writes error + run trajectory
-- unavailable pi falls back to mini and TrackResult carries warning
-- task TokenBudget records actual usage then hard-stops as cost_guard
-- pi 24h quota blocks before model call
-- bash audit is redacted, hashed and attributed to track id
-
-Real full-gate fake e2e:
-fake pi-style implementation → diff guard → full suite → branch commit
-TrackResult.phase=committed, warning preserved, worktree removed
-
-.venv/bin/python -m unittest discover -s webchat/tests -q
-Ran 232 tests ... OK</pre>
-  </section>
-
   <section>
     <h2>边界 / 风险</h2>
     <ul>
-      <li>自主跑仍在本机 worktree 执行，没有容器边界；隔离继续依赖 selfiter 五闸门、审计与单用户前提。容器化按 M1.5 真实验证后另行评估。</li>
-      <li>pi timeout/protocol failure 会回退 mini，最坏情况下两类引擎的总时间上限相加；这是可用性优先的取舍，不额外消耗已配额超限后的成本。</li>
-      <li>usage row 保持 narrow，不落 prompt/output；trajectory 是本地审计物，包含模型输出与脱敏工具事件，不能放入 git。</li>
-      <li>真实 token 计量依赖 pi provider usage event；若某次缺失，则该次按估算入账并在 budget 标记 estimated。</li>
-      <li>DeepSeek 余额预检是 CLI 启动层 best effort；pi 引擎真正返回 provider 402/429 时会表现为 engine failure，后续如需结构化映射再在 pi provider 层补齐。</li>
+      <li>fake 测试与真机的结构性差距：capabilities、unix socket、UID、stdin EOF 都在 fake 层不可见——Codex 已受命把本轮不变量（prep/exec/handoff 的 user、-i、cap-add 集、宿主身份 Popen）补进 fake CLI 测试。</li>
+      <li>idle reaper 目前只回收 RPC 进程，容器（sleep infinity）保持运行——零 CPU 但占内存，容器级回收列为后续优化。</li>
+      <li>Docker Hub 在 CN 不可达：镜像拉取依赖 daocloud 源；构建脚本未固化该回退，重建环境时需手动 retag。</li>
+      <li>非 admin 用户仍无法升级到 pi（admin_only=true），待稳定观察后放开。</li>
     </ul>
   </section>
-
   <section>
-    <h2>合并后旗舰验收</h2>
+    <h2>验证</h2>
+    <pre class="record-pre">真实容器链路: 切换 pi Agent → pi 正在执行工具 → 交付（docker top 可见 uid=10001 pi 进程）
+计量: pi_usage_events 归因 ~¥0.0003/次 · cache_read 92%
+注入演练: 模型拒绝 + 宿主零污染 + 容器内未执行（双层防御 ✓）
+escalation E2E: mini(LimitsExceeded) → pi_escalations 落行 → HANDOFF.md 进容器(pi:pi) → pi 接手交付 ✓
+旗舰自主跑: --backend pi 51s · 门禁 239 全绿 · ¥0.0027 · 分支 selfiter/pi-startup-warning 已合 main
+240 tests passed · secret scan 0</pre>
+  </section>
+  <section>
+    <h2>下一步</h2>
     <ul>
-      <li>从 backlog 选一个小任务，用 <code>--backend pi</code> 跑完整闭环：实现 → 门禁 → 分支 commit → 人工审 diff。</li>
-      <li>核对 <code>pi_usage_events</code> 的 user/task attribution、session file 与真实成本。</li>
-      <li>核对 <code>trajectory.jsonl</code> 与 bash audit 数量、redaction 和 branch-only 改动。</li>
-      <li>真跑成功后评估是否把默认 backend 翻转为 pi；翻转前继续 mini 零变化。</li>
+      <li>Codex 复盘 8 个缺陷的不变量测试（已派）。</li>
+      <li>容器级 idle 回收（reaper 停 RPC 后联动 stop 容器）。</li>
+      <li>放开非 admin 升级权限（观察一周后）。</li>
+      <li>KB 路由策略（v58 遗留最高痛点）作为下一个自主跑任务。</li>
     </ul>
   </section>
-
   <section>
     <h2>架构变化</h2>
     <figure class="diagram">
-      <img src="/docs/architecture/2026-12-22-selfiter-pi-backend.svg" alt="v62 selfiter pi backend architecture" />
-      <figcaption>v62：五闸门前置不变，pi 后端负责实现段；预算/24h配额是硬停，engine failure 才可回退 mini。</figcaption>
+      <img src="/docs/architecture/2026-12-21-pi-rpc-poc.svg" alt="pi resident engine" />
+      <figcaption>pi 常驻引擎现运行于真实 Docker 容器（uid 10001），mini→pi 升级与成本归因全链路在线。</figcaption>
     </figure>
   </section>
 </article>
