@@ -2188,3 +2188,8 @@ html, body { overflow-x: clip; }
   .composer textarea { font-size: 16px; line-height: 1.45; }
   .composer textarea::placeholder { line-height: 1.45; }
 }
+
+/* 移动端输入框：38% 屏高内自由伸缩（几乎永不内部滚动 → 不捕获滑动） */
+@media (max-width: 860px) {
+  .composer textarea { max-height: 38dvh; }
+}
