@@ -37,6 +37,8 @@
 - 验收：全员可用一周，配额/归因/审计在 PG 上正确工作
 
 ### Phase B（1k→10k）：拆状态 + 执行池
+
+> 详细任务规格：`phase-b-1-executor.md`（Executor daemon + 协议契约，接口已冻结）。
 - service ×2 behind LB；`active_runs`（取消令牌）与 SlidingWindowLimiter 移 Redis
 - 执行节点池 ×3–5：沙箱按需秒建（对齐 v61 会话 resume），pi 会话文件落对象存储/PG
 - LLM 网关：模型分级路由（RAG→便宜模型；agent→pi）、强制缓存、**部门预算硬顶**
