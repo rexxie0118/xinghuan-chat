@@ -458,7 +458,7 @@ class Ontology:
                     UNION ALL
                     SELECT source_chunk_id AS chunk_id FROM relations
                      WHERE (src_id IN ({ph}) OR dst_id IN ({ph})) AND source_chunk_id IS NOT NULL
-                ) GROUP BY chunk_id ORDER BY c DESC LIMIT ?""",
+                ) GROUP BY chunk_id ORDER BY c DESC, chunk_id LIMIT ?""",
             (*ids, *ids, *ids, limit),
         ).fetchall()
         return [r["chunk_id"] for r in rows]

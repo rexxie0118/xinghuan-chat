@@ -566,6 +566,22 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if is_postgres:
         conn.execute("SELECT pg_advisory_lock(?)", (817263451,))
     try:
+        if is_postgres:
+            # Runtime connects with a non-superuser app role so RLS is binding.
+            # That role must not execute DDL/RLS migrations; the owner performs
+            # them once. Existing runtime databases only need per-KB seeds.
+            schema_ready = conn.execute(
+                "SELECT to_regclass('public.meta') IS NOT NULL AS meta_ready,"
+                " to_regclass('public.ingest_log') IS NOT NULL AS log_ready"
+            ).fetchone()
+            if schema_ready and schema_ready["meta_ready"] and schema_ready["log_ready"]:
+                _seed_core_types(conn)
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES('created_at', ?)"
+                    " ON CONFLICT DO NOTHING",
+                    (iso(),),
+                )
+                return
         with conn:  # 单事务建表
             for stmt in (PG_SCHEMA if is_postgres else SCHEMA):
                 conn.execute(stmt)
