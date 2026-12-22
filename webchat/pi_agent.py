@@ -389,11 +389,15 @@ class PiRpcClient:
     def _default_factory(argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
         return LocalPiProcess(argv, cwd=cwd, env=env)
 
-    @staticmethod
-    def build_argv(config: PiAgentConfig) -> list[str]:
-        executable = shutil.which(config.command)
-        if not executable:
-            raise PiProcessError(f"找不到 pi 可执行文件：{config.command}")
+    @classmethod
+    def build_argv(cls, config: PiAgentConfig, *, resolve_host_binary: bool = True) -> list[str]:
+        # Container modes exec inside the image where pi is already installed;
+        # the host-side shutil.which check only applies to local spawning.
+        executable = config.command
+        if resolve_host_binary:
+            executable = shutil.which(config.command)
+            if not executable:
+                raise PiProcessError(f"找不到 pi 可执行文件：{config.command}")
         argv = [
             executable,
             "--mode", "rpc",
@@ -429,7 +433,7 @@ class PiRpcClient:
             self.config.session_dir
         ).startswith("/workspace"):
             Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
-        argv = self.build_argv(self.config)
+        argv = self.build_argv(self.config, resolve_host_binary=self._factory is self._default_factory)
         if self.config.inherit_env:
             env = os.environ.copy()
         else:
