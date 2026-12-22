@@ -4351,7 +4351,7 @@
     lastY = y;
     const overflow = input.scrollHeight - input.clientHeight;
     if (overflow <= 1) {
-      scroller.scrollTop -= dy;
+      scroller.scrollTop += dy;
       e.preventDefault();
       return;
     }
