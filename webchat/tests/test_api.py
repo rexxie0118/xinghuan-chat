@@ -433,7 +433,7 @@ class ApiTest(unittest.TestCase):
 
     def test_department_kb_access_and_filtering(self):
         expected = {
-            ("demo", "demo1234"): {"product", "common"},
+            ("demo", "demo1234"): {"product", "common", "personal"},
             ("alice", "alice1234"): {"engineering", "common"},
             ("bob", "bob1234"): {"hr", "common"},
         }
