@@ -377,6 +377,20 @@ def _ensure_columns(conn: Any, table: str, columns: dict[str, str]) -> None:
 def init_db(path: Path | str) -> None:
     conn = connect(path)
     try:
+        if getattr(conn, "is_postgres", False):
+            # Runtime roles are intentionally non-owner/non-DDL. Owner-led
+            # migrations create these; a complete PG schema is ready to serve.
+            required = (
+                "public.users", "public.sessions", "public.conversations",
+                "public.messages", "public.audit_events", "public.pi_usage_events",
+            )
+            ready = conn.execute(
+                "SELECT COUNT(*) AS c FROM unnest(%s::text[]) AS t(name)"
+                " WHERE to_regclass(name) IS NULL",
+                (list(required),),
+            ).fetchone()["c"]
+            if int(ready) == 0:
+                return
         with conn:
             for stmt in SCHEMA:
                 conn.execute(stmt)

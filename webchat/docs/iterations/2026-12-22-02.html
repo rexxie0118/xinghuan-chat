@@ -1,0 +1,129 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-22-02</div>
+    <h1>Phase A-1：主库与四个 KB 迁 PostgreSQL，备份/恢复与隔离回归打通</h1>
+    <p class="lede">
+      Postgres 16/pgvector 容器、owner/app 双 DSN、主库全行对账、KB 检索对比、
+      隔离 8788 服务上的真实 Docker pi 执行、每日备份与恢复演练已打通。
+      生产 8787 的两个 URL 属于 cutover owner；本迭代不改 plist，SQLite 保留为回退路径。
+    </p>
+    <div class="meta-row">
+      <span>状态：代码/预演完成，8787 cutover 待环境 owner</span>
+      <span>测试：249 项通过（1 项 PG smoke 未配置时跳过）</span>
+      <span>架构：Phase A-1 · PostgreSQL</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li>通过 daocloud 拉取 <code>postgres:16-bookworm</code>，新增派生镜像 Dockerfile 安装 <code>postgresql-16-pgvector</code>；PG 16.16 启用 <code>vector 1.0.0</code> 与 <code>pg_trgm 1.6</code>。</li>
+      <li><code>pg_migrate</code> 补齐 <code>memory_attachments</code>、<code>pi_usage_events</code>、<code>pi_escalations</code>；<code>--verify</code> 升级为精确行数、PK 集合、全行内容和 canonical SHA-256 对账，float 用 12 位有效位规范化。</li>
+      <li>新增 <code>webchat/pi_report.py</code>：SQLite/PG 通用 usage 报表，只输出 token/cost 聚合，不落 prompt/output。</li>
+      <li>新增 <code>WEBCHAT_TEST_PG_URL</code> 门控的 PG smoke test；默认 SQLite 套件不受 PG 环境影响。</li>
+      <li>拆分 owner 与 runtime role：Postgres 镜像初始账号是 superuser，会 bypass KB RLS；运行时改用 <code>xinghuan_app NOSUPERUSER/NOBYPASSRLS</code>。owner 负责 DDL/迁移，runtime 只做 DML。</li>
+      <li><code>kb/db.py</code> 检测共享 KB schema 已存在时跳过 runtime DDL，只补当前 KB core types；<code>init_db</code> 检测主库 schema 完整时跳过 runtime DDL，避免 app role no-op DDL 权限失败。</li>
+      <li>图谱 chunk 召回增加 <code>chunk_id</code> tie-break，消除 SQLite/PG 等值排序漂移；HR 评测两个后端完全一致。</li>
+      <li>新增 <code>scripts/backup_pg.sh</code>：优先 host <code>pg_dump</code>，本机无 host client 时走 Docker 容器 local socket fallback；保留 7 天。</li>
+      <li>新增 <code>scripts/restore_pg_drill.sh</code>：恢复到 disposable DB 并对主库/计量/审计/KB 控制表 count 对账。</li>
+      <li>新增 PostgreSQL operations 文档，包含角色创建、迁移顺序、备份 cron 示例和 SQLite 回退语义。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>迁移验证</h2>
+    <pre class="record-pre">main SQLite snapshot:
+16 tables / 360 rows
+users 5 · conversations 30 · messages 62
+audit_events 236 · pi_usage_events 8 · pi_escalations 2
+verification: every table source_sha256 == destination_sha256
+
+KB:
+common       docs 3  chunks 16  vectors 19
+engineering  docs 4  chunks 18  vectors 22
+hr           docs 4  chunks 23  vectors 27
+product      docs 6  chunks 24  vectors 30
+total rows 870 · vectors 98 · mock-hash-256 / dim 256 unchanged
+
+HR eval:
+SQLite   hit_rate 0.8 · MRR 0.8
+Postgres hit_rate 0.8 · MRR 0.8
+all ten per-case ranks identical</pre>
+  </section>
+
+  <section>
+    <h2>隔离回归</h2>
+    <pre class="record-pre">temporary uvicorn: 127.0.0.1:8788
+WEBCHAT_DB_URL / WEBCHAT_KB_DB_URL = xinghuan_app DSN
+runtime unchanged: docker pi + route=direct + admin-only
+
+health:
+ok=true · database=postgresql
+KB counts matched migrated SQLite snapshot
+
+login/me:
+phase_a_pg_probe admin ok
+
+RAG (HR):
+“年假有多少天？” returned 10 天 answer with 假期与考勤 citation
+
+real Docker pi:
+bash executed; output phase-a-pg-ok
+message answer_mode=pi_agent · engine=pi-rpc
+pi_usage_events + pi_bash_command persisted in PG
+
+optional PG smoke:
+run with WEBCHAT_TEST_PG_URL to a disposable DB (covered when configured)</pre>
+  </section>
+
+  <section>
+    <h2>备份 / 恢复演练</h2>
+    <pre class="record-pre">scripts/backup_pg.sh
+backup: webchat-20261222T010644Z.dump
+format: PostgreSQL custom dump v1.15-0 · mode 600
+
+scripts/restore_pg_drill.sh &lt;backup&gt;
+restored disposable database
+count comparison passed:
+users 6 · messages 66 · audit_events 247
+pi_usage_events 9 · pi_escalations 2
+kb_documents 17 · kb_chunks 81 · kb_vectors 98</pre>
+  </section>
+
+  <section>
+    <h2>发现与风险</h2>
+    <ul>
+      <li>迁移器最初漏了三张运行时/附件表；全行验证和报表 CLI 是本次补齐的能力，不是纯执行既有脚本。</li>
+      <li>Postgres superuser/owner bypasses RLS。若 runtime 直接用 owner DSN，四个部门 KB 会互相可见并触发重复摄取。现在 owner/app 分离是硬要求。</li>
+      <li>文档 source URI 是绝对路径；同一 checkout 迁移/服务没有问题，跨 checkout 用旧 DSN 会形成重复文档。cutover 必须沿用原服务 checkout 或先规范化路径。</li>
+      <li>float 在 SQLite/PG round-trip 后可能表示不同；验证器用成本/计量可接受的 12 位有效位规范化，实际行内容仍全量比较。</li>
+      <li>运行中的 8787 SQLite 服务持续写入，Phase A 预演使用冻结快照；正式 cutover 要选写停窗口重新 snapshot/migrate，避免丢增量。</li>
+      <li>本分支不改 plist。8787 切换只改 <code>WEBCHAT_DB_URL</code>/<code>WEBCHAT_KB_DB_URL</code>，runtime/pi 设置保持现状。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>回退</h2>
+    <ul>
+      <li>PG 未接写流量前：unset 两个 URL 后重启即可回到 SQLite。</li>
+      <li>PG 已接写流量后：直接回 SQLite 会丢 PG 增量；必须先冻结写入。Phase A 没有实现 PG→SQLite reverse copy。</li>
+      <li>回退演练/导入流程见 <code>webchat/docs/operations/postgres-phase-a.md</code>。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 249 tests ... OK (skipped=1)
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-22-postgres-phase-a.svg" alt="Phase A-1 PostgreSQL migration architecture" />
+      <figcaption>Phase A-1：owner 完成全量迁移与对账，runtime 使用 NOBYPASSRLS app DSN；备份/恢复演练覆盖主库与 KB。</figcaption>
+    </figure>
+  </section>
+</article>

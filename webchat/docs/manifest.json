@@ -3,6 +3,16 @@
   "updated_at": "2026-12-22",
   "iterations": [
     {
+      "id": "2026-12-22-02",
+      "title": "Phase A-1：主库与四个 KB 迁 PostgreSQL，备份/恢复与隔离回归打通",
+      "date": "2026-12-22",
+      "summary": "PG16/pgvector 容器、owner/app 双 DSN、主库全行 SHA-256 对账、4 KB 检索一致、8788 隔离服务真实 Docker pi 执行、每日备份与恢复演练通过；8787 cutover 不改 plist。",
+      "record": "iterations/2026-12-22-02.html",
+      "diagrams": [
+        "architecture/2026-12-22-postgres-phase-a.svg"
+      ]
+    },
+    {
       "id": "2026-12-22-01",
       "title": "selfiter 切换 pi 后端：专用任务 RPC、配额护栏与 mini fallback",
       "date": "2026-12-22",
@@ -1142,6 +1152,13 @@
       "date": "2026-12-22",
       "src": "architecture/2026-12-22-selfiter-pi-backend.svg",
       "note": "Dedicated task-local pi RPC engine with worktree cwd, persisted JSONL, cost/quota hard stops and mini fallback; default backend remains mini."
+    },
+    {
+      "id": "2026-12-22-phase-a-pg",
+      "label": "Phase A-1 · PostgreSQL",
+      "date": "2026-12-22",
+      "src": "architecture/2026-12-22-postgres-phase-a.svg",
+      "note": "Main DB + four KBs migrate with owner-led verification; runtime uses NOBYPASSRLS app DSNs and SQLite remains rollback path."
     }
   ]
 }
