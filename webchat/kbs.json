@@ -66,7 +66,7 @@
       "name": "个人知识库",
       "department": "产品部",
       "description": "个人 Obsidian 知识库：历史地理、AI 技术、思维模型、面试与旅行笔记（526 篇）",
-      "dir": "knowledge/personal",
+      "dir": "knowledge-personal/personal",
       "color": "#f4a3a3",
       "sample_questions": [
         "漕运和大运河的关系是什么？",
