@@ -423,7 +423,10 @@ class PiRpcClient:
     def start(self) -> dict[str, Any]:
         if self.process is not None:
             return self.state
-        Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        # Local runtime keeps its session dir on the host; container modes own
+        # the in-container path (the image pre-creates /workspace/pi-sessions).
+        if self.workspace_service is None:
+            Path(self.config.session_dir).expanduser().mkdir(parents=True, exist_ok=True)
         argv = self.build_argv(self.config)
         if self.config.inherit_env:
             env = os.environ.copy()
