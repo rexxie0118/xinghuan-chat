@@ -253,11 +253,12 @@ class DockerContainerRuntime:
         args = ["exec"]
         if command and command[0] == "mkdir":
             path = command[-1]
+            # /workspace is chowned to pi by the image init, so workspace prep
+            # runs as pi itself — no root, no chown, no extra capabilities.
             args.extend([
-                "--user", "0:0",
+                "--user", "10001:10001",
                 current.container_id or current.name,
-                "sh", "-c",
-                f"mkdir -p '{path}' && chown -R pi:pi '{path}'",
+                "mkdir", "-p", path,
             ])
             return self._run(args, timeout=timeout)
         for name, value in (env or {}).items():
