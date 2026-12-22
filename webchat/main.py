@@ -1162,7 +1162,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         user_profiler.set_behavior_opt_in(user["id"], payload.enabled)
         if not payload.enabled:
-            user_profiler.refresh(user["id"])
+            if user_profiler.refresh(user["id"]) is None:
+                user_profiler.invalidate(user["id"])
         return user_profiler.payload(user["id"])
 
     @app.delete("/api/profile/memory/{memory_id}")
@@ -1188,6 +1189,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         snapshot = memory_store.snapshot(memory_id)
         if snapshot is None or not memory_store.forget(user["id"], memory_id, user=user):
             raise HTTPException(status_code=404, detail="记忆不存在")
+        if user_profiler.refresh(user["id"]) is None:
+            user_profiler.invalidate(user["id"])
         audit.record(
             event_type="memory_delete",
             component="memory",
