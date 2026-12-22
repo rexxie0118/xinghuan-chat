@@ -281,10 +281,17 @@ class ContainerPiProcessFactory:
             env=env,
             workdir=cwd,
         )
+        # The docker CLI itself runs on the host and needs the host identity
+        # (HOME/DOCKER_HOST) to resolve the daemon context; the container-side
+        # environment is already carried by the -e flags in `command`.
         popen_env = {
-            "PATH": os.getenv("PI_CONTAINER_CLI_PATH", "/usr/local/bin:/usr/bin:/bin"),
-            "HOME": "/root",
+            "PATH": os.getenv("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.getenv("HOME", "/root"),
         }
+        for _k in ("DOCKER_HOST", "DOCKER_CONTEXT"):
+            _v = os.getenv(_k)
+            if _v:
+                popen_env[_k] = _v
         proc = self._popen(
             command,
             cwd=None,
