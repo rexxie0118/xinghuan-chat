@@ -12,9 +12,13 @@
    - **来源注册表**：每个来源 = {fetcher, 默认优先级, label}；初期注册五个：
      `kb_evidence`(p1) / `user_memory`(p2, 用 get_preference+recall) / `history_recent`(p3) /
      `graph`(p4) / `memory_l1`+`history_l2`（占位，来源落地后挂载）
-   - **按任务路由**：query 信号调整来源权重——
-     含时间词（上次/之前/上周/那天）→ boost history_l2/l1；
-     含偏好词（我喜欢/以后/叫我）→ boost user_memory；默认 KB 优先
+   - **按任务路由**（三条主干规则，可叠加，命中多条则多源提权）：
+     | 规则 | 触发信号 | 动作 |
+     |---|---|---|
+     | ① 连续对话 | 同会话追问 / 指代词（它/这个/上面）/ 短问句 | **优先加载近期上下文和状态**：history_recent 提至 p1，携带会话状态（已确认事实/当前主题） |
+     | ② 涉及用户偏好 | 偏好词（我喜欢/以后/叫我）/ 风格类问句（简洁/详细） | **查询画像**：user_memory(L0 结构化维度) + 画像摘要提至 p1-p2 |
+     | ③ 需要回顾历史 | 时间词（上次/之前/上周/那天）/ 事件回溯类问句 | **触发长期情景记忆检索**：memory_l1(目录)+history_l2(原始检索) 提至 p2，必要时降 KB 优先级 |
+     默认（无信号）→ KB 优先；多规则命中时各源按 boosted 优先级并存，由预算裁剪。
    - **输出**：`assemble(question, *, mode, user, history) -> AssembledContext`——
      sections 文本 + BudgetReport（各来源 token 占用、丢弃清单）+ 命中的来源清单
 2. 三消费方迁移到统一组装器（行为保持）：
