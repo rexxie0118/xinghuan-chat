@@ -392,7 +392,13 @@ class ContainerPiProcessFactoryTest(unittest.TestCase):
         self.assertIn("-e", captured["command"])
         self.assertIn("DEEPSEEK_API_KEY=runtime-only", captured["command"])
         self.assertEqual(captured["cwd"], None)
-        self.assertEqual(captured["env"], {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/root"})
+        # The docker CLI runs with host identity (context/socket resolution);
+        # container-side env is carried by -e flags, never the host popen env.
+        self.assertEqual(captured["env"], {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/root"),
+            **{k: os.environ[k] for k in ("DOCKER_HOST", "DOCKER_CONTEXT") if os.environ.get(k)},
+        })
         self.assertNotIn("DEEPSEEK_API_KEY", captured["env"])
         process.close(force=True)
 
