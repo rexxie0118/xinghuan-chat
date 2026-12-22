@@ -3,30 +3,27 @@
   --sidebar-w: 276px;
   --panel-w: 348px;
   --topbar-h: 66px;
-
-  --bg: #07090e;
-  --bg-soft: #0a0d14;
-  --panel: #0d111a;
-  --panel-2: #121824;
-  --panel-3: #171f2d;
-  --bubble: #141b28;
-  --user-bubble: linear-gradient(135deg, rgba(94, 120, 220, .26), rgba(64, 96, 170, .18));
-  --line: rgba(255, 255, 255, .075);
-  --line-strong: rgba(255, 255, 255, .14);
-  --line-soft: rgba(255, 255, 255, .045);
-  --text: #edf1f9;
-  --text-soft: #c5cddd;
-  --muted: #8792a7;
-  --faint: #5c677b;
-  --accent: #8ca6ff;
-  --accent-strong: #a7bbff;
-  --accent-soft: rgba(140, 166, 255, .13);
-  --mint: #67e8d5;
-  --mint-soft: rgba(103, 232, 213, .12);
-  --amber: #f4c47a;
-  --rose: #ff8494;
-  --rose-soft: rgba(255, 132, 148, .12);
-  --grad: linear-gradient(135deg, #93aaff 0%, #6de6d5 100%);
+  --bg: #ffffff;
+  --bg-soft: #f7f7f8;
+  --panel: #ffffff;
+  --bubble: #f2f3f5;
+  --user-bubble: linear-gradient(135deg, #db0011, #b3000e);
+  --line: rgba(0, 0, 0, .09);
+  --line-strong: rgba(0, 0, 0, .17);
+  --line-soft: rgba(0, 0, 0, .05);
+  --text: #131415;
+  --text-soft: #3d3e40;
+  --muted: #6b6c6e;
+  --faint: #9a9b9d;
+  --accent: #db0011;
+  --accent-strong: #b3000e;
+  --accent-soft: rgba(219, 0, 17, .07);
+  --mint: #0a7d58;
+  --mint-soft: rgba(10, 125, 88, .1);
+  --amber: #9a6a00;
+  --rose: #c02942;
+  --rose-soft: rgba(192, 41, 66, .1);
+  --grad: linear-gradient(135deg, #db0011 0%, #b3000e 100%);
   --shadow-lg: 0 24px 80px rgba(0, 0, 0, .45);
   --shadow-card: 0 8px 28px rgba(0, 0, 0, .24);
   --radius-lg: 22px;
@@ -2072,3 +2069,78 @@ html[data-theme="light"] .execution pre { background: #171c27; color: #d5deec; }
   margin: 4px 6px;
   background: var(--line);
 }
+
+
+/* ================= HSBC-inspired light theme overrides ================= */
+body { background: var(--bg); }
+
+/* 顶部签名红条 + 三角纹理（HSBC 六边形三角元素） */
+.topbar {
+  background: #ffffff;
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: 0 1px 0 rgba(219, 0, 17, .35), 0 2px 10px rgba(0, 0, 0, .04);
+}
+.topbar::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px;
+  background:
+    linear-gradient(135deg, #db0011 25%, transparent 25%) -14px 0 / 28px 28px,
+    linear-gradient(225deg, #db0011 25%, transparent 25%) -14px 0 / 28px 28px,
+    linear-gradient(315deg, #db0011 25%, transparent 25%) -14px 0 / 28px 28px,
+    linear-gradient(45deg,  #db0011 25%, transparent 25%) -14px 0 / 28px 28px;
+  background-repeat: repeat-x;
+}
+
+/* 品牌字标：粗黑无衬线（HSBC wordmark 风） */
+.brand-name, .sidebar .brand-name { color: #131415; font-weight: 750; letter-spacing: .01em; }
+
+/* Logo：红色六边形 + 白色三角 */
+.logo-mark { background: #db0011 !important; clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0% 50%); }
+.logo-mark .logo-orbit { display: none; }
+.logo-mark .logo-core {
+  position: absolute; inset: 26%; background: #ffffff;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+/* 按钮：方正小圆角 + 实红 */
+.btn { border-radius: 7px; }
+.btn.primary, .citation-ref:hover, .topbar-actions .primary,
+[style*="--grad"] {
+  color: #ffffff !important;
+  background: var(--accent) !important;
+  box-shadow: 0 2px 10px rgba(219, 0, 17, .28);
+}
+.btn.primary:hover { filter: brightness(.94); }
+
+/* 侧栏：白底 + 右侧细边 */
+.sidebar { background: #ffffff; border-right: 1px solid var(--line); }
+
+/* 用户气泡：HSBC 红，白字 */
+.msg.user .msg-bubble {
+  color: #ffffff;
+  border: none;
+  border-radius: 12px 4px 12px 12px;
+}
+.msg.user .msg-head .msg-author, .msg.user .msg-head .msg-time { color: rgba(255,255,255,.85); }
+
+/* 认证页：白底 + 红色三角视觉 */
+.auth-shell { background: #ffffff; }
+.auth-visual { background: #db0011; }
+.auth-visual::before {
+  background-image:
+    linear-gradient(135deg, rgba(255,255,255,.16) 25%, transparent 25%),
+    linear-gradient(225deg, rgba(255,255,255,.16) 25%, transparent 25%),
+    linear-gradient(45deg,  rgba(255,255,255,.16) 25%, transparent 25%);
+  background-size: 34px 34px;
+}
+.auth-copy h1 { color: #131415; }
+.auth-copy h1 em { color: #db0011; font-style: normal; }
+
+/* 代码块：浅色 */
+code, pre, .code, pre[class*="language-"] {
+  background: #f6f6f7 !important; color: #26282b !important;
+  border: 1px solid var(--line);
+}
+
+/* 滚动条：浅色 */
+::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .18); }
+::-webkit-scrollbar-track { background: transparent; }
