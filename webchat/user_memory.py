@@ -25,6 +25,17 @@ LOG = logging.getLogger("webchat.memory")
 VALID_KINDS = {"fact", "preference", "task"}
 VALID_SCOPES = {"personal", "department", "org"}
 VALID_STATUSES = {"active", "pending", "rejected", "archived"}
+PREFERENCE_DIMENSIONS = frozenset(
+    {
+        "output_style",
+        "language",
+        "address",
+        "detail_level",
+        "format",
+        "tools_pref",
+        "general",
+    }
+)
 MAX_CONTENT_CHARS = 300
 MIN_AUTO_CONFIDENCE = 0.6
 NEAR_DUPLICATE = 0.90
@@ -35,6 +46,37 @@ _EXPLICIT = re.compile(r"(?:请)?记住[：:，,\s]*(.+)", re.S)
 _NAME = re.compile(r"(?:我叫|我的名字是)\s*([^\s，。,.!?！？]{1,30})")
 _PREFERENCE = re.compile(r"我(?:更|比较)?(?:喜欢|偏好)\s*([^。！？\n]{1,120})")
 _ADDRESS = re.compile(r"以后(?:请)?(?:用|回答用|叫我)\s*([^。！？\n]{1,60})")
+
+_LANGUAGE_WORDS = (
+    "中文", "英文", "英语", "日文", "日语", "法文", "法语", "德文", "德语",
+    "西班牙文", "西班牙语", "韩文", "韩语", "俄文", "俄语",
+)
+_FORMAT_WORDS = ("列表", "表格", "段落", "bullet", "markdown")
+_DETAIL_WORDS = (
+    "技术深度", "深入", "浅显", "底层", "原理", "专业术语", "初学者",
+    "新手", "细节",
+)
+_OUTPUT_STYLE_WORDS = ("简洁", "简短", "精简", "简明", "详细", "冗长", "啰嗦")
+_TOOL_WORDS = (
+    "工具", "搜索", "联网", "插件", "mcp", "web search", "browser",
+)
+
+
+def _preference_dimension(text: str, *, default: str = "general") -> str:
+    value = (text or "").lower()
+    if any(word in value for word in ("称呼", "叫我", "喊我", "称我")):
+        return "address"
+    if any(word in value for word in _LANGUAGE_WORDS) or "回答语言" in value:
+        return "language"
+    if any(word in value for word in _OUTPUT_STYLE_WORDS):
+        return "output_style"
+    if any(word in value for word in _DETAIL_WORDS):
+        return "detail_level"
+    if any(word in value for word in _FORMAT_WORDS):
+        return "format"
+    if any(word in value for word in _TOOL_WORDS):
+        return "tools_pref"
+    return default if default in PREFERENCE_DIMENSIONS else "general"
 
 
 def _normalise(text: str) -> str:
@@ -65,7 +107,15 @@ def extract_candidates(text: str) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def add(kind: str, content: str, *, subject="", predicate="", object_text="") -> None:
+    def add(
+        kind: str,
+        content: str,
+        *,
+        subject="",
+        predicate="",
+        object_text="",
+        importance: float | None = None,
+    ) -> None:
         content = content.strip()[:MAX_CONTENT_CHARS]
         key = re.sub(r"\s+", "", content).lower()
         if content and key not in seen:
@@ -77,7 +127,11 @@ def extract_candidates(text: str) -> list[dict[str, Any]]:
                     "subject": subject,
                     "predicate": predicate,
                     "object_text": object_text or content,
-                    "importance": 0.8 if kind == "preference" else 0.7,
+                    "importance": (
+                        importance
+                        if importance is not None
+                        else (0.8 if kind == "preference" else 0.7)
+                    ),
                     "confidence": 0.8,
                 }
             )
@@ -86,25 +140,66 @@ def extract_candidates(text: str) -> list[dict[str, Any]]:
     if explicit:
         content = explicit.group(1).strip("。；; ")
         if content:
-            add("preference" if "喜欢" in content or "偏好" in content else "fact", content)
+            if "喜欢" in content or "偏好" in content:
+                dimension = _preference_dimension(content)
+                add(
+                    "preference",
+                    content,
+                    subject="用户",
+                    predicate=dimension,
+                    object_text=content,
+                    importance=0.4 if dimension == "general" else 0.8,
+                )
+            else:
+                add("fact", content)
     name = _NAME.search(text)
     if name:
         add("fact", f"我的名字是{name.group(1)}", subject="用户", predicate="名字", object_text=name.group(1))
     pref = _PREFERENCE.search(text)
     if pref:
-        value = pref.group(1).strip("。；; ")
+        value = pref.group(1).strip("。；;：:，, ")
         if value:
-            add("preference", f"我偏好：{value}", subject="用户", predicate="偏好", object_text=value)
+            dimension = _preference_dimension(value)
+            add(
+                "preference",
+                f"我偏好：{value}",
+                subject="用户",
+                predicate=dimension,
+                object_text=value,
+                importance=0.4 if dimension == "general" else 0.8,
+            )
     address = _ADDRESS.search(text)
     if address:
-        value = address.group(1).strip("。；; ")
+        value = address.group(1).strip("。；;：:，, ")
         if value:
-            add("preference", f"称呼偏好：{value}", subject="用户", predicate="称呼", object_text=value)
+            dimension = _preference_dimension(value, default="address")
+            add(
+                "preference",
+                f"称呼偏好：{value}",
+                subject="用户",
+                predicate=dimension,
+                object_text=value,
+                importance=0.4 if dimension == "general" else 0.8,
+            )
     return candidates
 
 
 class MemoryConflict(RuntimeError):
     """A lower-authority approval cannot override a higher-authority memory."""
+
+
+def _preference_dimension_key(row: dict[str, Any] | sqlite3.Row) -> str:
+    predicate = str(row["predicate"] or "")
+    if predicate in PREFERENCE_DIMENSIONS:
+        return predicate
+    if predicate == "称呼":
+        return "address"
+    return "general"
+
+
+def _preference_recall_content(item: dict[str, Any]) -> str:
+    dimension = _preference_dimension_key(item)
+    return f"[偏好·{dimension}] {item.get('object_text') or item['content']}"
 
 
 class UserMemoryService:
@@ -320,6 +415,32 @@ class UserMemoryService:
             )
         return results
 
+    def get_preference(self, user_id: str, dimension: str) -> str | None:
+        """Return the current personal preference value for a dimension."""
+        dimension = str(dimension or "").strip()
+        if dimension not in PREFERENCE_DIMENSIONS:
+            raise ValueError(f"未知偏好维度：{dimension}")
+        predicates = [dimension]
+        if dimension == "address":
+            predicates.append("称呼")
+        elif dimension == "general":
+            predicates.append("偏好")
+        placeholders = ",".join("?" for _ in predicates)
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT object_text FROM user_memories"
+                " WHERE user_id=? AND scope='personal' AND kind='preference'"
+                f" AND predicate IN ({placeholders})"
+                " AND valid_to IS NULL AND status='active'"
+                " ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1",
+                (user_id, *predicates),
+            ).fetchone()
+            value = str(row["object_text"] or "").strip() if row else ""
+            return value or None
+        finally:
+            conn.close()
+
     @staticmethod
     def _visible_clause(
         user_id: str, user: dict[str, Any] | None, *, agent_id: str | None = None
@@ -406,10 +527,23 @@ class UserMemoryService:
                     break
                 if any(_similarity(item["content"], prev["content"]) >= NEAR_DUPLICATE for prev in selected):
                     continue
-                if used_chars + len(item["content"]) > max(120, int(max_chars)):
+                rendered = (
+                    _preference_recall_content(item)
+                    if item["kind"] == "preference"
+                    else item["content"]
+                )
+                if item["kind"] == "preference" and len(rendered) <= int(max_chars):
+                    item["preference_dimension"] = _preference_dimension_key(item)
+                    item["content"] = rendered
+                    rendered = item["content"]
+                if used_chars + len(rendered) > max(120, int(max_chars)):
                     continue
                 selected.append(item)
-                used_chars += len(item["content"])
+                used_chars += len(rendered)
+
+            for item in selected:
+                if item["kind"] == "preference":
+                    item.setdefault("preference_dimension", _preference_dimension_key(item))
 
             if selected:
                 with conn:
