@@ -56,6 +56,19 @@
         "公司的信息安全要求是什么？",
         "RAG 是什么？"
       ]
+    },
+    {
+      "id": "personal",
+      "name": "个人知识库",
+      "department": "产品部",
+      "description": "个人 Obsidian 知识库：历史地理、AI 技术、思维模型、面试与旅行笔记（526 篇）",
+      "dir": "knowledge/personal",
+      "color": "#f4a3a3",
+      "sample_questions": [
+        "漕运和大运河的关系是什么？",
+        "我的 Agent 面试笔记里有哪些要点？",
+        "河西走廊的历史意义？"
+      ]
     }
   ]
 }
