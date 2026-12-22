@@ -26,11 +26,32 @@
 5. **失败 soft**：Curator 任何异常只记日志/audit，不影响聊天主流程；
    未整理的会话留待下次触发（幂等：按 message_id 记账防重复整理）。
 
+## 生命周期维护（sweep 模式：时间触发，与事件触发的整理互为补充）
+
+背景：现有列已有原料（hits/last_used_at/valid_to/status=archived）但无任何时间驱动维护。
+
+1. **TTL（临时事件过期）**：
+   - user_memories 加 `expires_at` 列（owner 幂等迁移）；`kind=task` 的记忆默认
+     TTL=30 天（完成后可立即过期），`kind=fact/preference` 永不过期（除非用户删除）。
+   - Sweep 将过期行置 `status=archived`（软过期，可审计可恢复）。
+2. **重复合并 sweep**：
+   - 周期扫描同用户下相似度 0.85–0.90 区间的记忆对（写入时去重线以下的漏网之鱼），
+     LLM 判重后合并：保留较早行，晚行 supersede 指向早行，**双方 evidence_snippet 都保留**。
+3. **归档/删除策略**（阈值可配）：
+   - active 且 hits=0 且 last_used_at < 90 天 → `status=archived`（可恢复）
+   - archived 且 > 180 天 → 硬删除（audit 记录摘要，PIPL 用户主动删除 = 立即硬删且画像同步刷新）
+4. **画像凭据与置信度**：
+   - user_profile 每句画像声明必须携带：引用的记忆 id 列表 + **聚合置信度**
+     （= 各来源 importance × confidence 的时间衰减加权）+ 低置信标记（< 0.5 的声明显式降级展示）。
+
+Sweep 执行模式：跟随 Curator 异步队列（done 事件后顺带 + 每日一次全量 sweep），
+同样失败 soft、幂等、预算节流。
+
 ## 边界
 
-- 不新增存储层（复用 user_memories + conversation_summaries + 审计）。
+- 不新增存储层（复用 user_memories + conversation_summaries + 审计；仅 expires_at 一列迁移）。
 - 不改 remember()/recall() 语义（Curator 是它们的异步调用方）。
-- L2/messages 表零接触。
+- L2/messages 表零接触；硬删除仅限归档超期与用户主动删除两类，均需 audit。
 
 ## 验收
 
