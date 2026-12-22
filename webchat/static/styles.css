@@ -2146,3 +2146,25 @@ code, pre, .code, pre[class*="language-"] {
 /* 滚动条：浅色 */
 ::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .18); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ============ HSBC vars win over legacy light block (html[data-theme=light]) ============ */
+html[data-theme="light"] {
+  --bg: #ffffff; --bg-soft: #f7f7f8; --panel: #ffffff; --panel-2: #fafafa; --panel-3: #f2f3f5;
+  --bubble: #f2f3f5;
+  --user-bubble: linear-gradient(135deg, #db0011, #b3000e);
+  --line: rgba(0,0,0,.09); --line-strong: rgba(0,0,0,.17); --line-soft: rgba(0,0,0,.05);
+  --text: #131415; --text-soft: #3d3e40; --muted: #6b6c6e; --faint: #9a9b9d;
+  --accent: #db0011; --accent-strong: #b3000e; --accent-soft: rgba(219,0,17,.07);
+  --mint: #0a7d58; --mint-soft: rgba(10,125,88,.1);
+  --amber: #9a6a00; --rose: #c02942; --rose-soft: rgba(192,41,66,.1);
+  --grad: linear-gradient(135deg, #db0011 0%, #b3000e 100%);
+}
+html[data-theme="light"] body::before { display: none; }
+html, body { overflow-x: clip; }
+
+/* 气泡内所有子元素白字（链接/加粗/代码均保持可读） */
+.msg.user .msg-bubble * { color: #ffffff; }
+.msg.user .msg-bubble a { text-decoration: underline; }
+.msg.user .msg-bubble code {
+  background: rgba(255,255,255,.16); color: #ffffff; border: none;
+}
