@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
@@ -721,12 +722,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return memories
 
     def maybe_refresh_profile(user_id: str) -> None:
-        """Lazy profile refresh once at least five active memories exist."""
+        """Lazy profile refresh once at least five active memories exist.
+
+        Runs in the background so a memory save (or any other caller) is never
+        blocked by the profile-summary LLM call; all failures stay soft.
+        """
+        def _refresh() -> None:
+            try:
+                if memory_store.stats(user_id).get("active", 0) >= 5:
+                    user_profiler.get(user_id, refresh_if_due=True)
+            except Exception as exc:  # noqa: BLE001 - profile is optional
+                LOG.warning("lazy profile refresh failed: %s", exc)
+
         try:
-            if memory_store.stats(user_id).get("active", 0) >= 5:
-                user_profiler.get(user_id, refresh_if_due=True)
-        except Exception as exc:  # noqa: BLE001 - profile is optional
-            LOG.warning("lazy profile refresh failed: %s", exc)
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # sync caller (threadpool endpoint or tests)
+            threading.Thread(target=_refresh, daemon=True).start()
+            return
+        try:
+            loop.create_task(asyncio.to_thread(_refresh))
+        except Exception as exc:  # noqa: BLE001 - schedule failure is soft
+            LOG.warning("profile refresh schedule failed: %s", exc)
 
     # ---------------------------------------------------------------- meta
 

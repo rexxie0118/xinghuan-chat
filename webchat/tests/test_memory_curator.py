@@ -588,6 +588,52 @@ class IdempotencyTest(CuratorTestBase):
         self.assertEqual(llm.calls, 2)
         self.assertIn(extra[0]["id"], llm.prompts[-1])
 
+    def test_empty_judge_does_not_settle_turns(self):
+        messages = self.messages([("user", "项目代号=北极星，记住")])
+        first = self.curator(FakeLLM(_reply([]))).curate_conversation(
+            self.conversation["id"], messages, user_id=self.user["id"]
+        )
+        self.assertEqual(first.status, "noop")
+        self.assertEqual(first.persisted, [])
+        self.assertEqual(self.memory_rows(), [])
+        # The turns were NOT settled: a later run with a working Judge curates them.
+        working = FakeLLM(
+            _reply(
+                [
+                    {
+                        "segment": "longterm",
+                        "kind": "fact",
+                        "content": "项目代号=北极星",
+                        "predicate": "项目代号",
+                        "importance": 0.7,
+                        "confidence": 0.7,
+                    }
+                ]
+            )
+        )
+        second = self.curator(working).curate_conversation(
+            self.conversation["id"], messages, user_id=self.user["id"]
+        )
+        self.assertEqual(second.status, "ok")
+        self.assertEqual(len(second.persisted), 1)
+        self.assertEqual(len(self.memory_rows()), 1)
+
+
+class CappingTest(CuratorTestBase):
+    def test_long_conversation_first_curation_is_capped(self):
+        messages = self.messages([("user", f"消息编号 {i:02d}") for i in range(30)])
+        llm = FakeLLM(_reply([]))
+        report = self.curator(llm).curate_conversation(
+            self.conversation["id"], messages, user_id=self.user["id"]
+        )
+        self.assertEqual(report.deferred, 6)  # 30 fresh turns - 24 cap
+        transcript = llm.prompts[0]
+        lines = transcript.splitlines()
+        self.assertEqual(len(lines), 24, "the Judge must see only the capped window")
+        self.assertIn("消息编号 06", lines[0])
+        self.assertIn("消息编号 29", lines[-1])
+        self.assertNotIn("消息编号 05", transcript)
+
 
 class SoftFailureTest(CuratorTestBase):
     def test_llm_exception_never_raises(self):

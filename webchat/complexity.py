@@ -140,7 +140,7 @@ def _new_chat_provider(settings: Any) -> Any:
         # Classification never embeds. Keep the dependency shape without using
         # or persisting an embedding API key.
         embedding_model="mock-hash-256",
-        timeout=max(0.1, float(_get(settings, "complexity_timeout", 0.8) or 0.8)),
+        timeout=max(0.1, float(_get(settings, "complexity_timeout", 0.5) or 0.5)),
         max_retries=1,
     )
 
@@ -269,5 +269,8 @@ class ComplexityClassifier:
                 model=model,
                 duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
             )
-        self._store(key, result)
+        # Never cache a fallback: a transient outage would otherwise pin
+        # "medium" for the whole TTL and suppress recovery.
+        if result.source != "fallback":
+            self._store(key, result)
         return result

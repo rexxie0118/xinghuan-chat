@@ -9,14 +9,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
 from .agent import AgentRunner
+from .complexity import ComplexityClassifier
 from .connectors import ConnectorError, parse_spec
+from .config import ROOT, Settings
+from .db import init_db
 from .external_agent import ExternalAgentClient
+from .observability import AuditLog
 from .runtime.injection import FailureInjector, FailureRule, InjectedFailure
 from .tools import ToolRegistry, ToolResult, ToolSpec
 from .websearch import conflict_detect, source_rank
@@ -231,6 +238,100 @@ def _permission_gate() -> str:
     return "non-HTTPS connector rejected"
 
 
+def _complexity_routing() -> str:
+    """End-to-end: question -> cheap classifier -> bounded route + audit."""
+    class ScriptedChat:
+        model = "cheap-router"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system, user, *, json_mode=False, max_tokens=1200):
+            self.calls += 1
+            return '{"complexity":"complex"}'
+
+    class FakeKB:
+        def __init__(self, chat):
+            self.provider = SimpleNamespace(is_mock=True, chat=chat)
+            self.info = SimpleNamespace(id="common", name="Common")
+
+        def retrieve(self, _query):
+            return {"hits": [], "graph": {"nodes": [], "edges": []}, "stats": {"timings": {}}}
+
+        def answer(self, _question, _result, *, memories=None):
+            return SimpleNamespace(
+                to_dict=lambda: {
+                    "answer": "回答",
+                    "citations": [],
+                    "mode": "llm",
+                    "confidence": 0.8,
+                    "warnings": [],
+                    "context": {},
+                }
+            )
+
+        def suggestions(self, _question, _result):
+            return []
+
+    tmp = Path(tempfile.mkdtemp(prefix="complexity-eval-"))
+    try:
+        db_path = tmp / "webchat.sqlite3"
+        init_db(db_path)
+        audit = AuditLog(db_path)
+        chat = ScriptedChat()
+        classifier_settings = SimpleNamespace(
+            complexity_router_enabled=True,
+            complexity_provider="kb",
+            complexity_model="cheap-router",
+            complexity_cache_seconds=300,
+            complexity_cache_max_entries=8,
+            complexity_timeout=0.5,
+        )
+        classifier = ComplexityClassifier(classifier_settings, chat_provider=chat)
+        runner = AgentRunner(
+            Settings(
+                root=ROOT,
+                data_dir=tmp,
+                db_path=db_path,
+                kb_path=tmp / "kb.sqlite3",
+                kb_config_path=ROOT / "kb.config.json",
+                knowledge_dir=ROOT / "knowledge",
+                static_dir=tmp / "static",
+                agent_url=None,
+                agent_token=None,
+                agent_timeout=10,
+                session_days=7,
+                secure_cookie=False,
+                kb_provider="mock",
+                seed_demo_users=False,
+                mini_agent_enabled=False,
+            ),
+            sandbox=None,
+            audit=audit,
+            complexity_classifier=classifier,
+        )
+        result = runner.run(
+            question="迁移知识库并对比三套路由评测",
+            mode="agent",
+            user={"id": "u1", "role": "member"},
+            conversation={"id": "c1"},
+            history=[],
+            kb=FakeKB(chat),
+            on_status=lambda *_args: None,
+        )
+        complexity = result.meta.get("complexity") or {}
+        assert complexity.get("classification") == "complex", complexity
+        # Phase 1 keeps the execution path unchanged until the Planner lands.
+        assert complexity.get("routed_as") == "medium", complexity
+        events = audit.query(event_type="complexity_classify")
+        assert len(events) == 1, events
+        assert events[0]["metadata"]["classification"] == "complex", events[0]
+        assert events[0]["action"] == "medium", events[0]
+        return "complex -> routed_as=medium (Planner pending); audit carries route and model"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 CASES: list[tuple[str, Callable[[], str]]] = [
     ("rag_citations", _rag_citations),
     ("tool_loop", _tool_loop),
@@ -238,6 +339,7 @@ CASES: list[tuple[str, Callable[[], str]]] = [
     ("external_react", _external_react),
     ("failure_injection", _failure_injection),
     ("permission_gate", _permission_gate),
+    ("complexity_routing", _complexity_routing),
 ]
 
 

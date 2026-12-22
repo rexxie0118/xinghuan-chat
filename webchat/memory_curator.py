@@ -130,6 +130,7 @@ class CuratorReport:
     backfilled: list[CuratedItem] = field(default_factory=list)
     duplicates: int = 0
     superseded: int = 0
+    deferred: int = 0
     budget_used: int = 0
     budget_max: int = 0
     ledger_available: bool = False
@@ -146,6 +147,7 @@ class CuratorReport:
             "backfilled": [item.public() for item in self.backfilled],
             "duplicates": self.duplicates,
             "superseded": self.superseded,
+            "deferred": self.deferred,
             "budget_used": self.budget_used,
             "budget_max": self.budget_max,
             "ledger_available": self.ledger_available,
@@ -157,7 +159,7 @@ class CuratorReport:
         return (
             f"curated={len(self.classified)} persisted={len(self.persisted)} "
             f"skipped={len(self.skipped)} backfilled={len(self.backfilled)} "
-            f"duplicates={self.duplicates}"
+            f"duplicates={self.duplicates} deferred={self.deferred}"
         )
 
 
@@ -326,6 +328,12 @@ class MemoryCurator:
         if not fresh_turns and not pending_preferences:
             report.status = "unchanged"
             return
+        # Cap the Judge transcript so one run stays cheap. The most recent
+        # turns carry the freshest signal; deferred turns stay out of the
+        # ledger and are curated by later runs.
+        if len(fresh_turns) > MAX_CURATE_MESSAGES:
+            report.deferred = len(fresh_turns) - MAX_CURATE_MESSAGES
+            fresh_turns = fresh_turns[-MAX_CURATE_MESSAGES:]
         if pending_preferences:
             self._backfill(report, conversation_id, user_id, pending_preferences)
         if not fresh_turns:
@@ -336,6 +344,13 @@ class MemoryCurator:
         if candidates is None:  # budget or LLM failure already recorded
             report.status = "skipped" if report.budget_max else "llm_unavailable"
             self._audit(report, "skipped")
+            return
+        if not candidates:
+            # The Judge answered but produced no classification: treat it like
+            # an unavailable Judge instead of settling every turn in the ledger,
+            # so a later run still gets a chance to curate them.
+            report.status = "noop"
+            self._audit(report, report.status)
             return
         report.classified = candidates
         accepted = [item for item in candidates if item.segment == "longterm"]
@@ -596,8 +611,6 @@ class MemoryCurator:
                 continue
             if existing.dimension != item.dimension:
                 continue
-            if existing.status == "duplicate" and existing.memory_id == item.memory_id:
-                return existing
             similarity = _similarity(existing.content, item.content)
             if similarity >= 0.90:
                 return existing

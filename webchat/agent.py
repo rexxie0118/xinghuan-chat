@@ -13,6 +13,8 @@ examples/external_agent_server.py.
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
 import json
 import logging
 import re
@@ -27,7 +29,7 @@ from .config import Settings
 from kb.context_assembler import ContextAssembler
 from kb.context_budget import ContextBudget, Section, estimate_tokens
 from .conversation_summaries import SummaryGenerator
-from .complexity import ComplexityClassifier, ComplexityResult
+from .complexity import DEFAULT_LEVEL, ComplexityClassifier, ComplexityResult
 from .external_agent import ExternalAgentClient
 from .cost_guard import TokenBudgetExceeded
 from .db import connect
@@ -244,6 +246,86 @@ class AgentRunner:
             )
         return result
 
+    def _complexity_wait_seconds(self) -> float:
+        """How long ``run`` waits for an in-flight classification before it
+        falls back to the safe default. Bounded by the configured provider
+        timeout so a hung provider can never stall a chat turn."""
+        try:
+            timeout = float(getattr(self.settings, "complexity_timeout", 0.5) or 0.5)
+        except (TypeError, ValueError):
+            timeout = 0.5
+        return max(0.1, timeout) + 0.15
+
+    def _start_complexity(
+        self,
+        *,
+        question: str,
+        intent: str,
+        kb: KnowledgeService,
+        history: list[dict[str, str]],
+        user: dict[str, Any],
+        conversation: dict[str, Any],
+    ) -> tuple[concurrent.futures.Future, concurrent.futures.ThreadPoolExecutor] | None:
+        """Kick off classification so it overlaps retrieval instead of adding
+        its latency in front of it. Runs in a copied context so the audit
+        record keeps the request id."""
+        if not getattr(self.settings, "complexity_router_enabled", True):
+            return None
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="complexity"
+        )
+        ctx = contextvars.copy_context()
+        future = executor.submit(
+            ctx.run,
+            self._classify_complexity,
+            question=question,
+            intent=intent,
+            kb=kb,
+            history=history,
+            user=user,
+            conversation=conversation,
+        )
+        return future, executor
+
+    @staticmethod
+    def _discard_complexity(
+        task: tuple[concurrent.futures.Future, concurrent.futures.ThreadPoolExecutor] | None,
+    ) -> None:
+        """Abandon an in-flight classification without waiting for it."""
+        if task is None:
+            return
+        _future, executor = task
+        executor.shutdown(wait=False)
+
+    def _finish_complexity(
+        self,
+        task: tuple[concurrent.futures.Future, concurrent.futures.ThreadPoolExecutor] | None,
+    ) -> ComplexityResult | None:
+        """Join the background classification without ever blocking unbounded."""
+        if task is None:
+            return None
+        future, executor = task
+        try:
+            return future.result(timeout=self._complexity_wait_seconds())
+        except concurrent.futures.TimeoutError:
+            LOG.warning("complexity classification timed out; falling back to medium")
+            return ComplexityResult(
+                level=DEFAULT_LEVEL,
+                source="fallback",
+                reason="TimeoutError",
+            )
+        except Exception as exc:  # noqa: BLE001 - routing never breaks chat
+            LOG.warning("complexity classification failed: %s", exc)
+            return ComplexityResult(
+                level=DEFAULT_LEVEL,
+                source="fallback",
+                reason=type(exc).__name__,
+            )
+        finally:
+            # Do not wait on a still-running provider call; the worker is a
+            # daemon-equivalent and its result is discarded.
+            executor.shutdown(wait=False)
+
     @staticmethod
     def _label_complexity(
         result: AgentResult, classification: ComplexityResult | None
@@ -295,7 +377,9 @@ class AgentRunner:
             return smalltalk
 
         retrieval_query = self._retrieval_query(question, history)
-        classification = self._classify_complexity(
+        # Classification overlaps retrieval instead of adding latency in front
+        # of it; the join below is bounded by _complexity_wait_seconds().
+        complexity_task = self._start_complexity(
             question=question,
             intent=retrieval_query,
             kb=kb,
@@ -303,6 +387,28 @@ class AgentRunner:
             user=user,
             conversation=conversation,
         )
+        status("检索知识库", "向量 + 全文 + 图谱三路召回，RRF 融合")
+        started = time.perf_counter()
+        self._emit(
+            "retrieval_start",
+            {"query": retrieval_query, "question": question, "history": history},
+        )
+        try:
+            result = kb.retrieve(retrieval_query)
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("retrieval failed")
+            self._discard_complexity(complexity_task)
+            return AgentResult(
+                answer="知识库检索暂时不可用。你仍然可以正常聊天，或稍后重试。",
+                trace=[
+                    _step("检索知识库", f"检索失败：{type(exc).__name__}: {exc}", kind="error"),
+                ],
+                warnings=["知识库检索失败"],
+                engine="local",
+                mode=mode,
+            )
+        retrieval_ms = int((time.perf_counter() - started) * 1000)
+        classification = self._finish_complexity(complexity_task)
         if classification is not None:
             status(
                 "复杂度路由",
@@ -315,26 +421,6 @@ class AgentRunner:
                     )
                 ),
             )
-        status("检索知识库", "向量 + 全文 + 图谱三路召回，RRF 融合")
-        started = time.perf_counter()
-        self._emit(
-            "retrieval_start",
-            {"query": retrieval_query, "question": question, "history": history},
-        )
-        try:
-            result = kb.retrieve(retrieval_query)
-        except Exception as exc:  # noqa: BLE001
-            LOG.exception("retrieval failed")
-            return AgentResult(
-                answer="知识库检索暂时不可用。你仍然可以正常聊天，或稍后重试。",
-                trace=[
-                    _step("检索知识库", f"检索失败：{type(exc).__name__}: {exc}", kind="error"),
-                ],
-                warnings=["知识库检索失败"],
-                engine="local",
-                mode=mode,
-            )
-        retrieval_ms = int((time.perf_counter() - started) * 1000)
         self._check_cancel(cancel_token)
         assembler = self._context_assembler()
         assembler.start_session(user, conversation, history)

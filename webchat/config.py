@@ -157,7 +157,7 @@ class Settings:
     complexity_base_url: str = "https://api.deepseek.com/v1"
     complexity_api_key_env: str = "DEEPSEEK_API_KEY"
     complexity_model: str = "deepseek-chat"
-    complexity_timeout: float = 0.8
+    complexity_timeout: float = 0.5
     complexity_cache_seconds: int = 300
     complexity_cache_max_entries: int = 256
 
@@ -353,7 +353,7 @@ class Settings:
                 os.getenv("WEBCHAT_COMPLEXITY_MODEL") or "deepseek-chat"
             ).strip(),
             complexity_timeout=max(
-                0.1, min(2.0, float(os.getenv("WEBCHAT_COMPLEXITY_TIMEOUT", "0.8")))
+                0.1, min(2.0, float(os.getenv("WEBCHAT_COMPLEXITY_TIMEOUT", "0.5")))
             ),
             complexity_cache_seconds=max(
                 0, int(os.getenv("WEBCHAT_COMPLEXITY_CACHE_SECONDS", "300"))
