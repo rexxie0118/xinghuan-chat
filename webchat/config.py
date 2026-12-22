@@ -150,6 +150,8 @@ class Settings:
     pi_agent_output_reserve_tokens: int = 4000
     pi_agent_max_escalations: int = 1
     pi_agent_escalation_bonus_tokens: int = 100000
+    pi_agent_max_concurrent: int = 2
+    pi_agent_queue_timeout: float = 30.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -322,6 +324,12 @@ class Settings:
             ),
             pi_agent_escalation_bonus_tokens=max(
                 0, int(os.getenv("WEBCHAT_PI_AGENT_ESCALATION_BONUS_TOKENS", "100000"))
+            ),
+            pi_agent_max_concurrent=max(
+                1, int(os.getenv("WEBCHAT_PI_AGENT_MAX_CONCURRENT", "2"))
+            ),
+            pi_agent_queue_timeout=max(
+                0.0, float(os.getenv("WEBCHAT_PI_AGENT_QUEUE_TIMEOUT", "30"))
             ),
         )
         settings.ensure_dirs()

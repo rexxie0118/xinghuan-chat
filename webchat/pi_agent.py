@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -74,6 +75,10 @@ class PiQuotaExceeded(PiAgentError):
     def __init__(self, decision: dict[str, Any]) -> None:
         self.decision = decision
         super().__init__(decision.get("reason") or "pi 配额已用尽")
+
+
+class PiConcurrencyBusy(PiQuotaExceeded):
+    """The global pi execution gate timed out while waiting for a slot."""
 
 
 class PiProcessError(PiAgentError):
@@ -697,6 +702,10 @@ class PiAgentManager:
         self._locks: dict[tuple[str, str], threading.RLock] = {}
         self._guard = threading.RLock()
         self._escalations: dict[tuple[str, str], int] = {}
+        self._gate = threading.Condition(threading.RLock())
+        self._active_runs = 0
+        self._waiting_runs = 0
+        self._active_run_keys: set[tuple[str, str]] = set()
 
     @staticmethod
     def session_id(user_id: str, conversation_id: str) -> str:
@@ -857,6 +866,93 @@ class PiAgentManager:
 
         return observe
 
+    def _concurrency_limits(self) -> tuple[int, float]:
+        return (
+            max(1, int(getattr(self.settings, "pi_agent_max_concurrent", 2))),
+            max(0.0, float(getattr(self.settings, "pi_agent_queue_timeout", 30.0))),
+        )
+
+    def _concurrency_metrics(self) -> dict[str, Any]:
+        limit, timeout = self._concurrency_limits()
+        with self._gate:
+            return {
+                "active_runs": self._active_runs,
+                "waiting_runs": self._waiting_runs,
+                "max_concurrent": limit,
+                "queue_timeout": timeout,
+            }
+
+    def _concurrency_acquire(
+        self,
+        key: tuple[str, str],
+        *,
+        queue_status: Callable[[str, str], None] | None,
+    ) -> None:
+        limit, timeout = self._concurrency_limits()
+        with self._gate:
+            if self._active_runs < limit:
+                self._active_runs += 1
+                self._active_run_keys.add(key)
+                return
+            self._waiting_runs += 1
+            active = self._active_runs
+
+        if queue_status is not None:
+            queue_status(f"pi 排队中（{active}/{limit}）", "等待全局 pi 执行槽位")
+
+        deadline = time.monotonic() + timeout
+        try:
+            with self._gate:
+                while self._active_runs >= limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        decision = {
+                            "allowed": False,
+                            "busy": True,
+                            "reason": "pi 并发排队超时",
+                            "active_runs": self._active_runs,
+                            "max_concurrent": limit,
+                            "queue_timeout_seconds": timeout,
+                        }
+                        self._audit(
+                            event_type="pi_concurrency",
+                            action="run_prompt",
+                            status="blocked",
+                            metadata=decision,
+                            user_id=key[0],
+                            conversation_id=key[1],
+                        )
+                        raise PiConcurrencyBusy(decision)
+                    self._gate.wait(remaining)
+                self._waiting_runs = max(0, self._waiting_runs - 1)
+                self._active_runs += 1
+                self._active_run_keys.add(key)
+        except Exception:
+            # A timeout (or an unexpected waiting-phase error) must not leave a
+            # phantom waiter in metrics.
+            with self._gate:
+                self._waiting_runs = max(0, self._waiting_runs - 1)
+            raise
+
+    def _concurrency_release(self, key: tuple[str, str]) -> None:
+        with self._gate:
+            self._active_runs = max(0, self._active_runs - 1)
+            self._active_run_keys.discard(key)
+            self._gate.notify_all()
+
+    @contextmanager
+    def _concurrency_slot(
+        self,
+        key: tuple[str, str],
+        *,
+        queue_status: Callable[[str, str], None] | None,
+    ):
+        self._concurrency_acquire(key, queue_status=queue_status)
+        try:
+            yield
+        finally:
+            self._concurrency_release(key)
+
     def _quota_decision(
         self,
         *,
@@ -1015,11 +1111,14 @@ class PiAgentManager:
         prompt: str,
         timeout: float | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        queue_status: Callable[[str, str], None] | None = None,
         estimated_prompt_tokens: int = 0,
         handoff_brief: str = "",
     ) -> PiRunResult:
         key = (user_id, conversation_id)
-        with self._lock_for(key):
+        with self._lock_for(key), self._concurrency_slot(
+            key, queue_status=queue_status
+        ):
             last_error: PiAgentError | None = None
             attempts = max(1, int(getattr(self.settings, "pi_agent_restart_attempts", 3)))
             estimated = max(0, int(estimated_prompt_tokens)) or estimate_tokens(prompt) + 8
@@ -1168,6 +1267,7 @@ class PiAgentManager:
             return {
                 "enabled": bool(getattr(self.settings, "pi_agent_enabled", False)),
                 "sessions": len(self._sessions),
+                **self._concurrency_metrics(),
                 "idle_close_seconds": int(
                     getattr(self.settings, "pi_agent_idle_close_seconds", 1800)
                 ),

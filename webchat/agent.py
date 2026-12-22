@@ -29,7 +29,7 @@ from .external_agent import ExternalAgentClient
 from .cost_guard import TokenBudgetExceeded
 from .knowledge import KnowledgeService
 from .mini_agent import MiniAgentRunner
-from .pi_agent import PiQuotaExceeded
+from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
 from .pi_handoff import build_handoff_brief
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
@@ -815,6 +815,25 @@ class AgentRunner:
                 estimated_prompt_tokens=estimate_tokens(prompt),
                 handoff_brief=handoff_brief,
                 on_event=forward_pi_event,
+                queue_status=status,
+            )
+        except PiConcurrencyBusy as exc:
+            status("pi 并发排队超时", "等待全局 pi 执行槽位超时")
+            return AgentResult(
+                answer=str(exc),
+                citations=[],
+                trace=[
+                    _step(
+                        "pi 并发排队超时",
+                        "全局并发闸门等待超时",
+                        kind="error",
+                        data={"concurrency": exc.decision},
+                    )
+                ],
+                engine="pi-rpc",
+                mode="agent",
+                warnings=["pi 并发已满，请求已优雅拒绝"],
+                meta={"answer_mode": "pi_busy", "concurrency": exc.decision},
             )
         except PiQuotaExceeded as exc:
             status("pi 配额拦截", "本次请求未发送到模型")
