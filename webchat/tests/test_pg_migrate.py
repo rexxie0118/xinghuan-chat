@@ -10,7 +10,13 @@ from unittest.mock import patch
 
 from webchat import repository as repo
 from webchat.db import PgConnection, init_db
-from webchat.pg_migrate import TABLES, _insert_sql, _source_plan, _verify_table, migrate
+from webchat.pg_migrate import (
+    TABLES,
+    _insert_sql,
+    _source_plan,
+    _verify_table,
+    migrate,
+)
 
 
 class PgMigrateTest(unittest.TestCase):
@@ -163,11 +169,47 @@ class PgMigrateTest(unittest.TestCase):
         with patch("webchat.pg_migrate.PgConnection", return_value=fake), patch(
             "webchat.pg_migrate.init_db"
         ):
-            report = migrate(self.db, "postgresql://secret@example/db", mode="skip")
+            report = migrate(
+                self.db, "postgresql://secret@example/db", mode="skip",
+                skip_app_grants=True,
+            )
         self.assertFalse(report["dry_run"])
         self.assertGreaterEqual(report["total_rows"], 3)
         self.assertTrue(any("INSERT INTO users" in sql for sql, _ in fake.sql))
         self.assertIn("users", {item["table"] for item in report["tables"]})
+
+    def test_migration_applies_schema_wide_app_grants(self):
+        class Cursor:
+            rowcount = 1
+
+        class FakeDest:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, _sql, _params=()):
+                return Cursor()
+
+            def close(self):
+                pass
+
+        grants = {"created": False, "role": "xinghuan_app", "statements": 6}
+        with patch("webchat.pg_migrate.PgConnection", return_value=FakeDest()), patch(
+            "webchat.pg_migrate.init_db"
+        ), patch("webchat.pg_migrate.setup_app_role", return_value=grants) as setup:
+            report = migrate(
+                self.db, "postgresql://owner@example/db", mode="skip",
+                app_role="xinghuan_app", owner_role="xinghuan",
+            )
+        setup.assert_called_once_with(
+            setup.call_args.args[0],
+            app_role="xinghuan_app",
+            owner_role="xinghuan",
+            create_password_env=setup.call_args.kwargs["create_password_env"],
+        )
+        self.assertEqual(report["app_grants"], grants)
 
 
 if __name__ == "__main__":

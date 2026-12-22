@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kb.db import connect, init_schema
+from .pg_roles import APP_PASSWORD_ENV, APP_ROLE_ENV, setup_app_role
 
 TABLES = [
     "meta", "documents", "chunks", "chunk_fts", "vectors",
@@ -115,6 +116,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", default="webchat/data")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument(
+        "--app-role",
+        default=os.getenv(APP_ROLE_ENV, "xinghuan_app"),
+        help="runtime PostgreSQL role to grant before KB migration",
+    )
+    parser.add_argument("--owner-role", default="", help="table owner role; defaults to current_user")
+    parser.add_argument(
+        "--app-password-env",
+        default=APP_PASSWORD_ENV,
+        help="environment variable holding a new app-role password (only if the role is missing)",
+    )
+    parser.add_argument(
+        "--skip-app-grants",
+        action="store_true",
+        help="migrate only; do not create/grant the runtime role",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     data_dir = Path(args.data_dir)
@@ -136,6 +153,19 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 conn.close()
     else:
+        app_grants = None
+        if not args.skip_app_grants:
+            admin = connect(Path("unused.sqlite3"), kb_id=next(iter(files)))
+            try:
+                with admin:
+                    app_grants = setup_app_role(
+                        admin,
+                        app_role=args.app_role,
+                        owner_role=args.owner_role,
+                        create_password_env=args.app_password_env,
+                    )
+            finally:
+                admin.close()
         report = {
             kb_id: [r.__dict__ for r in migrate_kb(kb_id, path, verify=args.verify)]
             for kb_id, path in files.items()
@@ -154,6 +184,11 @@ def main(argv: list[str] | None = None) -> int:
                         f"  COPY  {row['table']:<18} source={row['source_rows']} "
                         f"copied={row['copied_rows']} skipped={row['skipped_rows']}"
                     )
+        if app_grants is not None:
+            print(
+                f"GRANT app={app_grants['app_role']} owner={app_grants['owner_role']} "
+                f"database={app_grants['database']} statements={app_grants['statements']}"
+            )
     return 0
 
 

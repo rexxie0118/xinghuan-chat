@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import DB_URL_ENV, PgConnection, init_db
+from .pg_roles import APP_PASSWORD_ENV, APP_ROLE_ENV, setup_app_role
 
 # Foreign-key-safe copy order.
 TABLES: list[tuple[str, str]] = [
@@ -163,6 +164,10 @@ def migrate(
     dry_run: bool = False,
     batch_size: int = 500,
     verify: bool = False,
+    app_role: str = "",
+    owner_role: str = "",
+    app_password_env: str = APP_PASSWORD_ENV,
+    skip_app_grants: bool = False,
 ) -> dict[str, Any]:
     if not sqlite_path.exists():
         raise FileNotFoundError(f"SQLite 数据库不存在：{sqlite_path}")
@@ -193,7 +198,16 @@ def migrate(
     dest = PgConnection(dsn)
     results: list[TableResult] = []
     verification: dict[str, Any] = {}
+    app_grants: dict[str, Any] | None = None
     try:
+        if not skip_app_grants:
+            with dest:
+                app_grants = setup_app_role(
+                    dest,
+                    app_role=app_role,
+                    owner_role=owner_role,
+                    create_password_env=app_password_env,
+                )
         for table, pk, columns, _count in plan:
             rows = _sqlite_rows(src, table)
             copied = 0
@@ -223,6 +237,7 @@ def migrate(
         "dry_run": False,
         "tables": [result.__dict__ for result in results],
         "verification": verification,
+        "app_grants": app_grants,
         "source": str(sqlite_path),
         "total_rows": sum(result.source_rows for result in results),
     }
@@ -235,6 +250,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["upsert", "skip"], default="upsert")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verify", action="store_true", help="check destination counts")
+    parser.add_argument(
+        "--app-role",
+        default=os.getenv(APP_ROLE_ENV, "xinghuan_app"),
+        help="runtime PostgreSQL role to grant during migration",
+    )
+    parser.add_argument("--owner-role", default="", help="table owner role; defaults to current_user")
+    parser.add_argument(
+        "--app-password-env",
+        default=APP_PASSWORD_ENV,
+        help="environment variable holding a new app-role password (only if the role is missing)",
+    )
+    parser.add_argument(
+        "--skip-app-grants",
+        action="store_true",
+        help="migrate only; do not create/grant the runtime role",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     dsn = args.postgres or (os.getenv(DB_URL_ENV) or "").strip()
@@ -245,6 +276,9 @@ def main(argv: list[str] | None = None) -> int:
         report = migrate(
             Path(args.sqlite), dsn or "postgresql://dry-run", mode=args.mode,
             dry_run=args.dry_run, verify=args.verify,
+            app_role=args.app_role, owner_role=args.owner_role,
+            app_password_env=args.app_password_env,
+            skip_app_grants=args.skip_app_grants,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"迁移失败：{type(exc).__name__}: {exc}", file=sys.stderr)
