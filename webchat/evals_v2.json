@@ -1,0 +1,2286 @@
+{
+  "schema_version": 2,
+  "created_at": "2026-12-22T22:50:54.911654+00:00",
+  "generator": "webchat/evals_v2_generate.py",
+  "model": "deepseek-chat",
+  "document_selection": {
+    "corporate_documents": "all",
+    "personal_target": 40,
+    "by_kb": {
+      "product": 6,
+      "engineering": 4,
+      "hr": 4,
+      "common": 3,
+      "personal": 40
+    }
+  },
+  "case_count": 126,
+  "type_counts": {
+    "fact-single": 24,
+    "fact-multi": 23,
+    "aggregate": 22,
+    "temporal": 22,
+    "abstention": 6,
+    "cross-KB": 6,
+    "paraphrase": 23
+  },
+  "cases": [
+    {
+      "id": "common-root-001-fact-single",
+      "kb_id": "common",
+      "type": "fact-single",
+      "query": "星图科技的核心产品是什么？",
+      "source_document": "01-公司简介.md",
+      "expected_document": "01-公司简介",
+      "expected_keywords": [
+        "星图科技",
+        "核心产品",
+        "星环 Chat",
+        "北极星知识库"
+      ],
+      "answer": "星图科技的核心产品是星环 Chat 和北极星知识库。",
+      "evidence": "核心产品是星环 Chat 和北极星知识库",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "common-root-002-fact-single",
+      "kb_id": "common",
+      "type": "fact-single",
+      "query": "星图科技成立于哪一年？",
+      "source_document": "01-公司简介.md",
+      "expected_document": "01-公司简介",
+      "expected_keywords": [
+        "星图科技",
+        "成立",
+        "2021 年"
+      ],
+      "answer": "星图科技成立于 2021 年。",
+      "evidence": "星图科技成立于 2021 年",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "common-root-001-fact-multi",
+      "kb_id": "common",
+      "type": "fact-multi",
+      "query": "公司对数据分级、账号密码和数据传输分别有哪些要求？",
+      "source_document": "02-信息安全规范.md",
+      "expected_document": "02-信息安全规范",
+      "expected_keywords": [
+        "数据分级",
+        "多因素认证",
+        "最小权限",
+        "VPN",
+        "协作工具"
+      ],
+      "answer": "数据分为公开、内部、机密、绝密四级；账号必须开启多因素认证、密码至少12位且不得复用、离开工位锁屏并禁止共享账号；内部数据只能通过公司VPN和审批过的协作工具传输。",
+      "evidence": "公开：可以对外发布的市场材料。内部：员工日常协作数据，不得对外分享。机密：客户数据、源代码、财务数据，只能按最小权限访问。绝密：并购、未公开财报，需要 CEO 审批后才能访问。公司账号必须开启多因素认证。密码至少 12 位，不得在多个系统复用。离开工位必须锁屏，禁止共享账号。内部数据只能通过公司 VPN 和审批过的协作工具传输。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "common-root-001-paraphrase",
+      "kb_id": "common",
+      "type": "paraphrase",
+      "query": "发现数据泄露、钓鱼邮件或账号异常时，员工应在多长时间内上报，且不能做什么？",
+      "source_document": "02-信息安全规范.md",
+      "expected_document": "02-信息安全规范",
+      "expected_keywords": [
+        "1小时",
+        "信息安全团队",
+        "数据泄露",
+        "钓鱼邮件",
+        "删除证据"
+      ],
+      "answer": "要在1小时内报告信息安全团队，不得自行删除证据。",
+      "evidence": "发现数据泄露、钓鱼邮件或账号异常，要在 1 小时内报告信息安全团队，不得自行删除证据。",
+      "paraphrase_of": "遇到数据泄露、钓鱼邮件或账号异常，员工需要多久向谁报告，并且不能采取什么行为？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "common-root-001-aggregate",
+      "kb_id": "common",
+      "type": "aggregate",
+      "query": "RAG 模式、Agent 模式以及知识库分别由哪些要素组成？",
+      "source_document": "03-术语表.md",
+      "expected_document": "03-术语表",
+      "expected_keywords": [
+        "RAG 模式",
+        "Agent 模式",
+        "知识库",
+        "混合检索",
+        "本体图谱"
+      ],
+      "answer": "RAG 模式使用混合检索和引用，Agent 模式额外使用本体图谱和工具轨迹，知识库由文档、分块、实体和关系组成。",
+      "evidence": "RAG 模式 使用 混合检索 和 引用。Agent 模式 额外 使用 本体图谱 和 工具轨迹。知识库 由 文档、分块、实体 和 关系 组成。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "common-root-002-fact-multi",
+      "kb_id": "common",
+      "type": "fact-multi",
+      "query": "Agent 服务依赖哪个服务，又使用哪个服务？",
+      "source_document": "03-术语表.md",
+      "expected_document": "03-术语表",
+      "expected_keywords": [
+        "Agent 服务",
+        "工具服务",
+        "知识库服务"
+      ],
+      "answer": "Agent 服务使用工具服务，并依赖知识库服务。",
+      "evidence": "Agent 服务 使用 工具服务，Agent 服务 依赖 知识库服务。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-001-temporal",
+      "kb_id": "engineering",
+      "type": "temporal",
+      "query": "订单中心从 MySQL 迁移到 TiDB 是在什么时候完成的？",
+      "source_document": "02-系统架构.md",
+      "expected_document": "02-系统架构",
+      "expected_keywords": [
+        "订单中心",
+        "MySQL",
+        "TiDB",
+        "2026-05"
+      ],
+      "answer": "订单中心从 MySQL 迁移到 TiDB 在 2026-05 完成。",
+      "evidence": "订单中心 从 MySQL 迁移到 TiDB，迁移在 2026-05 完成。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-002-aggregate",
+      "kb_id": "engineering",
+      "type": "aggregate",
+      "query": "平台四个核心服务分别依赖哪些存储或中间件？请归纳说明。",
+      "source_document": "02-系统架构.md",
+      "expected_document": "02-系统架构",
+      "expected_keywords": [
+        "Redis",
+        "PostgreSQL",
+        "TiDB",
+        "Kafka",
+        "MinIO"
+      ],
+      "answer": "统一登录服务用 Redis 做会话缓存并依赖 PostgreSQL 存账号；订单中心用 TiDB；支付网关依赖 Kafka 做异步通知；知识库存储服务用 TiDB 存分块与向量、用 MinIO 存原始文档。",
+      "evidence": "统一登录服务 使用 Redis 做会话缓存，依赖 PostgreSQL 存放账号数据；订单中心 从 MySQL 迁移到 TiDB；支付网关 依赖 Kafka 做异步通知；知识库存储服务 使用 TiDB 存放分块与向量，使用 MinIO 存放原始文档。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-002-paraphrase",
+      "kb_id": "engineering",
+      "type": "paraphrase",
+      "query": "发布失败后，值班同学应该先做什么？",
+      "source_document": "03-发布与回滚.md",
+      "expected_document": "03-发布与回滚",
+      "expected_keywords": [
+        "发布失败",
+        "回滚",
+        "上一个稳定版本",
+        "值班群"
+      ],
+      "answer": "先在发布平台回滚到上一个稳定版本，再到值班群同步影响范围和处理人。",
+      "evidence": "发布失败时，值班同学先在发布平台回滚到上一个稳定版本，再到值班群同步影响范围和处理人。",
+      "paraphrase_of": "发布失败时值班同学的第一步处理是什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-002-temporal",
+      "kb_id": "engineering",
+      "type": "temporal",
+      "query": "回滚后需要观察核心接口错误率和 P99 延迟多久？",
+      "source_document": "03-发布与回滚.md",
+      "expected_document": "03-发布与回滚",
+      "expected_keywords": [
+        "回滚",
+        "核心接口错误率",
+        "P99 延迟",
+        "五分钟"
+      ],
+      "answer": "需要观察五分钟。",
+      "evidence": "观察核心接口错误率和 P99 延迟五分钟。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-003-fact-single",
+      "kb_id": "engineering",
+      "type": "fact-single",
+      "query": "收到 P1 告警后，值班同学需要在多长时间内响应？",
+      "source_document": "04-值班与告警.md",
+      "expected_document": "04-值班与告警",
+      "expected_keywords": [
+        "P1",
+        "5 分钟",
+        "响应"
+      ],
+      "answer": "5 分钟内响应。",
+      "evidence": "P1：核心链路不可用、资损或大面积登录失败，5 分钟内响应。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-004-fact-single",
+      "kb_id": "engineering",
+      "type": "fact-single",
+      "query": "值班安排以什么周期轮换，每周什么时候交接？",
+      "source_document": "04-值班与告警.md",
+      "expected_document": "04-值班与告警",
+      "expected_keywords": [
+        "周为单位",
+        "轮换",
+        "周一上午十点",
+        "交接"
+      ],
+      "answer": "值班以周为单位轮换，每周一上午十点交接。",
+      "evidence": "值班以周为单位轮换，每周一上午十点交接。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-003-fact-multi",
+      "kb_id": "engineering",
+      "type": "fact-multi",
+      "query": "研发团队的后端、前端和数据层分别使用哪些主要技术？",
+      "source_document": "05-技术栈与规范.md",
+      "expected_document": "05-技术栈与规范",
+      "expected_keywords": [
+        "Python",
+        "Go",
+        "React",
+        "PostgreSQL",
+        "Kafka"
+      ],
+      "answer": "后端以 Python 和 Go 为主，前端使用 React 与 TypeScript，数据层使用 PostgreSQL、Redis 和 Kafka。",
+      "evidence": "后端以 Python 和 Go 为主，前端使用 React 与 TypeScript，数据层使用 PostgreSQL、Redis 和 Kafka。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "engineering-root-003-paraphrase",
+      "kb_id": "engineering",
+      "type": "paraphrase",
+      "query": "代码合并前需要满足哪些测试和检查要求？",
+      "source_document": "05-技术栈与规范.md",
+      "expected_document": "05-技术栈与规范",
+      "expected_keywords": [
+        "单元测试",
+        "静态检查",
+        "测试覆盖率",
+        "70%"
+      ],
+      "answer": "代码合并前必须通过单元测试和静态检查，核心模块测试覆盖率不得低于 70%。",
+      "evidence": "代码合并前必须通过单元测试和静态检查。核心模块的测试覆盖率不得低于 70%。",
+      "paraphrase_of": "合并代码前必须通过哪些质量门槛？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-003-aggregate",
+      "kb_id": "hr",
+      "type": "aggregate",
+      "query": "正式员工的年假天数如何随司龄变化？未休完的年假可以保留到什么时候？",
+      "source_document": "01-假期与考勤.md",
+      "expected_document": "01-假期与考勤",
+      "expected_keywords": [
+        "年假",
+        "司龄",
+        "10天",
+        "12天",
+        "15天"
+      ],
+      "answer": "入职第一年10天，满三年12天，满五年15天；未休完部分可延至次年3月31日。",
+      "evidence": "入职第一年：10 天。满三年：12 天。满五年：15 天。未休完的部分可以延到次年 3 月 31 日。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-004-fact-multi",
+      "kb_id": "hr",
+      "type": "fact-multi",
+      "query": "连续病假超过3天需要通知谁？请假超过3天又需要谁审批？",
+      "source_document": "01-假期与考勤.md",
+      "expected_document": "01-假期与考勤",
+      "expected_keywords": [
+        "病假",
+        "直属主管",
+        "HRBP",
+        "部门负责人",
+        "审批"
+      ],
+      "answer": "连续病假超过3天需同步直属主管和HRBP；3天以上假期还需部门负责人审批。",
+      "evidence": "连续病假超过 3 天，需要同步直属主管和 HRBP。3 天以上假期还需要部门负责人审批。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-003-temporal",
+      "kb_id": "hr",
+      "type": "temporal",
+      "query": "新员工入职第一天需要完成哪些事项？",
+      "source_document": "02-入职与试用期.md",
+      "expected_document": "02-入职与试用期",
+      "expected_keywords": [
+        "第一天",
+        "领取设备",
+        "开通账号",
+        "信息安全培训"
+      ],
+      "answer": "入职第一天需要领取设备、开通账号并完成信息安全培训。",
+      "evidence": "第一天：领取设备，开通账号，完成信息安全培训。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-004-aggregate",
+      "kb_id": "hr",
+      "type": "aggregate",
+      "query": "新员工试用期目标、转正评审和导师制度分别有哪些安排？",
+      "source_document": "02-入职与试用期.md",
+      "expected_document": "02-入职与试用期",
+      "expected_keywords": [
+        "试用期目标",
+        "转正评审",
+        "导师",
+        "直属主管"
+      ],
+      "answer": "试用期目标由直属主管在入职时确认三项可衡量成果，转正评审在试用期结束前两周启动，每位新员工都会分配一名导师。",
+      "evidence": "试用期目标是入职时由直属主管确认的三项可衡量成果。转正评审在试用期结束前两周启动。每位新员工都会分配一名导师。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-004-paraphrase",
+      "kb_id": "hr",
+      "type": "paraphrase",
+      "query": "员工报销费用时，需要经过哪些审批和复核环节？",
+      "source_document": "03-报销与差旅.md",
+      "expected_document": "03-报销与差旅",
+      "expected_keywords": [
+        "报销单",
+        "直属主管审批",
+        "财务复核",
+        "打款"
+      ],
+      "answer": "员工在财务系统提交报销单并上传发票，直属主管审批，财务复核后打款。",
+      "evidence": "员工在财务系统提交报销单并上传发票，直属主管审批，财务复核后打款。",
+      "paraphrase_of": "报销流程是什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-004-temporal",
+      "kb_id": "hr",
+      "type": "temporal",
+      "query": "员工提交报销单后，财务通常多久打款？",
+      "source_document": "03-报销与差旅.md",
+      "expected_document": "03-报销与差旅",
+      "expected_keywords": [
+        "财务复核",
+        "5 个工作日",
+        "打款"
+      ],
+      "answer": "财务复核后通常在 5 个工作日内打款。",
+      "evidence": "财务复核，通常在 5 个工作日内打款。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-005-fact-single",
+      "kb_id": "hr",
+      "type": "fact-single",
+      "query": "员工每周最多可以申请几天远程办公？",
+      "source_document": "04-远程办公.md",
+      "expected_document": "04-远程办公",
+      "expected_keywords": [
+        "每周",
+        "2 天",
+        "远程办公"
+      ],
+      "answer": "员工每周最多可以申请 2 天远程办公。",
+      "evidence": "其他员工每周最多 2 天",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "hr-root-006-fact-single",
+      "kb_id": "hr",
+      "type": "fact-single",
+      "query": "远程办公的核心工作时间是几点到几点？",
+      "source_document": "04-远程办公.md",
+      "expected_document": "04-远程办公",
+      "expected_keywords": [
+        "核心工作时间",
+        "10:00",
+        "17:00"
+      ],
+      "answer": "核心工作时间是 10:00 到 17:00。",
+      "evidence": "核心工作时间 10:00 到 17:00 必须在线",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-00-导航-005-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "LLM WIKI 的导航首页提供了哪些主题直达入口？",
+      "source_document": "00-导航/导航首页.md",
+      "expected_document": "导航首页",
+      "expected_keywords": [
+        "主题直达",
+        "新手入门",
+        "模型了解",
+        "技术深挖",
+        "动手实践"
+      ],
+      "answer": "导航首页提供新手入门、模型了解、技术深挖和动手实践四个主题直达入口。",
+      "evidence": "按主题直达：新手入门、模型了解、技术深挖、动手实践",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-00-导航-005-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "这个知识库的总入口在哪里？",
+      "source_document": "00-导航/导航首页.md",
+      "expected_document": "导航首页",
+      "expected_keywords": [
+        "导航首页",
+        "总入口",
+        "LLM WIKI"
+      ],
+      "answer": "知识库的总入口是导航首页。",
+      "evidence": "这里是 LLM WIKI 的总入口，所有内容从这里出发。",
+      "paraphrase_of": "LLM WIKI 的总入口是什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-01-基础知识-005-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "预训练、监督微调（SFT）和强化学习对齐（RLHF/RL）三个阶段在数据量、算力开销和类比上分别有什么特点？",
+      "source_document": "01-基础知识/05-预训练与微调.md",
+      "expected_document": "05-预训练与微调",
+      "expected_keywords": [
+        "预训练",
+        "SFT",
+        "RL",
+        "数据量",
+        "算力"
+      ],
+      "answer": "预训练用万亿 token、算力极高，类比读遍整个图书馆；SFT 用十万级数据、算力低，类比看优秀示范对话；RL 持续生成数据、算力中等，类比大量刷题并复盘。",
+      "evidence": "预训练 | 读遍整个图书馆 | 万亿 token | 极高；SFT | 看优秀示范对话 | 十万级 | 低；RL | 大量刷题并复盘 | 持续生成 | 中",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-01-基础知识-006-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "预训练阶段的目标和产物是什么，而 SFT 阶段又用什么数据让模型学会对话格式？",
+      "source_document": "01-基础知识/05-预训练与微调.md",
+      "expected_document": "05-预训练与微调",
+      "expected_keywords": [
+        "预测下一个 token",
+        "Base Model",
+        "对话问答对",
+        "SFT"
+      ],
+      "answer": "预训练的目标是预测下一个 token 并让 val loss 下降，产物是 Base Model；SFT 使用几万到几十万条人工撰写/审核的对话问答对，让模型学会“用户提问→助手回答”的格式与行为模式。",
+      "evidence": "目标：预测下一个 token，让 val loss 下降；产物：Base Model；数据：几万到几十万条人工撰写/审核的「对话问答对」；效果：模型学会\"用户提问 → 助手回答\"的格式与行为模式",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-02-模型中心-005-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "模型中心文档中，规划条目的先后顺序是怎样的？",
+      "source_document": "02-模型中心/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "规划条目",
+        "GPT 系列",
+        "Claude 系列",
+        "开源与闭源模型对比"
+      ],
+      "answer": "规划条目依次为 GPT 系列、Claude 系列、Gemini 系列、Llama 系列、Qwen 系列、DeepSeek 系列、豆包 / Doubao 系列、开源与闭源模型对比。",
+      "evidence": "规划条目 - [ ] GPT 系列（OpenAI） - [ ] Claude 系列（Anthropic） - [ ] Gemini 系列（Google） - [ ] Llama 系列（Meta） - [ ] Qwen 系列（阿里通义） - [ ] DeepSeek 系列（深度求索） - [ ] 豆包 / Doubao 系列（字节跳动） - [ ] 开源与闭源模型对比",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-02-模型中心-006-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "模型中心文档对模型笔记的编写和对比类笔记的放置分别有什么建议？",
+      "source_document": "02-模型中心/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "单独一篇笔记",
+        "实测体验",
+        "对比类笔记",
+        "模块末尾"
+      ],
+      "answer": "建议每个模型单独一篇笔记记录实测体验，对比类笔记放在模块末尾便于横向查阅。",
+      "evidence": "每个模型单独一篇笔记，记录实测体验；对比类笔记放在模块末尾，便于横向查阅",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-03-核心技术-006-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "在决定是否微调模型之前，通常应该先尝试哪些替代方案？",
+      "source_document": "03-核心技术/01-微调 Fine-tuning.md",
+      "expected_document": "01-微调 Fine-tuning",
+      "expected_keywords": [
+        "提示工程",
+        "RAG",
+        "少样本示例",
+        "先别微调"
+      ],
+      "answer": "先尝试优秀的提示工程、RAG（外挂检索），以及用最强现有模型加少样本示例。",
+      "evidence": "绝大多数需求应该先尝试：1. 优秀的提示工程 2. RAG（外挂检索） 3. 用最强的现有模型 + 少样本示例",
+      "paraphrase_of": "什么时候不该急着微调，应该先试什么办法？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-03-核心技术-006-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "nanochat 的 SFT 在预训练之后处于什么阶段，之后还可以接什么训练？",
+      "source_document": "03-核心技术/01-微调 Fine-tuning.md",
+      "expected_document": "01-微调 Fine-tuning",
+      "expected_keywords": [
+        "SFT",
+        "流水线",
+        "RL 阶段",
+        "可验证奖励"
+      ],
+      "answer": "SFT 是流水线的标准一环，之后可选接 RL 阶段，用可验证奖励继续提升推理。",
+      "evidence": "nanochat 把 SFT 做成了流水线的标准一环……之后可选接 RL 阶段，用可验证奖励（数学题正确性）继续提升推理",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-04-应用实践-007-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "文档中“应用实践”部分规划了哪些条目？",
+      "source_document": "04-应用实践/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "规划条目",
+        "知识库问答系统",
+        "自动化工作流",
+        "提示词案例库",
+        "行业应用案例"
+      ],
+      "answer": "规划条目包括知识库问答系统、代码生成与辅助编程、自动化工作流、内容创作、提示词案例库、客服与对话机器人、数据处理与结构化提取、行业应用案例。",
+      "evidence": "规划条目：知识库问答系统、代码生成与辅助编程、自动化工作流、内容创作（写作 / 营销 / 视频脚本）、提示词案例库、客服与对话机器人、数据处理与结构化提取、行业应用案例（金融 / 法律 / 教育等）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-04-应用实践-008-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "每个案例建议记录哪些内容？",
+      "source_document": "04-应用实践/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "案例记录",
+        "需求",
+        "方案",
+        "效果",
+        "踩坑"
+      ],
+      "answer": "每个案例建议记录需求、方案、效果和踩坑。",
+      "evidence": "每个案例记录：需求 → 方案 → 效果 → 踩坑",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-05-工具与框架-007-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "Karpathy 工具链中，micrograd、minGPT 和 nanochat 各自的一句话定位是什么？",
+      "source_document": "05-工具与框架/01-Karpathy 工具链全景.md",
+      "expected_document": "01-Karpathy 工具链全景",
+      "expected_keywords": [
+        "micrograd",
+        "minGPT",
+        "nanochat",
+        "反向传播",
+        "旗舰"
+      ],
+      "answer": "micrograd 是理解反向传播的最小内核，minGPT 是「读得懂的 GPT」开山之作，nanochat 是全流程 ChatGPT 级流水线且为当前旗舰。",
+      "evidence": "micrograd：理解反向传播的最小内核；minGPT：「读得懂的 GPT」开山之作；nanochat：全流程 ChatGPT 级流水线，⭐ 55k+，当前旗舰",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-05-工具与框架-007-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "nanochat 用哪个单一参数控制模型规模，并据此自动推算其余超参数？",
+      "source_document": "05-工具与框架/01-Karpathy 工具链全景.md",
+      "expected_document": "01-Karpathy 工具链全景",
+      "expected_keywords": [
+        "--depth",
+        "层数",
+        "超参",
+        "计算最优"
+      ],
+      "answer": "nanochat 用 --depth（层数）这一个旋钮决定一切，其余超参自动计算为计算最优。",
+      "evidence": "一个旋钮：--depth（层数）决定一切，其余超参自动计算为计算最优",
+      "paraphrase_of": "nanochat 的「一个旋钮」指的是什么参数？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-06-学习路线-007-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "这份学习路线规划中，哪些条目已经完成，哪些还没有完成？",
+      "source_document": "06-学习路线/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "已完成",
+        "未完成",
+        "Karpathy",
+        "推荐论文",
+        "官方文档"
+      ],
+      "answer": "已完成的是 Karpathy 学习路线图和 nn-zero-to-hero 学习资源；未完成的是推荐论文、推荐书籍、值得关注的博主/公众号/社区、官方文档与 API 参考。",
+      "evidence": "[x] [[01-Karpathy 学习路线图]]（入门 → 进阶 → 专家）；[x] [[02-nn-zero-to-hero 学习资源]]（Karpathy 视频课程）；[ ] 推荐论文（Transformer 等里程碑论文）；[ ] 推荐书籍；[ ] 值得关注的博主 / 公众号 / 社区；[ ] 官方文档与 API 参考",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-06-学习路线-008-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "学习路线文档对路线图和资源条目分别给出了什么使用建议？",
+      "source_document": "06-学习路线/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "路线图",
+        "定期更新",
+        "已完成进度",
+        "资源条目",
+        "推荐理由"
+      ],
+      "answer": "路线图要定期更新并标注已完成进度，资源条目建议附上链接与一句推荐理由。",
+      "evidence": "路线图定期更新，标注已完成进度；资源条目建议附上链接与一句推荐理由",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-08-项目实践-007-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "在项目实践规划中，哪个项目已经完成，并且是在其他待办项目之后列出的？",
+      "source_document": "08-项目实践/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "复现 GPT-2 实战",
+        "nanochat Speedrun",
+        "已完成",
+        "项目实践"
+      ],
+      "answer": "复现 GPT-2 实战（nanochat Speedrun，含流程与低配方案）已经完成。",
+      "evidence": "[x] [[01-复现 GPT-2 实战]]（nanochat Speedrun，含流程与低配方案）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-08-项目实践-008-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "项目实践规划中，待办项目有哪些，已完成项目是哪一个？",
+      "source_document": "08-项目实践/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "待办项目",
+        "已完成",
+        "LLM 应用",
+        "Ollama",
+        "复现 GPT-2"
+      ],
+      "answer": "待办项目包括第一个 LLM 应用、本地部署 Ollama、个人知识库问答系统、提示词工程实战案例、Agent 自动化工作流和微调小模型；已完成的是复现 GPT-2 实战。",
+      "evidence": "- [ ] 第一个 LLM 应用：API 调用 Hello World；- [ ] 本地部署 Ollama + 模型；- [ ] 搭建个人知识库问答系统；- [ ] 提示词工程实战案例；- [ ] Agent 自动化工作流；- [ ] 微调一个小模型；- [x] [[01-复现 GPT-2 实战]]",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-008-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "面试官问 AI Coding 时，真正想确认候选人做了哪些关键工作？",
+      "source_document": "Agent 面试 WIKI/01-面试题/02-AI Coding.md",
+      "expected_document": "02-AI Coding",
+      "expected_keywords": [
+        "定方案",
+        "拆任务",
+        "看 diff",
+        "技术负责人"
+      ],
+      "answer": "真正想确认候选人是否定方案、拆任务、看 diff，也就是当技术负责人而不是只让 AI 写代码。",
+      "evidence": "你定方案、拆任务、看 diff，它负责敲。面试官问工具，其实是在问这三件事你做了没有。",
+      "paraphrase_of": "AI Coding 面试里，问平时用什么工具，实际是在考察候选人承担了哪些职责？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-008-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "AI Coding 的流程中，人确认方案之后、提交 PR 之前，任务和验证按什么先后顺序推进？",
+      "source_document": "Agent 面试 WIKI/01-面试题/02-AI Coding.md",
+      "expected_document": "02-AI Coding",
+      "expected_keywords": [
+        "确认方案",
+        "拆小任务",
+        "跑测试",
+        "看 diff",
+        "提交 PR"
+      ],
+      "answer": "人确认方案后先拆小任务，再由 AI 写代码并跑测试，测试通过后由人看 diff，最后提交 PR 或走 CI。",
+      "evidence": "人确认方案 → 拆小任务 → AI 写 + 跑测试 → 测试过了? → 人看 diff → 提交 PR / CI",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-009-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "三角色 Harness 中，evaluator 说「过」之前，generator 被规定不能做什么？",
+      "source_document": "Agent 面试 WIKI/01-面试题/04-Agent 评测.md",
+      "expected_document": "04-Agent 评测",
+      "expected_keywords": [
+        "evaluator",
+        "generator",
+        "下一个 sprint",
+        "三角色 Harness"
+      ],
+      "answer": "generator 不许进下一个 sprint。",
+      "evidence": "evaluator 说「过」之前，generator 不许进下一个 sprint。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-010-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "文档说，36 道题在 50% 附近时，置信区间大约是多少个百分点？",
+      "source_document": "Agent 面试 WIKI/01-面试题/04-Agent 评测.md",
+      "expected_document": "04-Agent 评测",
+      "expected_keywords": [
+        "36 道题",
+        "50%",
+        "±16 个百分点",
+        "置信区间"
+      ],
+      "answer": "约 ±16 个百分点。",
+      "evidence": "36 道题在 50% 附近区间约 ±16 个百分点",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-009-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "RAG 的离线链路和在线链路分别包含哪些环节？",
+      "source_document": "Agent 面试 WIKI/02-概念/RAG.md",
+      "expected_document": "RAG",
+      "expected_keywords": [
+        "离线",
+        "在线",
+        "切分",
+        "向量化",
+        "重排"
+      ],
+      "answer": "离线链路包括解析、切分、向量化和索引；在线链路包括改写、召回、融合、重排和生成。",
+      "evidence": "离线（解析/切分/向量化/索引）与在线（改写/召回/融合/重排/生成）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-009-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "RAG 中融合、重排和引用各自主要解决什么问题？",
+      "source_document": "Agent 面试 WIKI/02-概念/RAG.md",
+      "expected_document": "RAG",
+      "expected_keywords": [
+        "融合",
+        "重排",
+        "引用",
+        "分数不可比",
+        "精度"
+      ],
+      "answer": "融合解决分数不可比，重排解决精度，引用解决可信。",
+      "evidence": "融合解决分数不可比，重排解决精度，引用解决可信",
+      "paraphrase_of": "在 RAG 里，融合、重排和引用分别对应解决哪类问题？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-009-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "这篇文档把概念和术语分成哪两个粒度？各有多少条？",
+      "source_document": "Agent 面试 WIKI/02-概念/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "概念",
+        "术语",
+        "18 条",
+        "38 条"
+      ],
+      "answer": "概念 18 条，术语 38 条。",
+      "evidence": "概念（18 条，一整块能力）与术语（38 条，一个具体的词）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-010-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "文档中“检索与生成”和“质量与安全”两个分组分别包含哪些概念？",
+      "source_document": "Agent 面试 WIKI/02-概念/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "检索与生成",
+        "质量与安全",
+        "RAG",
+        "Safety Guardrails",
+        "评测"
+      ],
+      "answer": "检索与生成包含 RAG、检索与重排、幻觉；质量与安全包含 Responsible AI、Safety Guardrails、评测、裁判与验证、沙箱与权限。",
+      "evidence": "检索与生成：RAG、检索与重排、幻觉；质量与安全：Responsible AI、Safety Guardrails、评测、裁判与验证、沙箱与权限",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-009-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "在裁判与验证的三角色结构中，评估方在生成之后应该做什么？",
+      "source_document": "Agent 面试 WIKI/02-概念/裁判与验证.md",
+      "expected_document": "裁判与验证",
+      "expected_keywords": [
+        "三角色",
+        "评估方",
+        "只列 bug",
+        "不修"
+      ],
+      "answer": "评估方只列 bug 不修。",
+      "evidence": "三角色结构：规划、生成、评估；评估方只列 bug 不修",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-010-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "裁判与验证中，证据强弱如何排序，以及为什么不能让同一个 agent 既干活又打分？",
+      "source_document": "Agent 面试 WIKI/02-概念/裁判与验证.md",
+      "expected_document": "裁判与验证",
+      "expected_keywords": [
+        "证据强弱",
+        "确定性",
+        "自评",
+        "同一个 agent",
+        "报成功"
+      ],
+      "answer": "证据强弱为确定性 > 可观测轨迹 > 独立评审 > 自评；同一个 agent 既干活又打分几乎总报成功。",
+      "evidence": "证据有强弱：确定性 > 可观测轨迹 > 独立评审 > 自评；让同一个 agent 既干活又打分，它几乎总报成功",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-010-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "钩子是什么？它在什么时机执行？",
+      "source_document": "Agent 面试 WIKI/02-概念/钩子.md",
+      "expected_document": "钩子",
+      "expected_keywords": [
+        "钩子",
+        "固定时机",
+        "自动执行",
+        "硬约束"
+      ],
+      "answer": "钩子是在固定时机自动执行的命令，用来做必须执行的硬约束。",
+      "evidence": "在固定时机自动执行的命令，用来做「必须执行」的硬约束。",
+      "paraphrase_of": "钩子指的是什么，它会在什么时候自动运行？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-Agent-面试-WIKI-010-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "钩子是在固定时机自动执行，还是需要手动触发？",
+      "source_document": "Agent 面试 WIKI/02-概念/钩子.md",
+      "expected_document": "钩子",
+      "expected_keywords": [
+        "钩子",
+        "固定时机",
+        "自动执行"
+      ],
+      "answer": "钩子是在固定时机自动执行的命令。",
+      "evidence": "在固定时机自动执行的命令",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-011-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "“洋务运动”这一名称最早见于哪一年、哪部著作？",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-04.md",
+      "expected_document": "历史Wiki每日延展·2026-12-04",
+      "expected_keywords": [
+        "洋务运动",
+        "1938年",
+        "何干之",
+        "中国启蒙运动史"
+      ],
+      "answer": "“洋务运动”一词迟至1938年何干之《中国启蒙运动史》始见。",
+      "evidence": "「洋务运动」一词迟至 1938 年何干之《中国启蒙运动史》始见",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-012-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "明代票拟制度是在哪位皇帝在位时成为定制的？",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-04.md",
+      "expected_document": "历史Wiki每日延展·2026-12-04",
+      "expected_keywords": [
+        "正统九年",
+        "太皇太后张氏",
+        "条旨",
+        "票拟",
+        "定制"
+      ],
+      "answer": "正统九年幼帝即位后，太皇太后张氏令内阁专掌条旨，票拟始成定制。",
+      "evidence": "正统九年幼帝（九岁）即位，太皇太后张氏不便面议，令内阁专掌条旨，票拟始成定制",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-011-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "元代帝师制度与两宋理学正统化在时间节点上有何不同？请分别说明元代帝师封授的关键年份和理学成为科场定本的年份。",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-06.md",
+      "expected_document": "历史Wiki每日延展·2026-12-06",
+      "expected_keywords": [
+        "八思巴",
+        "帝师",
+        "1313",
+        "皇庆二年",
+        "朱氏章句集注"
+      ],
+      "answer": "元代1260年忽必烈命八思巴为国师、1270年晋帝师；理学成为科场定本在1313年元代皇庆二年科举诏定《四书》用朱氏章句集注，1315年首科。",
+      "evidence": "1260 年忽必烈命八思巴为国师……1270 年晋帝师、大宝法王；1313 元代皇庆二年科举诏定《四书》「用朱氏章句集注」，1315 首科",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-011-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "五代雕版印刷国家化的核心是什么？",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-06.md",
+      "expected_document": "历史Wiki每日延展·2026-12-06",
+      "expected_keywords": [
+        "文本标准化",
+        "敕本",
+        "杂本交错",
+        "雕版印刷"
+      ],
+      "answer": "国家化的核心是文本标准化，即规定诸色人等写经书须依所印敕本、不得更使杂本交错，而非技术本身。",
+      "evidence": "国家化的核心是文本标准化，不是技术本身；「诸色人等要写经书，并须依所印敕本，不得更使杂本交错」",
+      "paraphrase_of": "五代时期雕版印刷被国家接管，关键不在于发明印刷技术，而在于什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-011-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "文档中武则天杀女案与李弘之死两处考据，在史料层累和最终判定上有什么共同点？",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-17.md",
+      "expected_document": "历史Wiki每日延展·2026-12-17",
+      "expected_keywords": [
+        "杀女案",
+        "李弘之死",
+        "史料层累",
+        "暴卒可考",
+        "病死"
+      ],
+      "answer": "两案都呈现史料愈晚细节愈备的层累特征，且本库均判定为后世叙事层或病死，而非武后所杀。",
+      "evidence": "杀女案：《唐会要》最早只记「昭仪所生女暴卒」→《旧唐书》正文不载→《新唐书》「潜毙儿衾下」→《资治通鉴》「潜扼杀之」；本库标「暴卒可考、杀女为后世叙事层」。李弘之死：柳芳《唐历》「不以寿终」最早含蓄→《新唐书》始有鸩杀说；孟彦弘据其痨瘵病史断为病死。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-012-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "采石之战中虞允文奏札、赵甡之《中兴遗史》与《金史·乌延蒲卢浑传》对歼敌数字的记载分别是什么？",
+      "source_document": "中国历史地理 WIKI/01-历史主线/历史Wiki每日延展·2026-12-17.md",
+      "expected_document": "历史Wiki每日延展·2026-12-17",
+      "expected_keywords": [
+        "虞允文奏札",
+        "中兴遗史",
+        "乌延蒲卢浑传",
+        "歼敌数字",
+        "战果三口径"
+      ],
+      "answer": "虞允文奏札记歼敌二千七百、焚舟三百；赵甡之《中兴遗史》实地核算为五百至六百；《金史·乌延蒲卢浑传》记猛安二人、部下二百余。",
+      "evidence": "虞允文奏札（歼敌二千七百、焚舟三百）／赵甡之《中兴遗史》实地核算（五百至六百）／《金史·乌延蒲卢浑传》（猛安二人、部下二百余）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-011-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "宋蒙襄阳围城战发生在哪几年？",
+      "source_document": "中国历史地理 WIKI/04-地理志/荆楚·两湖.md",
+      "expected_document": "荆楚·两湖",
+      "expected_keywords": [
+        "宋蒙",
+        "襄阳",
+        "1267",
+        "1273",
+        "六年围城"
+      ],
+      "answer": "宋蒙襄阳围城战发生在1267年至1273年。",
+      "evidence": "六年围城（宋蒙 1267–1273）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-012-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "两湖的襄阳、江陵、武昌三个支点分别承担什么战略角色？",
+      "source_document": "中国历史地理 WIKI/04-地理志/荆楚·两湖.md",
+      "expected_document": "荆楚·两湖",
+      "expected_keywords": [
+        "襄阳",
+        "江陵",
+        "武昌",
+        "北门",
+        "中腰"
+      ],
+      "answer": "襄阳守北门、江陵控中腰、武昌锁东口。",
+      "evidence": "襄阳守北门、江陵控中腰、武昌锁东口——三城在手的政权才守得住两湖",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-012-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "辽东郡最初是由哪个政权设立的，秦朝后来如何处理？",
+      "source_document": "中国历史地理 WIKI/04-地理志/辽东.md",
+      "expected_document": "辽东",
+      "expected_keywords": [
+        "燕昭王",
+        "秦开",
+        "辽东郡",
+        "秦沿袭"
+      ],
+      "answer": "辽东郡由燕昭王时燕将秦开却东胡后设置，秦灭燕后沿袭燕制，并非秦始置。",
+      "evidence": "燕昭王二十八至三十三年（约前284—前279）燕将秦开却东胡、\"拒箕子朝鲜\"，置辽东郡并置襄平县——始置者是燕，不是秦；前222 秦灭燕、前221 分三十六郡时沿袭燕制",
+      "paraphrase_of": "辽东郡是燕国还是秦国始置的？秦统一后是否沿用了这一建置？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-012-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "从燕置辽东郡到后金并入，辽东经历了哪些主要政权或建置阶段？请按时间先后概括。",
+      "source_document": "中国历史地理 WIKI/04-地理志/辽东.md",
+      "expected_document": "辽东",
+      "expected_keywords": [
+        "燕置郡",
+        "公孙氏割据",
+        "高句丽",
+        "辽东都司",
+        "后金并入"
+      ],
+      "answer": "辽东大致经历燕置郡、秦汉郡县、公孙氏割据、高句丽占据、唐安东都护府、辽金元建置、明辽东都司，至后金并入的先后阶段。",
+      "evidence": "燕置郡（前4世纪）→秦汉郡县→公孙氏割据（189—238）→高句丽占据与概念扩张（404 起）→唐安东都护府→辽金东京道／元辽阳行省→明辽东都司→后金并入（1621—1642）→清盛京将军",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-013-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "郑国渠的渠首位于哪里？",
+      "source_document": "中国历史地理 WIKI/04-地理志/郑国渠.md",
+      "expected_document": "郑国渠",
+      "expected_keywords": [
+        "郑国渠",
+        "渠首",
+        "瓠口",
+        "泾阳"
+      ],
+      "answer": "泾水出山口“瓠口”（今陕西泾阳西北，仲山西麓谷口一带）。",
+      "evidence": "渠首 | 泾水出山口\"瓠口\"（今陕西泾阳西北，仲山西麓谷口一带）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-014-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "郑国渠是哪一年开始修建的？",
+      "source_document": "中国历史地理 WIKI/04-地理志/郑国渠.md",
+      "expected_document": "郑国渠",
+      "expected_keywords": [
+        "郑国渠",
+        "始建",
+        "前246",
+        "秦王政元年"
+      ],
+      "answer": "前246年（秦王政元年）。",
+      "evidence": "始建 | 前 246（秦王政元年，《史记·河渠书》系年）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-013-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "都江堰和灵渠分别由谁主持修建，各自位于今天的什么地方？",
+      "source_document": "中国历史地理 WIKI/04-地理志/都江堰与灵渠.md",
+      "expected_document": "都江堰与灵渠",
+      "expected_keywords": [
+        "李冰",
+        "监禄",
+        "都江堰市",
+        "兴安县"
+      ],
+      "answer": "都江堰由秦蜀守李冰主持，位于今四川都江堰市；灵渠由秦监禄（后世称史禄）主持，位于今广西桂林市兴安县。",
+      "evidence": "都江堰：岷江出山口，今四川都江堰市……秦蜀守李冰主持；灵渠：湘桂走廊，今广西桂林市兴安县；秦监禄（后世称史禄）主持",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-013-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "灵渠最初开凿的首要用途是什么？",
+      "source_document": "中国历史地理 WIKI/04-地理志/都江堰与灵渠.md",
+      "expected_document": "都江堰与灵渠",
+      "expected_keywords": [
+        "灵渠",
+        "军事运输",
+        "运粮",
+        "运兵"
+      ],
+      "answer": "灵渠首要用于军事运输，即运粮、运兵。",
+      "evidence": "灵渠首要为军事运输（运粮、运兵），兼顾后世商旅",
+      "paraphrase_of": "秦人开凿灵渠最初主要是为了什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-013-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "陕西的“四塞之国”具体指哪四座关隘？它们分别位于哪个方向？",
+      "source_document": "中国历史地理 WIKI/04-地理志/陕西.md",
+      "expected_document": "陕西",
+      "expected_keywords": [
+        "四塞之国",
+        "函谷关",
+        "大散关",
+        "武关",
+        "萧关"
+      ],
+      "answer": "东为函谷关（后为潼关）、西为大散关、南为武关、北为萧关。",
+      "evidence": "东函谷/潼关、西大散关、南武关、北萧关（《史记》“四塞以为国”）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-014-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "结合“关键关隘要地”和“地缘解读”，说明关中为何能“得关中者得天下”，并指出唐以后长安衰落的两项原因。",
+      "source_document": "中国历史地理 WIKI/04-地理志/陕西.md",
+      "expected_document": "陕西",
+      "expected_keywords": [
+        "得关中者得天下",
+        "四塞可守",
+        "生态透支",
+        "漕运极限",
+        "经济重心南移"
+      ],
+      "answer": "关中居高临下、四塞可守且粮兵兼备，故“得关中者得天下”；唐后长安衰落因生态透支导致粮食不能自给，以及漕运受三门峡砥柱之险限制、经济重心南移。",
+      "evidence": "居高临下……四塞可守……粮+兵组合；生态透支……粮食不能自给；漕运极限：三门峡砥柱之险",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-013-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "敦煌莫高窟是在哪个朝代、哪一年开始开凿的？",
+      "source_document": "中国历史地理 WIKI/08-文化史/绘画.md",
+      "expected_document": "绘画",
+      "expected_keywords": [
+        "敦煌莫高窟",
+        "前秦",
+        "366年"
+      ],
+      "answer": "敦煌莫高窟于前秦366年开凿。",
+      "evidence": "敦煌莫高窟开凿（前秦 366 年）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-014-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "从先秦到明清，中国绘画在哪些时期出现了帛画、山水画和文人画？",
+      "source_document": "中国历史地理 WIKI/08-文化史/绘画.md",
+      "expected_document": "绘画",
+      "expected_keywords": [
+        "帛画",
+        "山水画",
+        "文人画",
+        "先秦",
+        "元代"
+      ],
+      "answer": "帛画见于先秦和秦汉，山水画萌芽于魏晋南北朝、成熟于隋唐，文人画成熟于元代。",
+      "evidence": "战国帛画《人物龙凤图》；长沙马王堆 T 形帛画；山水画萌芽：宗炳《画山水序》；展子虔《游春图》——现存最早山水卷轴；元：文人画成熟",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-014-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "齐桓公北伐孤竹时，管仲用什么办法让迷路的军队重新找到道路？",
+      "source_document": "中国历史地理 WIKI/14-典故库/春秋-05-老马识途.md",
+      "expected_document": "春秋-05-老马识途",
+      "expected_keywords": [
+        "老马",
+        "管仲",
+        "放老马",
+        "得道"
+      ],
+      "answer": "放开老马，让部队跟着老马走，于是找到了路。",
+      "evidence": "乃放老马而随之，遂得道。",
+      "paraphrase_of": "管仲是如何借助老马帮助齐军走出迷途的？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-014-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "齐桓公伐孤竹的军队是什么季节出发、什么季节返回，归途为何会迷路？",
+      "source_document": "中国历史地理 WIKI/14-典故库/春秋-05-老马识途.md",
+      "expected_document": "春秋-05-老马识途",
+      "expected_keywords": [
+        "春往冬反",
+        "迷惑失道",
+        "孤竹",
+        "齐桓公"
+      ],
+      "answer": "春天出发、冬天返回，因去时与归时地貌不同而迷失道路。",
+      "evidence": "春往冬反，迷惑失道",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-015-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "宋襄公在泓水之战中坚持不攻击什么样的敌军？",
+      "source_document": "中国历史地理 WIKI/14-典故库/春秋-10-宋襄之仁.md",
+      "expected_document": "春秋-10-宋襄之仁",
+      "expected_keywords": [
+        "不鼓不成列",
+        "未列阵",
+        "宋襄公",
+        "泓水之战"
+      ],
+      "answer": "不击鼓进攻未列阵的敌人。",
+      "evidence": "不鼓不成列",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-中国历史地理-WIKI-016-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "泓水之战发生在哪一年？",
+      "source_document": "中国历史地理 WIKI/14-典故库/春秋-10-宋襄之仁.md",
+      "expected_document": "春秋-10-宋襄之仁",
+      "expected_keywords": [
+        "前638年",
+        "泓水之战",
+        "时间"
+      ],
+      "answer": "前638年。",
+      "evidence": "时间：前638年（泓水之战）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-015-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "系统思维的核心要点包括哪些方面？",
+      "source_document": "思维模型 WIKI/01-基础思维模型/系统思维.md",
+      "expected_document": "系统思维",
+      "expected_keywords": [
+        "整体性",
+        "关联性",
+        "动态性",
+        "涌现"
+      ],
+      "answer": "包括整体性、关联性、动态性和涌现四个方面。",
+      "evidence": "整体性：系统大于部分之和，局部最优 ≠ 整体最优；关联性：关注要素之间的关系、反馈回路；动态性：系统随时间演化，存在延迟、路径依赖；涌现：整体行为可能无法从单个部分预测",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-015-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "系统思维强调从什么层面看问题，而不是只看孤立局部？",
+      "source_document": "思维模型 WIKI/01-基础思维模型/系统思维.md",
+      "expected_document": "系统思维",
+      "expected_keywords": [
+        "系统层面",
+        "孤立局部",
+        "整体"
+      ],
+      "answer": "从系统层面而非孤立局部看问题。",
+      "evidence": "把对象看作一个由相互关联、相互影响的部分组成的整体，从系统层面而非孤立局部看问题。",
+      "paraphrase_of": "系统思维的核心视角是什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-015-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "看板方法的核心要点有哪些？",
+      "source_document": "思维模型 WIKI/03-管理执行工具/看板方法（Kanban）.md",
+      "expected_document": "看板方法（Kanban）",
+      "expected_keywords": [
+        "可视化工作流",
+        "限制在制品",
+        "暴露瓶颈",
+        "持续流动"
+      ],
+      "answer": "可视化工作流、限制在制品（WIP）、暴露瓶颈、持续流动。",
+      "evidence": "可视化工作流；限制在制品（WIP）；暴露瓶颈；持续流动",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-016-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "看板方法的使用步骤中，建立看板列之后要做什么，以及如何设定在制品上限？",
+      "source_document": "思维模型 WIKI/03-管理执行工具/看板方法（Kanban）.md",
+      "expected_document": "看板方法（Kanban）",
+      "expected_keywords": [
+        "建立看板列",
+        "任务写成卡片",
+        "WIP 上限"
+      ],
+      "answer": "建立看板列后把任务写成卡片，然后设定 WIP 上限。",
+      "evidence": "1. 建立看板列（待办/进行/完成） 2. 把任务写成卡片 3. 设定 WIP 上限",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-015-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "沟通协作模型文档中，哪些条目是后来补充的？",
+      "source_document": "思维模型 WIKI/04-沟通协作模型/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "补充",
+        "DISC行为风格",
+        "STAR法则",
+        "塔克曼团队发展阶段"
+      ],
+      "answer": "DISC行为风格、STAR法则和塔克曼团队发展阶段是后来补充的条目。",
+      "evidence": "[[DISC行为风格]]（补充）、[[STAR法则]]（补充）、[[塔克曼团队发展阶段]]（补充）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-016-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "根据文档的使用建议，写报告或汇报、开会发散、协作分工不清、沟通不畅分别该用什么模型？",
+      "source_document": "思维模型 WIKI/04-沟通协作模型/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "金字塔原理",
+        "六顶思考帽",
+        "RACI",
+        "乔哈里视窗"
+      ],
+      "answer": "写报告或汇报用金字塔原理，开会发散用六顶思考帽，协作分工不清用RACI，沟通不畅回到乔哈里视窗。",
+      "evidence": "写报告/汇报用金字塔原理，开会发散用六顶思考帽；协作分工不清时用 RACI，沟通不畅时回到乔哈里视窗",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-016-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "这篇维度索引页面依赖哪个插件才能正常渲染查询块？",
+      "source_document": "思维模型 WIKI/10-维度索引/索引首页.md",
+      "expected_document": "索引首页",
+      "expected_keywords": [
+        "Dataview",
+        "插件",
+        "渲染",
+        "查询块"
+      ],
+      "answer": "需要安装并启用 Dataview 插件。",
+      "evidence": "本页使用 Dataview 插件动态聚合。请先在 Obsidian「设置 → 第三方插件 → 社区插件」中安装并启用 Dataview",
+      "paraphrase_of": "维度索引页面的动态聚合查询块需要什么插件支持？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-016-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "新增模型笔记时，按文档说明应先做什么，再填写哪些元数据？",
+      "source_document": "思维模型 WIKI/10-维度索引/索引首页.md",
+      "expected_document": "索引首页",
+      "expected_keywords": [
+        "新增模型",
+        "模板",
+        "笔记开头",
+        "YAML 元数据"
+      ],
+      "answer": "先把模板复制到笔记开头，再填写 tags、来源、复杂度等 YAML 元数据。",
+      "evidence": "新增模型时，复制以下模板到笔记开头",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-017-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "待办清单中，哪个工具配置项已经完成？",
+      "source_document": "思维模型 WIKI/待办清单.md",
+      "expected_document": "待办清单",
+      "expected_keywords": [
+        "Dataview",
+        "插件",
+        "工具配置",
+        "已完成"
+      ],
+      "answer": "安装 Dataview 插件。",
+      "evidence": "[x] **安装 Dataview 插件**",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-思维模型-WIKI-018-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "待办清单要求为多少个模型笔记填写「个人体会」？",
+      "source_document": "思维模型 WIKI/待办清单.md",
+      "expected_document": "待办清单",
+      "expected_keywords": [
+        "个人体会",
+        "75 个",
+        "模型笔记",
+        "待补充"
+      ],
+      "answer": "75 个模型笔记。",
+      "evidence": "75 个模型笔记都留了「个人体会：待补充」",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-摄入流程-017-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "LLM WIKI 摄入流程的七步管道依次包括哪些步骤？",
+      "source_document": "摄入流程/README.md",
+      "expected_document": "README",
+      "expected_keywords": [
+        "七步管道",
+        "路由分类",
+        "知识提取",
+        "生成frontmatter",
+        "归档日志"
+      ],
+      "answer": "七步管道依次为：①路由分类、②知识提取、③生成frontmatter、④校验、⑤命名写入、⑥登记index、⑦归档日志。",
+      "evidence": "原始内容 → ①路由分类 → ②知识提取 → ③生成frontmatter → ④校验 → ⑤命名写入 → ⑥登记index → ⑦归档日志",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-摄入流程-017-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "如果一篇内容没有命中任何模块的 keywords，按 schema 会默认归到哪个模块？",
+      "source_document": "摄入流程/README.md",
+      "expected_document": "README",
+      "expected_keywords": [
+        "keywords",
+        "默认",
+        "07-个人笔记",
+        "路由"
+      ],
+      "answer": "无命中时默认路由到 07-个人笔记。",
+      "evidence": "keywords 命中即路由，无命中默认 07-个人笔记",
+      "paraphrase_of": "内容未匹配任何模块关键词时，默认进入哪个模块？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-旅行-WIKI-017-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "这篇地理志文档涵盖哪些主题内容？",
+      "source_document": "旅行 WIKI/03-地理志/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "地形地貌",
+        "气候特征",
+        "自然景观",
+        "山川河流"
+      ],
+      "answer": "涵盖地形地貌、气候特征、自然景观、山川河流四类主题。",
+      "evidence": "地形地貌、气候特征、自然景观、山川河流。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-旅行-WIKI-018-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "地理志文档中列出的自然景观和山川河流属于哪一类内容？",
+      "source_document": "旅行 WIKI/03-地理志/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "自然景观",
+        "山川河流",
+        "地形地貌",
+        "气候特征"
+      ],
+      "answer": "它们与地形地貌、气候特征并列，同属地理志涵盖的主题内容。",
+      "evidence": "地形地貌、气候特征、自然景观、山川河流。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-root-017-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "按照问答归档协议，知识性问题归档时先做什么，再做什么？",
+      "source_document": "知识库总览.md",
+      "expected_document": "知识库总览",
+      "expected_keywords": [
+        "归档顺序",
+        "判断属于哪个知识库",
+        "现有页面",
+        "新建页面",
+        "模块 index"
+      ],
+      "answer": "先判断属于哪个知识库，再找现有页面补充要点；库内无合适页面时按模板新建页面并登记到对应模块 index。",
+      "evidence": "归档顺序：1. 判断属于哪个知识库……2. 命中主题：找现有页面……3. 库内无合适页面：按该库的笔记模板新建页面，并登记到对应模块 index",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-root-018-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "知识库总览中列出的知识库分别覆盖哪些主题？",
+      "source_document": "知识库总览.md",
+      "expected_document": "知识库总览",
+      "expected_keywords": [
+        "知识库地图",
+        "主题定位",
+        "LLM WIKI",
+        "Agent 面试 WIKI",
+        "四大赛道"
+      ],
+      "answer": "包括 LLM WIKI（大模型、AI 技术、工具与应用）、思维模型 WIKI（思维模型、框架、工具）、中国历史地理 WIKI（历史人物/事件/地理/文化/战争/神话/宗教）、自媒体 WIKI（自媒体方法论/平台特点/四大赛道）、旅行 WIKI（已访足迹/心愿清单/历史地理/人文/攻略）和 Agent 面试 WIKI（Agent/RAG/Harness 高频面试题、概念与专题）。",
+      "evidence": "知识库地图：LLM WIKI（根目录）| 大模型、AI 技术、工具与应用；思维模型 WIKI | 思维模型、框架、工具；中国历史地理 WIKI | 历史人物/事件/地理/文化/战争/神话/宗教多维知识；自媒体 WIKI | 自媒体方法论/平台特点/四大赛道（疗愈·萌娃·健身徒步·AI）；旅行 WIKI | 已访足迹/心愿清单/历史地理/人文/攻略；Agent 面试 WIKI | Agent / RAG / Harness 高频面试题、概念与专题",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-素材中心-018-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "这张中国历史地缘板块像素图里，境内一共划分了多少个板块？",
+      "source_document": "素材中心/02-历史地理/地图/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "境内",
+        "18 板块",
+        "板块"
+      ],
+      "answer": "境内共划分18个板块。",
+      "evidence": "境内 18 板块：多边形共享顶点无缝拼合",
+      "paraphrase_of": "图面中境内板块的数量是多少？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-素材中心-018-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "如果要给这张图增加淮河、汉水等河流，需要先编辑哪个脚本再重跑哪个脚本？",
+      "source_document": "素材中心/02-历史地理/地图/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "生成脚本_mapdata5.py",
+        "生成脚本_genmap5.py",
+        "坐标列表",
+        "重跑"
+      ],
+      "answer": "先编辑生成脚本_mapdata5.py中的坐标列表，再重跑生成脚本_genmap5.py。",
+      "evidence": "编辑 `生成脚本_mapdata5.py` 中的坐标列表后重跑 `生成脚本_genmap5.py` 即可",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-019-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "自媒体方法论中，定位三角由哪三个要素构成？",
+      "source_document": "自媒体 WIKI/01-方法论/01-自媒体方法论总览.md",
+      "expected_document": "01-自媒体方法论总览",
+      "expected_keywords": [
+        "定位三角",
+        "擅长",
+        "热爱",
+        "市场"
+      ],
+      "answer": "擅长、热爱、市场。",
+      "evidence": "定位三角：擅长（你能持续产出）∩ 热爱（你不厌倦）∩ 市场（有人需要/平台有流量）",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-020-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "文档中提到的爆款公式由哪三个价值组成？",
+      "source_document": "自媒体 WIKI/01-方法论/01-自媒体方法论总览.md",
+      "expected_document": "01-自媒体方法论总览",
+      "expected_keywords": [
+        "爆款公式",
+        "情绪价值",
+        "实用价值",
+        "信息增量"
+      ],
+      "answer": "情绪价值、实用价值、信息增量。",
+      "evidence": "爆款 ≈ 情绪价值 + 实用价值 + 信息增量，至少占两个",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-019-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "文档中规划了哪些平台的流量逻辑、用户画像、内容形态与变现差异？",
+      "source_document": "自媒体 WIKI/02-平台特点/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "抖音",
+        "小红书",
+        "视频号",
+        "B站",
+        "公众号"
+      ],
+      "answer": "规划条目包括抖音、小红书、视频号、B站、公众号和快手，另有平台特点对比总览。",
+      "evidence": "总览：[[01-平台特点对比总览]]；抖音：算法强推 / 泛流量 / 直播带货；小红书：搜索+种草 / 女性用户 / 图文；视频号：微信生态 / 社交分发 / 私域；B站：中长视频 / 年轻 / 深度；公众号：图文长文 / 私域沉淀 / 知识付费；快手：下沉 / 老铁经济",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-019-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "视频号内容等级新规何时生效，直播内容质量与带货星级是什么关系？",
+      "source_document": "自媒体 WIKI/02-平台特点/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "视频号",
+        "内容等级",
+        "12/8",
+        "直播内容质量",
+        "带货星级"
+      ],
+      "answer": "视频号内容等级于12月8日生效，直播内容质量成为带货星级的硬门槛。",
+      "evidence": "视频号内容等级 12/8 生效，直播内容质量进入带货星级硬门槛",
+      "paraphrase_of": "视频号内容等级什么时候生效，直播内容质量对带货星级有什么影响？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-019-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "疗愈行业赛道一的内容方向、平台偏好、变现方式和合规红线分别有哪些？",
+      "source_document": "自媒体 WIKI/03-疗愈行业/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "内容方向",
+        "平台偏好",
+        "变现",
+        "合规红线",
+        "疗愈行业"
+      ],
+      "answer": "内容方向包括冥想引导、情绪日记、睡眠故事、心理知识科普；平台偏好为小红书、视频号、公众号；变现方式为付费课程、1v1咨询、社群陪伴、疗愈产品；合规红线是不宣称医疗效果、不贩卖焦虑、边界清晰。",
+      "evidence": "内容方向：冥想引导 / 情绪日记 / 睡眠故事 / 心理知识科普；平台偏好：小红书（图文+情绪）、视频号（直播陪伴）、公众号（深度付费）；变现：付费课程 / 1v1咨询 / 社群陪伴 / 疗愈产品；合规红线：不宣称医疗效果、不贩卖焦虑、边界清晰",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-020-fact-multi",
+      "kb_id": "personal",
+      "type": "fact-multi",
+      "query": "疗愈行业赛道一的人设类型有哪些，同时合规红线要求避免什么？",
+      "source_document": "自媒体 WIKI/03-疗愈行业/index.md",
+      "expected_document": "index",
+      "expected_keywords": [
+        "人设",
+        "疗愈师",
+        "合规红线",
+        "不宣称医疗效果",
+        "不贩卖焦虑"
+      ],
+      "answer": "人设包括疗愈师、亲历者、共学者；合规红线要求不宣称医疗效果、不贩卖焦虑、边界清晰。",
+      "evidence": "人设：疗愈师 / 亲历者 / 共学者；合规红线：不宣称医疗效果、不贩卖焦虑、边界清晰",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-019-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "2026年12月10日，Anthropic 被曝光的密码学红线机制中，Fable 5.2 和 Opus 5.5 分别会回退到哪个模型？",
+      "source_document": "自媒体 WIKI/06-AI相关/08-2026-12-11-AI动态简报.md",
+      "expected_document": "08-2026-12-11-AI动态简报",
+      "expected_keywords": [
+        "密码学红线",
+        "Fable 5.2",
+        "Opus 5.5",
+        "静默降级"
+      ],
+      "answer": "Fable 5.2 自动回退到 5.1，Opus 5.5 回退到 Opus 5。",
+      "evidence": "12/10 Anthropic 密码学红线的机制曝光：疑似密码分析的消息，Fable 5.2 自动回退 5.1、Opus 5.5 回退 Opus 5 生成回答",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-020-aggregate",
+      "kb_id": "personal",
+      "type": "aggregate",
+      "query": "微信小店“好内容”标准生效后首次披露的对照数据中，达标直播间与未达标直播间在 GMV、GPM、观看量和 NPS 上分别是多少倍？",
+      "source_document": "自媒体 WIKI/06-AI相关/08-2026-12-11-AI动态简报.md",
+      "expected_document": "08-2026-12-11-AI动态简报",
+      "expected_keywords": [
+        "好内容标准",
+        "GMV 5.2 倍",
+        "GPM 3.6 倍",
+        "NPS 1.4 倍"
+      ],
+      "answer": "达标直播间 GMV 是未达标的 5.2 倍、GPM 3.6 倍，观看量与 NPS 均 1.4 倍。",
+      "evidence": "达标直播间 GMV 是未达标 5.2 倍、GPM 3.6 倍、观看量与 NPS 均 1.4 倍",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-020-paraphrase",
+      "kb_id": "personal",
+      "type": "paraphrase",
+      "query": "这篇文档按什么维度来筛选和展示自媒体 WIKI 中的内容？",
+      "source_document": "自媒体 WIKI/09-维度索引/按平台.md",
+      "expected_document": "按平台",
+      "expected_keywords": [
+        "按平台",
+        "平台/小红书",
+        "平台/抖音",
+        "平台/B站",
+        "平台/公众号"
+      ],
+      "answer": "按平台维度筛选，涵盖小红书、抖音、B站、视频号和公众号。",
+      "evidence": "按平台；WHERE contains(join(tags), \"平台/小红书\") OR contains(join(tags), \"平台/抖音\") OR contains(join(tags), \"平台/B站\") OR contains(join(tags), \"平台/视频号\") OR contains(join(tags), \"平台/公众号\")",
+      "paraphrase_of": "这篇文档以哪个维度对自媒体 WIKI 的内容进行筛选展示？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-020-temporal",
+      "kb_id": "personal",
+      "type": "temporal",
+      "query": "这篇文档的查询结果按什么顺序排列？",
+      "source_document": "自媒体 WIKI/09-维度索引/按平台.md",
+      "expected_document": "按平台",
+      "expected_keywords": [
+        "SORT file.name",
+        "排序",
+        "文件名"
+      ],
+      "answer": "按文件名排序（SORT file.name）。",
+      "evidence": "SORT file.name",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-021-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "这篇文档使用什么查询语句来筛选自媒体 WIKI 中带“场景/”标签的页面？",
+      "source_document": "自媒体 WIKI/09-维度索引/按方法.md",
+      "expected_document": "按方法",
+      "expected_keywords": [
+        "dataview",
+        "contains",
+        "场景/",
+        "tags"
+      ],
+      "answer": "使用 dataview 查询，条件为 contains(join(tags), \"场景/\")。",
+      "evidence": "```dataview TABLE 赛道, 平台 FROM \"自媒体 WIKI\" WHERE contains(join(tags), \"场景/\") SORT file.name ```",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "personal-自媒体-WIKI-022-fact-single",
+      "kb_id": "personal",
+      "type": "fact-single",
+      "query": "这篇文档的 dataview 查询会展示哪两个字段？",
+      "source_document": "自媒体 WIKI/09-维度索引/按方法.md",
+      "expected_document": "按方法",
+      "expected_keywords": [
+        "TABLE",
+        "赛道",
+        "平台"
+      ],
+      "answer": "展示“赛道”和“平台”两个字段。",
+      "evidence": "TABLE 赛道, 平台",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-021-fact-multi",
+      "kb_id": "product",
+      "type": "fact-multi",
+      "query": "星环 Chat 的演示账号有哪些，密码分别是什么？",
+      "source_document": "00-星环Chat产品说明.md",
+      "expected_document": "00-星环Chat产品说明",
+      "expected_keywords": [
+        "demo",
+        "alice",
+        "demo1234",
+        "alice1234",
+        "演示账号"
+      ],
+      "answer": "演示账号有 demo / demo1234（显示名「演示用户」）和 alice / alice1234（显示名「Alice」）。",
+      "evidence": "demo / demo1234，显示名为「演示用户」。alice / alice1234，显示名为「Alice」。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-021-paraphrase",
+      "kb_id": "product",
+      "type": "paraphrase",
+      "query": "星环 Chat 的 Agent 模式在作答前会做哪些步骤？",
+      "source_document": "00-星环Chat产品说明.md",
+      "expected_document": "00-星环Chat产品说明",
+      "expected_keywords": [
+        "Agent 模式",
+        "检索",
+        "图谱邻域",
+        "工具轨迹"
+      ],
+      "answer": "Agent 模式会先检索、再扩展图谱邻域、最后组合作答，并在界面展示工具轨迹。",
+      "evidence": "Agent 模式会先检索、再扩展图谱邻域、最后组合作答，并在界面展示工具轨迹。",
+      "paraphrase_of": "星环 Chat 的 Agent 模式是如何完成一次问答的？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-021-aggregate",
+      "kb_id": "product",
+      "type": "aggregate",
+      "query": "北极星项目的负责人和产品负责人分别是谁？",
+      "source_document": "01-北极星项目概述.md",
+      "expected_document": "01-北极星项目概述",
+      "expected_keywords": [
+        "负责人",
+        "林晓",
+        "产品负责人",
+        "周楠"
+      ],
+      "answer": "负责人是林晓，产品负责人是周楠。",
+      "evidence": "负责人：林晓；产品负责人：周楠",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-022-fact-multi",
+      "kb_id": "product",
+      "type": "fact-multi",
+      "query": "北极星项目的核心指标目标是多少，它依赖哪个服务完成账号体系对接？",
+      "source_document": "01-北极星项目概述.md",
+      "expected_document": "01-北极星项目概述",
+      "expected_keywords": [
+        "首答命中率",
+        "85%",
+        "统一登录服务",
+        "账号体系"
+      ],
+      "answer": "核心指标首答命中率目标为85%，依赖统一登录服务完成账号体系对接。",
+      "evidence": "核心指标是首答命中率，当前目标为 85%；依赖 统一登录服务 完成账号体系对接",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-021-temporal",
+      "kb_id": "product",
+      "type": "temporal",
+      "query": "林晓和周楠在北极星项目中分别负责什么？",
+      "source_document": "03-团队与职责.md",
+      "expected_document": "03-团队与职责",
+      "expected_keywords": [
+        "林晓",
+        "周楠",
+        "北极星项目",
+        "技术方案",
+        "产品定义"
+      ],
+      "answer": "林晓负责北极星项目的技术方案，周楠负责其产品定义。",
+      "evidence": "林晓 负责 北极星项目 的技术方案，周楠 负责 北极星项目 的产品定义。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-022-aggregate",
+      "kb_id": "product",
+      "type": "aggregate",
+      "query": "文档中哪些成员参与了订单中心或评测体系的工作？",
+      "source_document": "03-团队与职责.md",
+      "expected_document": "03-团队与职责",
+      "expected_keywords": [
+        "陈默",
+        "苏黎",
+        "订单中心",
+        "评测体系"
+      ],
+      "answer": "陈默参与订单中心的迁移，苏黎参与评测体系的建设。",
+      "evidence": "陈默 参与 订单中心 的迁移，苏黎 参与 评测体系 的建设。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-022-paraphrase",
+      "kb_id": "product",
+      "type": "paraphrase",
+      "query": "订单中心为什么把 MySQL 换成了 TiDB？",
+      "source_document": "04-决策记录.md",
+      "expected_document": "04-决策记录",
+      "expected_keywords": [
+        "订单中心",
+        "单表容量瓶颈",
+        "TiDB",
+        "MySQL"
+      ],
+      "answer": "因为订单中心在 2026-04 遇到单表容量瓶颈。",
+      "evidence": "订单中心 在 2026-04 遇到单表容量瓶颈，我们决定用 TiDB 替代 MySQL。",
+      "paraphrase_of": "订单中心用 TiDB 替代 MySQL 的原因是什么？",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-022-temporal",
+      "kb_id": "product",
+      "type": "temporal",
+      "query": "统一登录服务迁移到 JWT 后，旧的 Session 方案会保留到什么时候？",
+      "source_document": "04-决策记录.md",
+      "expected_document": "04-决策记录",
+      "expected_keywords": [
+        "统一登录服务",
+        "JWT",
+        "Session",
+        "2026-12"
+      ],
+      "answer": "旧的 Session 方案保留到 2026-12。",
+      "evidence": "统一登录服务 在 2026-06 迁移到 JWT，以支持多端登录。旧的 Session 方案保留到 2026-12。",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-023-fact-single",
+      "kb_id": "product",
+      "type": "fact-single",
+      "query": "星环 Chat 通过什么方式接入外部 Agent？",
+      "source_document": "06-Agent接入规范.md",
+      "expected_document": "06-Agent接入规范",
+      "expected_keywords": [
+        "/chat",
+        "HTTP 接口",
+        "外部 Agent"
+      ],
+      "answer": "星环 Chat 通过调用 Agent 服务的 /chat HTTP 接口接入外部 Agent。",
+      "evidence": "星环 Chat 调用 Agent 服务的 `/chat` HTTP 接口",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-024-fact-single",
+      "kb_id": "product",
+      "type": "fact-single",
+      "query": "Agent 服务超时或返回非 200 时，星环 Chat 会怎么处理？",
+      "source_document": "06-Agent接入规范.md",
+      "expected_document": "06-Agent接入规范",
+      "expected_keywords": [
+        "回退",
+        "本地 RAG",
+        "外部 Agent 不可用"
+      ],
+      "answer": "星环 Chat 会自动回退到本地 RAG 回答，并在轨迹里标注「外部 Agent 不可用」。",
+      "evidence": "星环 Chat 会自动回退到本地 RAG 回答，并在轨迹里标注「外部 Agent 不可用」",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-023-fact-multi",
+      "kb_id": "product",
+      "type": "fact-multi",
+      "query": "星环 Chat 如何隔离会话和消息数据，知识库又按什么范围授权？",
+      "source_document": "07-多用户与安全.md",
+      "expected_document": "07-多用户与安全",
+      "expected_keywords": [
+        "user_id",
+        "会话",
+        "知识库",
+        "部门授权"
+      ],
+      "answer": "会话和消息按 user_id 强制过滤，仅所属用户可访问；知识库按部门授权，用户只能检索本部门和公司公共知识库。",
+      "evidence": "所有会话查询都强制附带 user_id 条件；知识库按部门授权，用户只能检索自己部门的知识库和公司公共知识库",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "product-root-023-paraphrase",
+      "kb_id": "product",
+      "type": "paraphrase",
+      "query": "用户能否看到别人的会话？系统靠什么保证只能访问自己的会话？",
+      "source_document": "07-多用户与安全.md",
+      "expected_document": "07-多用户与安全",
+      "expected_keywords": [
+        "user_id",
+        "会话查询",
+        "404",
+        "数据隔离"
+      ],
+      "answer": "不能，所有会话查询都强制按当前登录用户的 user_id 过滤，猜到别人的会话 ID 也会得到 404。",
+      "evidence": "所有会话查询都强制附带 user_id 条件。即使用户猜到别人的会话 ID，也会得到 404",
+      "paraphrase_of": "数据隔离方式是：会话表都带 user_id，所有查询强制按当前登录用户过滤，因此用户只能看到自己的会话。",
+      "abstention_reason": ""
+    },
+    {
+      "id": "negative-001-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "我家阳台朝西，夏天下午特别晒，适合种哪些耐热又不容易招虫的盆栽？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于家庭园艺与植物养护的个人生活经验，五个知识库均不覆盖园艺种植话题。"
+    },
+    {
+      "id": "negative-002-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "红烧肉怎么炒糖色才不苦？冰糖和白糖哪个更合适？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于家常烹饪技巧，与产品、研发、人事、公司公共信息及个人笔记库主题均无关。"
+    },
+    {
+      "id": "negative-003-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "2024年巴黎奥运会男子100米决赛的冠军成绩是多少？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于体育赛事事实查询，知识库不含体育赛事数据。"
+    },
+    {
+      "id": "negative-004-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "我买的二手自行车链条老掉，自己换链条需要哪些工具？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于个人维修与工具使用经验，不在任何知识库范围内。"
+    },
+    {
+      "id": "negative-005-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "猫最近总在半夜叫，是不是发情了？需要做绝育吗？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于宠物饲养与兽医常识，五个知识库均不涉及宠物话题。"
+    },
+    {
+      "id": "negative-006-abstention",
+      "kb_id": "personal",
+      "type": "abstention",
+      "query": "小区物业费按建筑面积收还是按套内面积收，有相关规定吗？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [],
+      "answer": "",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": "属于居民物业与地方性规定咨询，公司知识库不包含此类社区事务信息。"
+    },
+    {
+      "id": "routing-001-cross-KB",
+      "kb_id": "product",
+      "type": "cross-KB",
+      "query": "星环 Chat 的 Agent 接入需要走哪些产品决策流程？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "星环 Chat",
+        "Agent 接入",
+        "产品决策"
+      ],
+      "answer": "需先提交产品决策评审，明确接入场景、权限边界与上线计划，评审通过后再按 Agent 接入规范实施。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "routing-002-cross-KB",
+      "kb_id": "engineering",
+      "type": "cross-KB",
+      "query": "北极星项目的系统架构和技术栈是怎么选型的？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "北极星项目",
+        "系统架构",
+        "技术栈",
+        "架构评审"
+      ],
+      "answer": "北极星项目采用分层服务架构，核心服务基于容器化部署，技术栈选型需经过架构评审并记录在研发规范中。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "routing-003-cross-KB",
+      "kb_id": "engineering",
+      "type": "cross-KB",
+      "query": "发布回滚的标准流程和值班告警的响应要求是什么？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "发布回滚",
+        "值班告警",
+        "响应时限"
+      ],
+      "answer": "发布需按灰度与回滚预案执行，回滚触发条件要提前定义；值班告警需在规定时限内确认并升级处理。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "routing-004-cross-KB",
+      "kb_id": "hr",
+      "type": "cross-KB",
+      "query": "员工入职后的试用期考核和年假考勤规则是怎样的？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "试用期",
+        "年假",
+        "考勤",
+        "入职"
+      ],
+      "answer": "试用期按入职时间计算并设置阶段考核，年假与考勤按公司假期考勤制度执行，需提前申请并留存记录。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "routing-005-cross-KB",
+      "kb_id": "hr",
+      "type": "cross-KB",
+      "query": "差旅报销和远程办公申请分别需要满足哪些人事规定？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "差旅报销",
+        "远程办公",
+        "审批"
+      ],
+      "answer": "差旅报销需按标准提交票据与审批，远程办公需提前申请并符合岗位与考勤要求。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    },
+    {
+      "id": "routing-006-cross-KB",
+      "kb_id": "common",
+      "type": "cross-KB",
+      "query": "公司信息安全规范对数据分级和外部传输有什么要求？",
+      "source_document": null,
+      "expected_document": null,
+      "expected_keywords": [
+        "信息安全规范",
+        "数据分级",
+        "外部传输"
+      ],
+      "answer": "公司信息安全规范要求对数据分级管理，外部传输需经过审批并采取加密等保护措施。",
+      "evidence": "",
+      "paraphrase_of": "",
+      "abstention_reason": ""
+    }
+  ]
+}
