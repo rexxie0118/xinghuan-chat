@@ -246,11 +246,14 @@ class DockerContainerRuntime:
         env: dict[str, str] | None = None,
         timeout: float = 30,
         workdir: str | None = None,
+        user: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         current = self.info(key)
         if current.state != "running":
             raise DockerRuntimeError(f"runtime {key!r} 未运行")
         args = ["exec"]
+        if user:
+            args.extend(["--user", user])
         if command and command[0] == "mkdir":
             path = command[-1]
             # /workspace is chowned to pi by the image init, so workspace prep

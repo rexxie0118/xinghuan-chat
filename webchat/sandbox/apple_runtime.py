@@ -236,8 +236,19 @@ class AppleContainerRuntime:
             self._run(["volume", "delete", current.volume], timeout=60)
         return True
 
-    def exec(self, key: str, command: list[str], *, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    def exec(
+        self,
+        key: str,
+        command: list[str],
+        *,
+        timeout: float = 30,
+        user: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         current = self.info(key)
         if current.state != "running":
             raise ContainerRuntimeError(f"runtime {key!r} 未运行")
-        return self._run(["exec", current.container_id or current.name, *command], timeout=timeout)
+        prefix = ["--user", user] if user else []
+        return self._run(
+            ["exec", *prefix, current.container_id or current.name, *command],
+            timeout=timeout,
+        )

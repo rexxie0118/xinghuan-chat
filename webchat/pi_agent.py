@@ -978,11 +978,10 @@ class PiAgentManager:
             key = str(mapping.get("runtime_key") or f"user:{user_id}")
             workspace_path = str(mapping.get("workspace_path") or "/workspace/sessions/default")
             handoff_path = f"{workspace_path.rstrip('/')}/{HANDOFF_FILENAME}"
-            command = (
-            f"printf %s '{encoded}' | base64 -d > '{handoff_path}' "
-            f"&& chown -R pi:pi '{handoff_path}'"
-        )
-            self.runtime.exec(key, ["sh", "-c", command], timeout=20)
+            # /workspace is owned by pi; write as pi — root cannot chown or
+            # write into pi-owned paths with the container's minimal caps.
+            command = f"printf %s '{encoded}' | base64 -d > '{handoff_path}'"
+            self.runtime.exec(key, ["sh", "-c", command], timeout=20, user="10001:10001")
             self._audit(
                 event_type="pi_handoff",
                 action="container_write",
