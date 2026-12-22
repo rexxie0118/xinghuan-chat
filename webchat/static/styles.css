@@ -2181,3 +2181,10 @@ html, body { overflow-x: clip; }
 @media (max-width: 860px) {
   input, select, textarea { font-size: 16px !important; }
 }
+
+/* 输入框光标对齐：16px 字号下 1.7 行高（27.2px）会超出 JS 的 26px 最小高度，
+   首行被裁 → 光标贴顶错位。移动端行高 1.45（23.2px < 26px）即对齐。 */
+@media (max-width: 860px) {
+  .composer textarea { font-size: 16px; line-height: 1.45; }
+  .composer textarea::placeholder { line-height: 1.45; }
+}
