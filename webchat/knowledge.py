@@ -237,6 +237,7 @@ class KnowledgeService:
         *,
         history: list[dict[str, str]] | None = None,
         memories: list[dict[str, Any]] | None = None,
+        session_evidence: list[dict[str, Any]] | None = None,
     ):
         """Build the grounded answer. ``result`` is already a JSON-safe dict."""
         conn = self._connection()
@@ -251,6 +252,7 @@ class KnowledgeService:
                     heading_path=h.get("heading_path", ""),
                     text=h["text"],
                     score=float(h.get("score", 0)),
+                    source_type=h.get("source_type", "kb"),
                 )
                 for h in result.get("hits", [])
             ]
@@ -262,7 +264,10 @@ class KnowledgeService:
             rr.seeds = result.get("seeds", [])
             rr.warnings = result.get("warnings", [])
             rr.timings = result.get("stats", {}).get("timings", {})
-            return synthesize(question, rr, self.provider, self.cfg, history=history)
+            return synthesize(
+                question, rr, self.provider, self.cfg, history=history,
+                session_evidence=session_evidence,
+            )
         finally:
             conn.close()
 

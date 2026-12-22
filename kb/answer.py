@@ -20,14 +20,15 @@ from .util import truncate
 
 CITE_RE = re.compile(r"\[(\d+(?:\s*[,，]\s*\d+)*)\]")
 
-SYSTEM_PROMPT = """你是知识库问答助手，回答必须完全基于给定的“证据”区块。
+SYSTEM_PROMPT = """你是证据问答助手，回答必须完全基于给定的“证据”区块。
 
 规则：
 1. 只使用证据中的信息，不补充外部知识；证据不足时直接说明缺什么。
 2. 每个关键结论后用方括号编号标注来源，例如 [1] 或 [2,3]。
 3. 编号只能来自证据区块，严禁编造。
 4. 如果多个证据相互冲突，指出冲突并分别标注来源。
-5. 用中文回答，先给结论，再给依据；能用一两句说清就不要展开。"""
+5. 用中文回答，先给结论，再给依据；能用一两句说清就不要展开。
+6. 证据区分「KB文档」和「历史对话（会话记忆）」；不要把会话记忆说成知识库文档。"""
 
 
 @dataclass
@@ -38,6 +39,7 @@ class Citation:
     doc_title: str
     heading_path: str
     snippet: str
+    source_type: str = "kb"
 
     def label(self) -> str:
         path = self.heading_path or ""
@@ -55,6 +57,7 @@ class Citation:
             "heading_path": self.heading_path,
             "snippet": self.snippet,
             "label": self.label(),
+            "source_type": self.source_type,
         }
 
 
@@ -89,9 +92,15 @@ def _evidence_blocks(hits: Sequence[ChunkHit]) -> tuple[str, list[Citation]]:
             doc_title=hit.doc_title,
             heading_path=hit.heading_path,
             snippet=truncate(hit.text, 220),
+            source_type=getattr(hit, "source_type", "kb"),
         )
         citations.append(cit)
-        blocks.append(f"[{i}] {cit.label()}\n{truncate(hit.text, 1200)}")
+        prefix = (
+            "历史对话（会话记忆，非KB文档）"
+            if getattr(hit, "source_type", "kb") == "history"
+            else "KB文档"
+        )
+        blocks.append(f"[{i}] {prefix} · {cit.label()}\n{truncate(hit.text, 1200)}")
     return "\n\n".join(blocks), citations
 
 
@@ -143,14 +152,38 @@ def _history_block(history: Sequence[dict[str, str]] | None) -> str:
     return "\n".join(lines)
 
 
+def session_hits(evidence: Sequence[dict[str, Any]] | None) -> list[ChunkHit]:
+    """Convert scoped L2 search rows into a clearly labelled evidence class."""
+    hits: list[ChunkHit] = []
+    for item in (evidence or [])[:3]:
+        raw = str(item.get("snippet") or "").strip()
+        if not raw:
+            continue
+        plain = re.sub(r"</?mark>", "", raw)
+        hits.append(
+            ChunkHit(
+                chunk_id=f"history:{item.get('message_id', '')}",
+                doc_id=str(item.get("conversation_id", "")),
+                doc_title="历史对话",
+                heading_path=str(item.get("created_at", "")),
+                text=f"会话记忆（非KB文档）：{plain}",
+                score=max(0.005, float(item.get("score") or 0.0)),
+                source_type="history",
+            )
+        )
+    return hits
+
+
 def build_prompt(
     question: str,
     result: RetrievalResult,
     history: Sequence[dict[str, str]] | None = None,
     *,
     max_tokens: int | None = None,
+    session_evidence: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[str, list[Citation]]:
-    blocks, citations = _evidence_blocks(result.hits)
+    all_hits = list(result.hits) + session_hits(session_evidence)
+    blocks, citations = _evidence_blocks(all_hits)
     parts = [f"问题：{question}"]
     history_text = _history_block(history)
     if history_text:
@@ -207,17 +240,19 @@ def synthesize(
     config: dict,
     *,
     history: Sequence[dict[str, str]] | None = None,
+    session_evidence: Sequence[dict[str, Any]] | None = None,
 ) -> Answer:
     cfg = config.get("answer", {}) or {}
     min_score = float(cfg.get("min_score", 0.005))
     hits = [h for h in result.hits if h.score >= min_score][: int(cfg.get("max_hits", 8))]
-    if not hits:
+    history_hits = session_hits(session_evidence)
+    if not hits and not history_hits:
         return Answer(
             text="知识库里没有检索到与这个问题相关的内容。可以换个说法，或先摄取相关文档。",
             mode="no-answer",
             warnings=result.warnings,
         )
-    if should_abstain(question, result, cfg):
+    if not history_hits and should_abstain(question, result, cfg):
         return Answer(
             text="知识库里没有找到能回答这个问题的证据（问题中的关键对象不在已有知识里）。"
             "可以先摄取相关文档，或换一种指代已知实体的问法。",
@@ -225,7 +260,7 @@ def synthesize(
             warnings=result.warnings,
         )
     if provider is None or provider.is_mock:
-        return _extractive(question, hits, result, cfg)
+        return _extractive(question, hits + history_hits, result, cfg)
 
     max_context_tokens = int(cfg.get("max_context_tokens", 7000))
     prompt, citations = build_prompt(
@@ -233,6 +268,7 @@ def synthesize(
         result,
         history=history,
         max_tokens=max_context_tokens,
+        session_evidence=session_evidence,
     )
     context_info = {
         "max_tokens": max_context_tokens,
@@ -244,18 +280,18 @@ def synthesize(
             SYSTEM_PROMPT, prompt, max_tokens=int(cfg.get("max_tokens", 900))
         )
     except Exception as exc:  # noqa: BLE001 - 模型失败降级为抽取式
-        fallback = _extractive(question, hits, result, cfg)
+        fallback = _extractive(question, hits + history_hits, result, cfg)
         fallback.warnings.append(f"LLM 调用失败，已降级为抽取式摘要：{type(exc).__name__}: {exc}")
         return fallback
     if not text:
-        return _extractive(question, hits, result, cfg)
+        return _extractive(question, hits + history_hits, result, cfg)
 
     used = _cited_indices(text, citations)
     answer = Answer(
         text=text.strip(),
         citations=[c for c in citations if c.index in used] or citations[:1],
         mode="llm",
-        confidence=_confidence(hits, used),
+        confidence=_confidence(hits + history_hits, used),
         warnings=list(result.warnings),
         context=context_info,
     )
@@ -452,6 +488,7 @@ def _extractive(
             index=idx, chunk_id=hit.chunk_id, doc_id=hit.doc_id,
             doc_title=hit.doc_title, heading_path=hit.heading_path,
             snippet=truncate(hit.text, 220),
+            source_type=getattr(hit, "source_type", "kb"),
         )
         for idx, hit in enumerate(hits, 1)
     ]

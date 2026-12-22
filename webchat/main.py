@@ -42,6 +42,7 @@ from .concurrency import ConcurrencyGate, QueueFullError, QueueTimeoutError
 from .connectors import ConnectorError, ConnectorService, known_for, parse_spec, propose_with_llm
 from .config import Settings
 from .db import connect, database_url, init_db, is_integrity_error
+from .history_search import search_messages
 from .memory_semantic import LLMSemanticJudge
 from .ratelimit import SlidingWindowLimiter
 from .observability import AuditLog, new_request_id, request_id_var, user_id_var
@@ -1859,6 +1860,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if conversation is None:
             raise HTTPException(status_code=404, detail="会话不存在")
         return {"cancelled": active_runs.cancel(conversation_id)}
+
+    @app.get("/api/history/search")
+    def history_search(
+        q: str = Query(min_length=1, max_length=200),
+        limit: int = Query(default=10, ge=1, le=50),
+        user: dict[str, Any] = User,
+    ) -> dict[str, Any]:
+        db = connect(settings.db_path)
+        try:
+            # The SQL predicate is always user_id = caller. Conversation
+            # scope sharing remains governed by conversation APIs; this L2
+            # endpoint never broadens a private conversation to a peer.
+            results = search_messages(
+                db, user_id=user["id"], query=q, limit=limit
+            )
+            return {"query": q, "source": "history", "results": results}
+        finally:
+            db.close()
 
     # ---------------------------------------------------------- chat (SSE)
 

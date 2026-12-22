@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import DB_URL_ENV, PgConnection, init_db
+from .history_search import install_history_search
 from .pg_roles import APP_PASSWORD_ENV, APP_ROLE_ENV, setup_app_role
 
 # Foreign-key-safe copy order.
@@ -199,7 +200,10 @@ def migrate(
     results: list[TableResult] = []
     verification: dict[str, Any] = {}
     app_grants: dict[str, Any] | None = None
+    history_search: dict[str, str] | None = None
     try:
+        # DDL is owner-only and deliberately runs before runtime grants.
+        history_search = install_history_search(dest)
         if not skip_app_grants:
             with dest:
                 app_grants = setup_app_role(
@@ -238,6 +242,7 @@ def migrate(
         "tables": [result.__dict__ for result in results],
         "verification": verification,
         "app_grants": app_grants,
+        "history_search": history_search,
         "source": str(sqlite_path),
         "total_rows": sum(result.source_rows for result in results),
     }
