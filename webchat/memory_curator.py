@@ -31,16 +31,37 @@ Plus the write-behind backfill of "immediate effect" session-state preferences
   unique index is the second backstop against duplicate writes.
 * soft failure: any exception is logged and reported, never raised.
 
-Out of scope for this slice: the lifecycle sweep (TTL / merge sweep / archival)
-and the user-profile refresh hook, which arrive in slice 2.
+Slice 2 (this file, bottom half) adds the *time triggered* lifecycle sweep:
+
+    TTL        ``kind=task`` rows older than 30 days are soft-expired
+               (``status=archived`` + ``valid_to``, auditable and restorable);
+               ``expires_at`` (owner migration) is honoured as an explicit TTL.
+    Merge      same-user memory pairs scoring 0.85-0.90 lexical similarity (the
+               residue that slipped under the write-time dedup line 0.90) are
+               judged by the LLM: keep the earlier row, point the later row's
+               ``superseded_by`` at it, and keep *both* evidence snippets.
+    Archive    active + hits=0 + last_used_at older than 90 days -> archived;
+               archived rows older than 180 days -> hard deleted (audit keeps a
+               content digest, never the raw content).
+    Profile    after a curated longterm write the user profile is refreshed
+               lazily through ``UserProfiler.refresh`` (soft, throttled).
+
+Sweep cadence is "once a day" implemented lazily: a ``last_sweep`` audit row
+(``event_type='memory_curator'``, ``action='last_sweep'``) gates the sweep; it
+only runs when the previous sweep is at least 20 hours old. The sweep is
+piggybacked on the done-event curation (``maybe_sweep``) and never raises.
+The Bitter-lesson boundary is unchanged: sweep maintains L0 rows only and
+never reads or writes ``messages`` (L2 stays append-only).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from .cost_guard import TokenBudget, TokenBudgetExceeded
@@ -67,6 +88,58 @@ _DEFAULT_BUDGET_TOKENS = 4096
 # Every Curator write is an observation, never a user statement: this is the
 # feedback-loop guard (see module docstring, provenance).
 CURATOR_SOURCE_CATEGORY = "observed"
+
+# ---------------------------------------------------------------- sweep knobs
+# Thresholds are configurable: pass ``sweep_config={"archive_days": 60}`` or
+# set ``settings.memory_curator_sweep = {...}``.
+_DEFAULT_SWEEP_CONFIG: dict[str, float] = {
+    "task_ttl_days": 30.0,        # kind=task default TTL (or expires_at column)
+    "archive_days": 90.0,         # active + hits=0 + unused this long -> archived
+    "hard_delete_days": 180.0,    # archived this long -> hard delete (audit)
+    "min_similarity": 0.85,       # merge sweep lower bound (write dedup is 0.90)
+    "max_similarity": 0.90,       # exclusive: >= 0.90 is already a write-time dup
+    "max_merge_pairs": 8,         # per-sweep LLM judge budget for merge pairs
+    "sweep_interval_hours": 20.0,  # "daily" semantics: at least 20h between sweeps
+    "profile_refresh_hours": 24.0,  # throttle the Curator -> profile hook
+}
+
+_SWEEP_SYSTEM = """你是记忆去重裁判。两条记忆相似度处于重复可疑区间（0.85-0.90）。
+判断它们是否是同一件事实/偏好的不同说法（同义复述、细节补充）。
+只输出 JSON：{"same": true|false, "reason": "≤40字"}
+不确定时输出 false；跨维度、跨类型、相反含义一律 false。"""
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _ts_best(row: dict[str, Any], *keys: str) -> datetime | None:
+    for key in keys:
+        parsed = _parse_ts(row.get(key))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _age_days(moment: datetime | None, now: datetime) -> float:
+    if moment is None:
+        return 0.0
+    return max(0.0, (now - moment).total_seconds() / 86400.0)
+
+
+def _digest(text: Any) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:12]
 
 _SYSTEM = """你是记忆整理器（Memory Curator）。阅读一段会话，把其中有长期价值的内容摘成候选记忆。
 只输出 JSON：{"items": [{"segment": "transient|session|longterm", "kind": "fact|preference|task",
@@ -134,6 +207,9 @@ class CuratorReport:
     budget_used: int = 0
     budget_max: int = 0
     ledger_available: bool = False
+    profile_refreshed: bool = False
+    profile_error: str = ""
+    sweep: dict[str, Any] = field(default_factory=dict)
     error: str = ""
 
     def public(self) -> dict[str, Any]:
@@ -151,6 +227,9 @@ class CuratorReport:
             "budget_used": self.budget_used,
             "budget_max": self.budget_max,
             "ledger_available": self.ledger_available,
+            "profile_refreshed": self.profile_refreshed,
+            "profile_error": self.profile_error,
+            "sweep": dict(self.sweep),
             "error": self.error,
         }
 
@@ -161,6 +240,62 @@ class CuratorReport:
             f"skipped={len(self.skipped)} backfilled={len(self.backfilled)} "
             f"duplicates={self.duplicates} deferred={self.deferred}"
         )
+
+
+@dataclass
+class SweepReport:
+    """Structured result of one ``sweep_user_memories`` call."""
+
+    user_id: str = ""
+    status: str = "ok"
+    ttl_expired: list[dict[str, Any]] = field(default_factory=list)
+    merged: list[dict[str, Any]] = field(default_factory=list)
+    archived: list[dict[str, Any]] = field(default_factory=list)
+    hard_deleted: list[dict[str, Any]] = field(default_factory=list)
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    budget_used: int = 0
+    budget_max: int = 0
+    error: str = ""
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "status": self.status,
+            "ttl_expired": [dict(item) for item in self.ttl_expired],
+            "merged": [dict(item) for item in self.merged],
+            "archived": [dict(item) for item in self.archived],
+            "hard_deleted": [dict(item) for item in self.hard_deleted],
+            "skipped": [dict(item) for item in self.skipped],
+            "budget_used": self.budget_used,
+            "budget_max": self.budget_max,
+            "error": self.error,
+        }
+
+    @property
+    def changed(self) -> int:
+        return (
+            len(self.ttl_expired)
+            + len(self.merged)
+            + len(self.archived)
+            + len(self.hard_deleted)
+        )
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"ttl={len(self.ttl_expired)} merged={len(self.merged)} "
+            f"archived={len(self.archived)} "
+            f"hard_deleted={len(self.hard_deleted)}"
+        )
+
+    def compact(self) -> dict[str, int]:
+        return {
+            "ttl_expired": len(self.ttl_expired),
+            "merged": len(self.merged),
+            "archived": len(self.archived),
+            "hard_deleted": len(self.hard_deleted),
+            "skipped": len(self.skipped),
+        }
 
 
 def _strip_fence(text: str) -> str:
@@ -257,12 +392,17 @@ class MemoryCurator:
         max_tokens: int = _DEFAULT_MAX_TOKENS,
         budget_tokens: int | None = None,
         backfill: bool = True,
+        profile: Any = None,
+        sweep_config: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.memory_store = memory_store
         self.llm = llm
         self.semantic_judge = semantic_judge
         self.audit = audit
+        # Profile refresh hook (lazy, optional): any object exposing ``refresh``
+        # (``UserProfiler``) or ``get(user_id)``/``payload(user_id)``.
+        self.profile = profile
         self.max_tokens = max(64, int(max_tokens))
         configured = getattr(settings, "memory_curator_budget_tokens", None)
         self.budget_tokens = int(
@@ -276,6 +416,16 @@ class MemoryCurator:
         # Write-behind bookkeeping: a message whose preference was persisted
         # is downgraded out of session state and never offered twice.
         self._backfilled: set[tuple[str, str]] = set()
+        # Sweep thresholds: defaults <- settings.memory_curator_sweep <- override.
+        config = dict(_DEFAULT_SWEEP_CONFIG)
+        configured_sweep = getattr(settings, "memory_curator_sweep", None)
+        if isinstance(configured_sweep, dict):
+            config.update(configured_sweep)
+        if sweep_config:
+            config.update(sweep_config)
+        self.sweep_config = config
+        self._profile_refreshed: dict[str, datetime] = {}
+        self._marker_task = ""
 
     # ------------------------------------------------------------ public
 
@@ -337,6 +487,10 @@ class MemoryCurator:
         if pending_preferences:
             self._backfill(report, conversation_id, user_id, pending_preferences)
         if not fresh_turns:
+            # Even a backfill-only run persists longterm rows, so the profile
+            # hook still fires (throttled, soft).
+            if report.backfilled:
+                self._note_profile_refresh(report, user_id)
             report.status = "backfilled" if report.backfilled else "unchanged"
             return
 
@@ -376,6 +530,7 @@ class MemoryCurator:
         report.budget_max = max(0, self.budget_tokens)
         report.budget_used = max(report.budget_used, self.budget_used)
         self._append_l1_anchors(conversation_id, report.persisted)
+        self._note_profile_refresh(report, user_id)
         self._record_ledger(conversation_id, fresh_turns)
         report.status = "ok" if (processed or report.persisted) else "noop"
         self._audit(report, report.status)
@@ -750,6 +905,686 @@ class MemoryCurator:
             remaining.append(entry)
         return remaining
 
+    # -------------------------------------------------------- profile hook
+
+    def _note_profile_refresh(self, report: CuratorReport, user_id: str) -> None:
+        """Lazy profile refresh after a curated longterm write (soft).
+
+        The profile is derived from ``user_memories``; when the Curator just
+        added/superseded longterm rows the profile is stale by definition.
+        Refreshing is throttled per user, optional (no profile service -> noop)
+        and can never fail the curation run.
+        """
+        refreshed = int(len(report.persisted) + len(report.backfilled))
+        if refreshed <= 0 or not user_id:
+            return
+        self._refresh_profile(report, user_id)
+
+    def _refresh_profile(self, report: CuratorReport, user_id: str) -> bool:
+        profile = self.profile
+        if profile is None:
+            return False
+        throttle_hours = float(self.sweep_config.get("profile_refresh_hours") or 0)
+        last = self._profile_refreshed.get(user_id)
+        if throttle_hours > 0 and last is not None:
+            if (_utcnow() - last) < timedelta(hours=throttle_hours):
+                return False
+        self._profile_refreshed[user_id] = _utcnow()
+        try:
+            result: Any = None
+            if hasattr(profile, "refresh_if_due"):
+                # Write-side hook (slice 2 addition to UserProfiler): refreshes
+                # only when the stored profile is stale; soft, never raises.
+                result = profile.refresh_if_due(user_id)
+            elif hasattr(profile, "refresh"):
+                result = profile.refresh(user_id)
+            elif hasattr(profile, "get"):
+                result = profile.get(user_id, refresh_if_due=True)
+            else:
+                return False
+            # ``refresh`` returns None when the LLM is unavailable; that is a
+            # soft miss, not an error.
+            if result is not None:
+                report.profile_refreshed = True
+            return True
+        except Exception as exc:  # noqa: BLE001 - profile is always optional
+            report.profile_error = f"{type(exc).__name__}: {exc}"
+            LOG.warning("memory curator: profile refresh failed (soft): %s", exc)
+            return False
+
+    # ------------------------------------------------------------ lifecycle
+
+    def sweep_user_memories(
+        self, user_id: str, *, user: dict[str, Any] | None = None
+    ) -> SweepReport:
+        """Time-driven lifecycle maintenance for one user. Never raises.
+
+        Order matters: expire TTL first (archived rows then age out of the
+        retention window later), merge near-duplicates among *active* rows
+        only, archive stale zero-hit rows, and finally hard delete archived
+        rows past retention. Every mutation is audited.
+        """
+        report = SweepReport(user_id=str(user_id or ""))
+        if not user_id:
+            report.status = "no_user"
+            return report
+        try:
+            self._sweep_into(report, user_id, user)
+        except Exception as exc:  # noqa: BLE001 - sweep is soft by contract
+            report.status = "error"
+            report.error = f"{type(exc).__name__}: {exc}"
+            LOG.warning("memory curator sweep failed for %s (soft): %s", user_id, exc)
+            self._audit_sweep(report, "failed", failure_class=type(exc).__name__)
+        return report
+
+    def _sweep_into(
+        self, report: SweepReport, user_id: str, user: dict[str, Any] | None
+    ) -> None:
+        if not self.db_path:
+            report.status = "no_db"
+            return
+        now = _utcnow()
+        self._sweep_ttl(report, user_id, now)
+        self._sweep_merge(report, user_id, now)
+        self._sweep_archive(report, user_id, now)
+        self._sweep_hard_delete(report, user_id, now, user)
+        report.budget_max = max(0, self.budget_tokens)
+        report.budget_used = self.budget_used
+        report.status = "ok"
+        self._audit_sweep(report, "ok")
+
+    def _sweep_rows(self, user_id: str, clause: str) -> list[dict[str, Any]]:
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM user_memories WHERE user_id=? AND " + clause,
+                (user_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def _expire_row(
+        self, row: dict[str, Any], now_iso: str, reason: str
+    ) -> bool:
+        """Soft expire one active row: archived + valid_to; the row stays for audit."""
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                updated = conn.execute(
+                    "UPDATE user_memories SET status='archived', valid_to=?,"
+                    " superseded_by=?, updated_at=?, last_used_at=?"
+                    " WHERE id=? AND status IN ('active','disputed','pending')"
+                    " AND valid_to IS NULL",
+                    (now_iso, f"curator:{reason}", now_iso, now_iso, row["id"]),
+                )
+                return int(updated.rowcount) > 0
+        finally:
+            conn.close()
+
+    def _sweep_ttl(self, report: SweepReport, user_id: str, now: datetime) -> None:
+        """TTL: kind=task defaults to 30 days; ``expires_at`` is an explicit TTL."""
+        config = self.sweep_config
+        task_ttl_days = float(config.get("task_ttl_days") or 0)
+        now_iso = iso(now)
+        rows = self._sweep_rows(
+            user_id, "valid_to IS NULL AND status IN ('active','disputed','pending')"
+        )
+        for row in rows:
+            expires = _parse_ts(row.get("expires_at"))
+            reason = "ttl_expired"
+            expired = False
+            if expires is not None:
+                expired = expires <= now
+            elif row.get("kind") == "task" and task_ttl_days > 0:
+                created = _ts_best(row, "created_at")
+                expired = _age_days(created, now) >= task_ttl_days
+            if not expired:
+                continue
+            if not self._expire_row(row, now_iso, reason):
+                continue
+            report.ttl_expired.append(
+                {
+                    "id": row["id"],
+                    "kind": row.get("kind"),
+                    "created_at": row.get("created_at"),
+                    "expires_at": row.get("expires_at") or "",
+                    "age_days": round(_age_days(_ts_best(row, "created_at"), now), 1),
+                    "digest": _digest(row.get("content")),
+                    "reason": reason,
+                }
+            )
+
+    def _sweep_merge(self, report: SweepReport, user_id: str, now: datetime) -> None:
+        """Merge sweep: LLM-judged merge for pairs in [0.85, 0.90) similarity.
+
+        Write-time dedup already collapses >= 0.90 (``NEAR_DUPLICATE``), so the
+        residue is exactly this band. Keep the earlier row; the later row is
+        superseded (valid_to + superseded_by -> earlier id) and keeps its
+        evidence_snippet; the earlier row's evidence_snippet is only extended
+        when it was empty, so neither snippet is ever lost.
+        """
+        config = self.sweep_config
+        low = float(config.get("min_similarity") or 0.85)
+        high = float(config.get("max_similarity") or 0.90)
+        max_pairs = int(config.get("max_merge_pairs") or 0)
+        rows = self._sweep_rows(user_id, "valid_to IS NULL AND status='active'")
+        rows.sort(key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")))
+        pairs: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
+        for index, earlier in enumerate(rows):
+            for later in rows[index + 1 :]:
+                if earlier.get("kind") != later.get("kind"):
+                    continue
+                # Preference dimensions are distinct slots: cross-dimension
+                # pairs are never merged (same rule as the write pipeline).
+                if (earlier.get("predicate") and later.get("predicate")
+                        and earlier.get("predicate") != later.get("predicate")):
+                    continue
+                similarity = _similarity(earlier.get("content") or "", later.get("content") or "")
+                if low <= similarity < high:
+                    pairs.append((similarity, earlier, later))
+        pairs.sort(key=lambda item: (-item[0], str(item[1].get("id")), str(item[2].get("id"))))
+        consumed: set[str] = set()
+        judged = 0
+        for similarity, earlier, later in pairs:
+            if later["id"] in consumed or earlier["id"] in consumed:
+                continue
+            if judged >= max_pairs:
+                report.skipped.append(
+                    {
+                        "reason": "merge_budget_exhausted",
+                        "earlier_id": earlier["id"],
+                        "later_id": later["id"],
+                        "similarity": round(similarity, 4),
+                    }
+                )
+                continue
+            if not self._budget_allows(self.max_tokens):
+                report.skipped.append(
+                    {
+                        "reason": "budget_exhausted",
+                        "earlier_id": earlier["id"],
+                        "later_id": later["id"],
+                        "similarity": round(similarity, 4),
+                    }
+                )
+                continue
+            same = self._judge_merge_pair(earlier, later)
+            judged += 1
+            if same is None:
+                report.skipped.append(
+                    {
+                        "reason": "judge_unavailable",
+                        "earlier_id": earlier["id"],
+                        "later_id": later["id"],
+                        "similarity": round(similarity, 4),
+                    }
+                )
+                continue
+            if not same:
+                continue
+            if self._merge_pair(earlier, later, now):
+                consumed.add(later["id"])
+                report.merged.append(
+                    {
+                        "kept_id": earlier["id"],
+                        "superseded_id": later["id"],
+                        "similarity": round(similarity, 4),
+                        "evidence_kept": [
+                            str(earlier.get("evidence_snippet") or ""),
+                            str(later.get("evidence_snippet") or ""),
+                        ],
+                    }
+                )
+
+    def _judge_merge_pair(
+        self, earlier: dict[str, Any], later: dict[str, Any]
+    ) -> bool | None:
+        """Ask the LLM (or the injected semantic judge) whether two rows are one.
+
+        Returns True (merge), False (distinct) or None (no judge available).
+        """
+        if getattr(self, "semantic_judge", None) is not None:
+            try:
+                if hasattr(self.semantic_judge, "same"):
+                    return bool(
+                        self.semantic_judge.same(
+                            str(earlier.get("content") or ""),
+                            str(later.get("content") or ""),
+                            str(earlier.get("kind") or ""),
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001 - judgement is optional
+                LOG.debug("memory curator: merge judge failed (%s)", exc)
+                return None
+        if self.llm is None:
+            return None
+        prompt = json.dumps(
+            {
+                "kind": earlier.get("kind"),
+                "predicate": earlier.get("predicate"),
+                "earlier": str(earlier.get("content") or ""),
+                "later": str(later.get("content") or ""),
+            },
+            ensure_ascii=False,
+        )
+        reply = self._call_llm(_SWEEP_SYSTEM, prompt)
+        if reply is None:
+            return None
+        text = _strip_fence(reply)
+        start, end = text.find("{"), text.rfind("}")
+        if start >= 0 and end > start:
+            text = text[start : end + 1]
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return bool(parsed.get("same"))
+
+    def _merge_pair(
+        self, earlier: dict[str, Any], later: dict[str, Any], now: datetime
+    ) -> bool:
+        """Supersede the later row with the earlier one; keep both snippets."""
+        now_iso = iso(now)
+        earlier_evidence = str(earlier.get("evidence_snippet") or "")
+        later_evidence = str(later.get("evidence_snippet") or "")
+        combined = earlier_evidence
+        if not combined:
+            combined = later_evidence
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                updated = conn.execute(
+                    "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
+                    " WHERE id=? AND valid_to IS NULL AND status='active'",
+                    (now_iso, earlier["id"], now_iso, later["id"]),
+                )
+                if int(updated.rowcount) == 0:
+                    return False
+                if combined and combined != earlier_evidence:
+                    # Only fills an empty earlier snippet: an existing snippet
+                    # is never overwritten, so both evidences remain readable
+                    # (earlier row + superseded later row).
+                    conn.execute(
+                        "UPDATE user_memories SET evidence_snippet=? WHERE id=?",
+                        (combined, earlier["id"]),
+                    )
+                self._record_audit_row(
+                    conn,
+                    event_type="memory_curator",
+                    component="memory",
+                    action="merge",
+                    status="ok",
+                    user_id=str(earlier.get("user_id") or ""),
+                    metadata={
+                        "kept_id": earlier["id"],
+                        "superseded_id": later["id"],
+                        "kept_digest": _digest(earlier.get("content")),
+                        "superseded_digest": _digest(later.get("content")),
+                        "similarity": round(
+                            _similarity(
+                                str(earlier.get("content") or ""),
+                                str(later.get("content") or ""),
+                            ),
+                            4,
+                        ),
+                        "evidence_kept": [earlier_evidence, later_evidence],
+                    },
+                )
+            return True
+        finally:
+            conn.close()
+
+    def _sweep_archive(self, report: SweepReport, user_id: str, now: datetime) -> None:
+        """Archive active rows never used (hits=0) for >= 90 days."""
+        days = float(self.sweep_config.get("archive_days") or 0)
+        if days <= 0:
+            return
+        now_iso = iso(now)
+        rows = self._sweep_rows(user_id, "valid_to IS NULL AND status='active' AND hits=0")
+        for row in rows:
+            last_used = _ts_best(row, "last_used_at", "created_at", "updated_at")
+            if _age_days(last_used, now) < days:
+                continue
+            if not self._expire_row(row, now_iso, "stale_unused"):
+                continue
+            report.archived.append(
+                {
+                    "id": row["id"],
+                    "kind": row.get("kind"),
+                    "hits": int(row.get("hits") or 0),
+                    "last_used_at": str(row.get("last_used_at") or ""),
+                    "age_days": round(_age_days(last_used, now), 1),
+                    "digest": _digest(row.get("content")),
+                    "reason": "stale_unused",
+                }
+            )
+
+    def _sweep_hard_delete(
+        self,
+        report: SweepReport,
+        user_id: str,
+        now: datetime,
+        user: dict[str, Any] | None = None,
+    ) -> None:
+        """Hard delete archived rows past the retention window (audit digest)."""
+        days = float(self.sweep_config.get("hard_delete_days") or 0)
+        if days <= 0:
+            return
+        rows = self._sweep_rows(user_id, "status='archived'")
+        for row in rows:
+            archived_at = _ts_best(row, "valid_to", "updated_at", "last_used_at", "created_at")
+            age = _age_days(archived_at, now)
+            if age < days:
+                continue
+            if not self._hard_delete_row(row, user):
+                continue
+            report.hard_deleted.append(
+                {
+                    "id": row["id"],
+                    "kind": row.get("kind"),
+                    "archived_at": str(row.get("valid_to") or ""),
+                    "age_days": round(age, 1),
+                    "digest": _digest(row.get("content")),
+                    "content_chars": len(str(row.get("content") or "")),
+                    "reason": "archived_retention_expired",
+                }
+            )
+
+    def _hard_delete_row(
+        self, row: dict[str, Any], user: dict[str, Any] | None = None
+    ) -> bool:
+        """Delete one archived row and audit the summary (never raw content).
+
+        Attachments are removed explicitly (FK cascade is PostgreSQL-only in
+        the SQLite schema)."""
+        user_id = str(row.get("user_id") or "")
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                if user is not None:
+                    # Explicit deletion semantics: a non-admin user may only
+                    # hard delete their own personal rows (department/org rows
+                    # need the admin role).
+                    role = str(user.get("role") or "member")
+                    scope = str(row.get("scope") or "personal")
+                    if scope == "personal" and user_id != str(user.get("id") or ""):
+                        return False
+                    if scope == "department" and role not in {"admin", "manager"}:
+                        return False
+                    if scope == "org" and role != "admin":
+                        return False
+                deleted = conn.execute(
+                    "DELETE FROM user_memories WHERE id=? AND status='archived'",
+                    (row["id"],),
+                )
+                if int(deleted.rowcount) == 0:
+                    return False
+                try:
+                    conn.execute(
+                        "DELETE FROM memory_attachments WHERE memory_id=?",
+                        (row["id"],),
+                    )
+                except Exception:  # noqa: BLE001 - attachments table optional
+                    pass
+                self._record_audit_row(
+                    conn,
+                    event_type="memory_delete",
+                    component="memory",
+                    action="curator_hard_delete",
+                    status="ok",
+                    user_id=user_id,
+                    metadata={
+                        "memory_id": row["id"],
+                        "kind": row.get("kind"),
+                        "digest": _digest(row.get("content")),
+                        "content_chars": len(str(row.get("content") or "")),
+                        "created_at": str(row.get("created_at") or ""),
+                        "archived_at": str(row.get("valid_to") or ""),
+                        "reason": "archived_retention_expired",
+                    },
+                )
+            return True
+        finally:
+            conn.close()
+
+    def forget_memory(
+        self,
+        user_id: str,
+        memory_id: str,
+        *,
+        user: dict[str, Any] | None = None,
+        reason: str = "user_deleted",
+        profile_report: CuratorReport | None = None,
+    ) -> bool:
+        """User-initiated deletion: immediate hard delete + profile refresh.
+
+        PIPL: an active deletion request is honoured at once (never waiting for
+        the 180-day retention). The audit row keeps a content digest and the
+        pre-delete snapshot is the caller's responsibility if it needs one.
+        """
+        if not memory_id or not self.db_path:
+            return False
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM user_memories WHERE id=? AND user_id=?",
+                (memory_id, user_id),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return False
+        record = dict(row)
+        if user is not None:
+            role = str(user.get("role") or "member")
+            scope = str(record.get("scope") or "personal")
+            if scope == "org" and role != "admin":
+                return False
+            if scope == "department" and role not in {"admin", "manager"}:
+                return False
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                deleted = conn.execute(
+                    "DELETE FROM user_memories WHERE id=? AND user_id=?",
+                    (memory_id, user_id),
+                )
+                if int(deleted.rowcount) == 0:
+                    return False
+                try:
+                    conn.execute(
+                        "DELETE FROM memory_attachments WHERE memory_id=?", (memory_id,)
+                    )
+                except Exception:  # noqa: BLE001 - attachments table optional
+                    pass
+                self._record_audit_row(
+                    conn,
+                    event_type="memory_delete",
+                    component="memory",
+                    action="curator_hard_delete",
+                    status="ok",
+                    user_id=user_id,
+                    metadata={
+                        "memory_id": memory_id,
+                        "kind": record.get("kind"),
+                        "digest": _digest(record.get("content")),
+                        "content_chars": len(str(record.get("content") or "")),
+                        "reason": reason,
+                    },
+                )
+        finally:
+            conn.close()
+        # Profile sync: the deleted memory must leave the summary at once.
+        report = profile_report if profile_report is not None else CuratorReport(
+            user_id=user_id
+        )
+        self._refresh_profile(report, user_id)
+        return True
+
+    def maybe_sweep(
+        self, user_id: str, *, user: dict[str, Any] | None = None
+    ) -> SweepReport | None:
+        """Daily sweep, implemented lazily: only runs when >= 20h since last.
+
+        The ``last_sweep`` marker is an ``audit_events`` row, so no new storage
+        is introduced. Returns None while throttled. Never raises.
+        """
+        if not user_id:
+            return None
+        try:
+            hours = float(self.sweep_config.get("sweep_interval_hours") or 0)
+            due = True
+            if hours > 0:
+                last = self._last_sweep(user_id)
+                due = last is None or (_utcnow() - last) >= timedelta(hours=hours)
+            if not due:
+                return None
+            report = self.sweep_user_memories(user_id, user=user)
+            self._record_last_sweep(user_id, report)
+            return report
+        except Exception as exc:  # noqa: BLE001 - sweep trigger is soft
+            LOG.warning("memory curator: maybe_sweep failed (soft): %s", exc)
+            return None
+
+    def _last_sweep(self, user_id: str) -> datetime | None:
+        if not self.db_path:
+            return None
+        conn = None
+        try:
+            conn = connect(self.db_path)
+            row = conn.execute(
+                "SELECT created_at FROM audit_events"
+                " WHERE event_type='memory_curator' AND action='last_sweep'"
+                " AND user_id=? ORDER BY created_at DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+        except Exception as exc:  # noqa: BLE001 - marker read is soft
+            LOG.debug("memory curator: last_sweep read failed (%s)", exc)
+            return None
+        finally:
+            if conn is not None:
+                conn.close()
+        if row is None:
+            return None
+        return _parse_ts(row["created_at"])
+
+    def _record_last_sweep(self, user_id: str, report: SweepReport) -> None:
+        if not self.db_path:
+            return
+        task = self._marker_task
+        if task is None:
+            task = self._marker_task = new_id("task")
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                self._record_audit_row(
+                    conn,
+                    event_type="memory_curator",
+                    component="memory",
+                    action="last_sweep",
+                    status=report.status,
+                    user_id=user_id,
+                    metadata=dict(
+                        report.compact(),
+                        sweep_id=task,
+                        conversation_id=task,
+                    ),
+                    conversation_id=task,
+                )
+        except Exception as exc:  # noqa: BLE001 - marker write is soft
+            LOG.debug("memory curator: last_sweep write failed (%s)", exc)
+        finally:
+            conn.close()
+
+    def _record_audit_row(
+        self,
+        conn: Any,
+        *,
+        event_type: str,
+        component: str,
+        action: str,
+        status: str,
+        user_id: str,
+        metadata: dict[str, Any],
+        conversation_id: str = "",
+    ) -> None:
+        """Insert one audit row inside an existing transaction."""
+        conn.execute(
+            """
+            INSERT INTO audit_events(id, request_id, user_id, conversation_id,
+                run_id, event_type, component, action, status, duration_ms,
+                failure_class, metadata_json, created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                new_id("evt"),
+                "",
+                user_id,
+                conversation_id,
+                "",
+                event_type,
+                component,
+                action[:160],
+                status,
+                0,
+                "",
+                dump_json(metadata)[:8000],
+                iso(),
+            ),
+        )
+
+    def current_lifecycle_report(self, user_id: str) -> dict[str, int]:
+        """Cheap read-only snapshot of the lifecycle state for one user."""
+        if not user_id or not self.db_path:
+            return {}
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT"
+                " SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active,"
+                " SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived,"
+                " SUM(CASE WHEN kind='task' AND valid_to IS NULL THEN 1 ELSE 0 END) AS open_tasks"
+                " FROM user_memories WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            return {
+                "active": int(row["active"] or 0),
+                "archived": int(row["archived"] or 0),
+                "open_tasks": int(row["open_tasks"] or 0),
+            }
+        except Exception as exc:  # noqa: BLE001 - report is optional
+            LOG.debug("memory curator: lifecycle report failed (%s)", exc)
+            return {}
+        finally:
+            conn.close()
+
+    def _audit_sweep(
+        self, report: SweepReport, status: str, *, failure_class: str = ""
+    ) -> None:
+        if self.audit is None:
+            return
+        try:
+            self.audit.record(
+                event_type="memory_curator",
+                component="memory",
+                action="sweep",
+                status=status,
+                failure_class=failure_class,
+                metadata={
+                    "user_id": report.user_id,
+                    **report.compact(),
+                    "budget_used": report.budget_used,
+                    "budget_max": report.budget_max,
+                    "error": report.error,
+                },
+                user_id=report.user_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - audit is optional
+            LOG.debug("memory curator: sweep audit write failed (%s)", exc)
+
     # ------------------------------------------------------------ idempotency
 
     def _ensure_ledger(self) -> bool:
@@ -875,6 +1710,7 @@ class MemoryCurator:
                     "superseded": report.superseded,
                     "budget_used": report.budget_used,
                     "budget_max": report.budget_max,
+                    "profile_refreshed": report.profile_refreshed,
                 },
                 conversation_id=report.conversation_id,
             )

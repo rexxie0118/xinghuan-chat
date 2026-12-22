@@ -454,6 +454,25 @@ class UserProfiler:
             conn.close()
         return self.get(user_id)
 
+    def refresh_if_due(self, user_id: str) -> dict[str, Any] | None:
+        """Refresh entry point for background callers (Curator hook).
+
+        Unlike the read path (``get(..., refresh_if_due=True)``) this is the
+        write-side hook: it refreshes only when the stored profile is actually
+        stale, never raises, and returns the saved profile. ``None`` means no
+        refresh was needed or the LLM was unavailable -- both are soft
+        outcomes; callers such as the Memory Curator therefore never fail on
+        a profile refresh.
+        """
+        try:
+            current = self.get(user_id)
+            if not self._should_refresh(current, user_id):
+                return None
+            return self.refresh(user_id)
+        except Exception as exc:  # noqa: BLE001 - profile is always optional
+            LOG.warning("profile refresh hook failed (soft): %s", exc)
+            return None
+
     def refresh(self, user_id: str) -> dict[str, Any] | None:
         """Refresh the summary; all failures are soft and logged."""
         try:

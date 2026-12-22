@@ -472,6 +472,19 @@ def init_db(path: Path | str) -> None:
                     "authority": "INTEGER NOT NULL DEFAULT 0",
                     "source_category": "TEXT NOT NULL DEFAULT 'user_stated'",
                     "use_authorized": "INTEGER NOT NULL DEFAULT 0",
+                    # Curator lifecycle sweep (slice 2): explicit TTL for a
+                    # memory row. ``''`` means "no explicit expiry"; a
+                    # ``kind=task`` row without a value falls back to the
+                    # Curator's 30-day default TTL.
+                    #
+                    # PostgreSQL owner migration (NOT runtime DDL): the app
+                    # role is non-owner/non-DDL, so the database owner runs
+                    # ``ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS
+                    # expires_at TEXT DEFAULT ''`` once by hand before rollout.
+                    # SQLite has no ``IF NOT EXISTS`` on ADD COLUMN; this
+                    # migration list entry is its idempotent equivalent
+                    # (``_ensure_columns`` skips a column that already exists).
+                    "expires_at": "TEXT DEFAULT ''",
                 },
             )
             conn.execute(
