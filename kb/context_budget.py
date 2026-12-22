@@ -64,6 +64,7 @@ class BudgetReport:
     used_tokens: int = 0
     truncated: bool = False
     dropped_sections: list[str] = field(default_factory=list)
+    section_tokens: dict[str, int] = field(default_factory=dict)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -73,6 +74,7 @@ class BudgetReport:
             "used_tokens": self.used_tokens,
             "truncated": self.truncated,
             "dropped_sections": self.dropped_sections,
+            "section_tokens": self.section_tokens,
         }
 
 
@@ -124,6 +126,7 @@ class ContextBudget:
                 continue
             selected[index] = text
             remaining -= estimate_tokens(text)
+            report.section_tokens[section.label] = estimate_tokens(text)
             if truncated:
                 report.truncated = True
             if section.required and not text:
