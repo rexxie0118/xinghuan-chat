@@ -411,7 +411,7 @@ ul { margin: 0; padding: 0; }
 .app-shell {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
-  height: 100dvh; overflow: hidden;
+  height: 100vh; height: 100svh; overflow: hidden; /* svh=稳定视口：Safari 工具栏收展不再改变布局高度 */
   transition: grid-template-columns .28s var(--ease);
 }
 .app-shell.panel-hidden { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
@@ -2191,7 +2191,7 @@ html, body { overflow-x: clip; }
 
 /* 移动端输入框：38% 屏高内自由伸缩（几乎永不内部滚动 → 不捕获滑动） */
 @media (max-width: 860px) {
-  .composer textarea { max-height: 38dvh; }
+  .composer textarea { max-height: 38svh; }
 }
 
 /* 移动端输入框固定底部：滚动/工具栏收起时钉死不动，背景不透明防内容透出 */
