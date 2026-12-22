@@ -4341,20 +4341,25 @@
    到边界就完全放手（不 preventDefault 不推 scrollTop）——避免压住回弹造成"卡住"。 */
 (function () {
   const input = document.getElementById("message-input");
+  const wrap = document.querySelector(".composer-wrap");
   const scroller = document.querySelector("#chat-scroll");
-  if (!input || !scroller) return;
-  let lastY = 0;
-  input.addEventListener("touchstart", (e) => { lastY = e.touches[0].clientY; }, { passive: true });
-  input.addEventListener("touchmove", (e) => {
+  if (!input || !wrap || !scroller) return;
+  let lastY = 0, startedOnTextarea = false;
+  wrap.addEventListener("touchstart", (e) => {
+    lastY = e.touches[0].clientY;
+    startedOnTextarea = e.target === input;
+  }, { passive: true });
+  wrap.addEventListener("touchmove", (e) => {
     const y = e.touches[0].clientY;
     const dy = lastY - y;                    // 上滑为正
     lastY = y;
     const max = scroller.scrollHeight - scroller.clientHeight;
     const overflow = input.scrollHeight - input.clientHeight;
+    const innerOk = startedOnTextarea && overflow > 1 &&
+                    input.scrollTop > 0 && input.scrollTop < overflow - 1;
+    if (innerOk) return;                     // 长文本：textarea 内部自己滚
     const chainedDown = dy < 0 && scroller.scrollTop > 0;          // 手指下滑且有上方余量
     const chainedUp   = dy > 0 && scroller.scrollTop < max - 1;    // 手指上滑且有下方余量
-    const innerOk     = overflow > 1 && input.scrollTop > 0 && input.scrollTop < overflow - 1;
-    if (innerOk) return;                     // 输入框内部自己滚
     if (chainedDown || chainedUp) {
       scroller.scrollTop += dy;
       e.preventDefault();
