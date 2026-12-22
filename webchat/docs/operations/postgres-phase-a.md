@@ -1,6 +1,6 @@
 # Phase A-1 · PostgreSQL operations
 
-Status: migration/verification/backup path is implemented and validated on an isolated 8788 service. Production cutover of the 8787 launchd service is intentionally left to the cutover owner; this branch does not edit plists.
+Status: production 8787 is cut over to PostgreSQL. SQLite remains the pre-cutover ledger at `backups/sqlite-final-20261222-0921.sqlite3`; it is not the live database.
 
 ## Runtime roles
 
@@ -12,16 +12,26 @@ Status: migration/verification/backup path is implemented and validated on an is
 Create the app role with a secret from the normal secret store (never in git or docs):
 
 ```sql
-CREATE ROLE xinghuan_app LOGIN PASSWORD '<secret>'
+CREATE ROLE xinghuan_app LOGIN PASSWORD '<app-password-from-secret-store>'
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 GRANT CONNECT ON DATABASE xinghuan TO xinghuan_app;
-GRANT USAGE, CREATE ON SCHEMA public TO xinghuan_app;
+GRANT USAGE ON SCHEMA public TO xinghuan_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO xinghuan_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO xinghuan_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE xinghuan IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO xinghuan_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE xinghuan IN SCHEMA public
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO xinghuan_app;
 ```
 
-`CREATE` is required only so the existing service bootstrap can no-op an existing schema; schema changes remain owner-led. `kb/db.py` skips runtime DDL when the shared KB schema already exists, so the app role can be denied table ownership.
+The app role has no schema `CREATE`, DDL, superuser, or bypass-RLS rights. Owner-led migrations apply these grants automatically for the role named by `WEBCHAT_PG_APP_ROLE` (default `xinghuan_app`). To create a missing role during migration, set `WEBCHAT_PG_APP_PASSWORD`; the password is bound as a SQL parameter and is never logged. For an existing environment, apply idempotently with:
+
+```sh
+.venv/bin/python -m webchat.pg_roles \
+  --postgres '<owner-dsn-from-secret-store>' \
+  --app-role xinghuan_app \
+  --owner-role xinghuan
+```
 
 ## Image and container
 
@@ -58,7 +68,7 @@ sqlite3 /path/to/webchat.sqlite3 ".backup '/tmp/webchat-final.sqlite3'"
 Use the **owner** DSN only for migration:
 
 ```sh
-WEBCHAT_DB_URL='postgresql://xinghuan:<owner-secret>@127.0.0.1:5432/xinghuan' \
+WEBCHAT_DB_URL='<owner-dsn-from-secret-store>' \
   .venv/bin/python -m webchat.pg_migrate \
   --sqlite /tmp/webchat-final.sqlite3 --verify
 ```
@@ -68,18 +78,20 @@ WEBCHAT_DB_URL='postgresql://xinghuan:<owner-secret>@127.0.0.1:5432/xinghuan' \
 KB migration also uses the owner DSN, then checks pgvector:
 
 ```sh
-WEBCHAT_KB_DB_URL='postgresql://xinghuan:<owner-secret>@127.0.0.1:5432/xinghuan' \
+WEBCHAT_KB_DB_URL='<owner-dsn-from-secret-store>' \
   .venv/bin/python -m webchat.kb_pg_migrate --data-dir webchat/data --verify
-WEBCHAT_KB_DB_URL='postgresql://xinghuan:<owner-secret>@127.0.0.1:5432/xinghuan' \
+WEBCHAT_KB_DB_URL='<owner-dsn-from-secret-store>' \
   .venv/bin/python -m webchat.kb_pgvector_migrate --data-dir webchat/data --verify
 ```
 
 Switch the service to the **app** DSNs:
 
 ```sh
-WEBCHAT_DB_URL='postgresql://xinghuan_app:<app-secret>@127.0.0.1:5432/xinghuan'
-WEBCHAT_KB_DB_URL='postgresql://xinghuan_app:<app-secret>@127.0.0.1:5432/xinghuan'
+WEBCHAT_DB_URL='<app-dsn-from-secret-store>'
+WEBCHAT_KB_DB_URL='<app-dsn-from-secret-store>'
 ```
+
+Replace both `<...-dsn-from-secret-store>` values with DSNs read from the secret store; do not paste development or production passwords into documentation or shell history.
 
 Do not change `WEBCHAT_PI_CONTAINER_RUNTIME`, route mode, or pi runtime settings during this cutover.
 
@@ -104,7 +116,7 @@ The drill restores into disposable `xinghuan_restore_drill`, compares control co
 
 ## Rollback
 
-Before accepting PG writes, rollback is to remove/unset both URL variables and restart; the service resumes SQLite.
+The pre-cutover SQLite ledger is preserved at `backups/sqlite-final-20261222-0921.sqlite3`. Before accepting PG writes, rollback was to remove/unset both URL variables and restart.
 
 If PG has already accepted writes, a simple URL rollback loses those PG-side deltas because there is no reverse PG→SQLite migration in Phase A. In that case, freeze writes, export needed rows manually or wait for a reverse-copy tool, and only then switch. Do not treat the old SQLite files as current after PG traffic has started.
 

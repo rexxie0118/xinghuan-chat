@@ -3,6 +3,14 @@
   "updated_at": "2026-12-22",
   "iterations": [
     {
+      "id": "2026-12-22-03",
+      "title": "PostgreSQL app-role grants 自动化与 cutover 后权限复盘",
+      "date": "2026-12-22",
+      "summary": "owner-led grant 自动覆盖 schema-wide tables/sequences/default privileges；app role 无 superuser/bypass-RLS/DDL，ops DSN 示例通用化。",
+      "record": "iterations/2026-12-22-03.html",
+      "diagrams": []
+    },
+    {
       "id": "2026-12-22-02",
       "title": "Phase A-1：主库与四个 KB 迁 PostgreSQL，备份/恢复与隔离回归打通",
       "date": "2026-12-22",
