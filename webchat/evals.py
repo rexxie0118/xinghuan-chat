@@ -3,6 +3,11 @@
 Run:
     python -m webchat.evals
     python -m webchat.evals --json
+
+TODO (eval gaps, see docs/backlog/task-evals-gaps.md):
+  - complexity classification has no labelled gold set, so the <5% simple
+    misjudgement target from task-planning.md cannot be measured yet;
+  - these evals run on SQLite only and have no PostgreSQL baseline parity.
 """
 
 from __future__ import annotations

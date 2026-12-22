@@ -7,6 +7,10 @@ Run:
 These are behavioral regressions, not a benchmark leaderboard. They cover
 constraint recall, supersession, scope boundaries, approval, provenance,
 quality gating and rollback using a temporary SQLite database.
+
+TODO (eval gaps, see docs/backlog/task-evals-gaps.md):
+  - profile summary quality is not graded (citations are validated, but
+    over-inference / missing evidence / sensitive attributes are not scored).
 """
 
 from __future__ import annotations

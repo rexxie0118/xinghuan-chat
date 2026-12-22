@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""中文 KB 检索评测 v1。"""
+"""中文 KB 检索评测 v1。
+
+TODO (eval gaps, see docs/backlog/task-evals-gaps.md):
+  - scoring is keyword substring matching, not semantic judgement;
+  - only 10 cases, no “should abstain” negative cases, and department
+    isolation noise is mixed with real routing failures;
+  - SQLite only, so the PostgreSQL path has no comparison baseline.
+"""
 
 EVAL_CASES = [
     {"id": "cn-001", "query": "年假有多少天", "expect_any": ["年假", "带薪休假"], "doc_hint": "年假"},
