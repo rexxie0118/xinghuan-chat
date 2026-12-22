@@ -266,6 +266,18 @@ SCHEMA = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_conversation_summaries_stale"
     " ON conversation_summaries(stale, created_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS skills_registry (
+        name          TEXT PRIMARY KEY UNIQUE,
+        git_version   TEXT NOT NULL DEFAULT '',
+        enabled       INTEGER NOT NULL DEFAULT 0,
+        scope         TEXT NOT NULL DEFAULT 'selfiter',
+        authorized_by TEXT NOT NULL DEFAULT '',
+        created_at    TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_skills_registry_enabled"
+    " ON skills_registry(enabled, scope)",
 ]
 
 

@@ -20,10 +20,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import getpass
 from dataclasses import dataclass, field
@@ -33,6 +35,8 @@ from typing import Any, Protocol
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BRANCH_PREFIX = "selfiter/"
 GATE_ENV = "XINGHUAN_SELFITER_GATE"
+REFLECT_TIMEOUT_SECONDS = 60.0
+LOG = logging.getLogger("webchat.selfiter")
 
 
 # ------------------------------------------------------------------ model
@@ -138,6 +142,99 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     )
 
 
+def _reflect_after_commit(
+    task: TaskSpec,
+    repo_root: Path,
+    worktree: Path,
+    commit: str,
+    reflect_llm: Any = None,
+) -> None:
+    """Committed 阶段钩子：异步提炼技能草稿（draft，不注册生效）。"""
+    try:
+        from .procedural_memory import reflect_and_store
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("procedural memory 钩子不可用：%s", exc)
+        return
+
+    trajectory = _locate_trajectory(task, worktree)
+    if trajectory is None:
+        LOG.info("selfiter %s：未找到轨迹，跳过技能提炼", task.task_id)
+        return
+
+    llm = reflect_llm
+    if llm is None:
+        llm = _default_reflect_llm()
+    if llm is None:
+        LOG.info("selfiter %s：无可用 LLM，跳过技能提炼", task.task_id)
+        return
+
+    target_dir = repo_root / "webchat" / "skills" / "generated"
+    audit = _local_audit(repo_root)
+
+    def run() -> None:
+        try:
+            draft = reflect_and_store(
+                trajectory,
+                llm,
+                target_dir=target_dir,
+                audit=audit,
+                fallback_name=task.task_id,
+                run_id=commit,
+            )
+            if draft is not None:
+                LOG.info("selfiter %s：技能草稿已落盘 %s", task.task_id, draft.path)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("procedural memory 提炼失败（soft）：%s", exc)
+
+    try:
+        thread = threading.Thread(
+            target=run, name=f"selfiter-reflect-{task.task_id}", daemon=True
+        )
+        thread.start()
+        thread.join(timeout=REFLECT_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("procedural memory 线程启动失败（soft）：%s", exc)
+
+
+def _locate_trajectory(task: TaskSpec, worktree: Path) -> Path | None:
+    """Find the trajectory produced by the implementer (json or jsonl)."""
+    from .procedural_memory import locate_trajectory
+
+    return locate_trajectory(task.task_id, worktree)
+
+
+def _default_reflect_llm():
+    """Best-effort LLM callable from the configured KB provider (None if mock)."""
+    try:
+        chat = build_chat(None)
+    except BaseException as exc:  # noqa: BLE001 - SystemExit included
+        LOG.info("selfiter 反思：未配置可用 LLM（%s）", exc)
+        return None
+
+    def _call(system: str, user: str, max_tokens: int = 2000) -> str:
+        return str(chat(system, user, max_tokens=max_tokens) or "")
+
+    return _call
+
+
+def _local_audit(repo_root: Path):
+    """Audit log on the local sqlite db, or None when unavailable."""
+    try:
+        from .observability import AuditLog
+
+        data_dir = Path(
+            os.getenv("WEBCHAT_DATA_DIR") or (REPO_ROOT / "webchat" / "data")
+        )
+        db_path = Path(
+            os.getenv("WEBCHAT_DB") or (data_dir / "webchat.sqlite3")
+        )
+        if not db_path.exists():
+            return None
+        return AuditLog(db_path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def run_track(
     task: TaskSpec,
     *,
@@ -147,6 +244,7 @@ def run_track(
     keep: bool = False,
     test_timeout: float = 900.0,
     base: str = "HEAD",
+    reflect_llm: Any = None,
 ) -> TrackResult:
     started = time.monotonic()
     branch = BRANCH_PREFIX + task.task_id
@@ -246,6 +344,8 @@ def run_track(
             return finish(False, "failed_commit", test_summary=tail, error=committed.stderr.strip()[:300])
         sha = _git(worktree, "rev-parse", "HEAD").stdout.strip()
         destroy(keep, True)  # 分支保留等人工 review；worktree 目录默认清掉
+        # committed 阶段：异步提炼技能草稿（失败不影响结果）
+        _reflect_after_commit(task, repo_root, worktree, sha, reflect_llm=reflect_llm)
         return finish(True, "committed", test_summary=tail, commit=sha, warning=implementation_warning)
     except KeyboardInterrupt:
         destroy(keep, False)
