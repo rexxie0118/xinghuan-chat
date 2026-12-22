@@ -68,6 +68,7 @@ from .pi_agent import PiAgentIdleReaper, PiAgentManager, check_pi_runtime_cli
 from .pi_usage import PiUsageStore
 from .tools import ToolError, build_tool_registry
 from .websearch import register_web_tools
+from .user_profile import UserProfiler
 from .user_memory import MemoryConflict, UserMemoryService
 from .runtime.cancel import ActiveRuns
 from .runtime.failures import RunCancelled, classify_exception
@@ -158,6 +159,10 @@ class MemoryIn(BaseModel):
     scope: Literal["personal", "department", "org"] = "personal"
     scope_id: str = Field(default="", max_length=80)
     agent_id: str = Field(default="", max_length=80)
+
+
+class ProfileOptIn(BaseModel):
+    enabled: bool = False
 
 
 class ConnectorIn(BaseModel):
@@ -347,6 +352,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             LOG.warning("summary chat provider unavailable: %s", exc)
             return None
 
+    profile_chat = summary_chat()
+    profile_model = str(
+        getattr(profile_chat, "chat_model", "") or getattr(profile_chat, "model", "") or ""
+    )
+
     def refresh_conversation_summary(user_id: str, conversation_id: str) -> None:
         """Lazy L1 directory refresh after a chat run: never raises."""
         chat = summary_chat()
@@ -380,6 +390,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             semantic_judge = LLMSemanticJudge(judge_service.provider.chat)
             LOG.info("semantic memory merge enabled (LLM judge)")
     memory_store = UserMemoryService(settings.db_path, semantic_judge=semantic_judge)
+    user_profiler = UserProfiler(
+        settings.db_path,
+        memory_service=memory_store,
+        chat=profile_chat,
+        model=profile_model,
+    )
     pi_usage_store = PiUsageStore(settings.db_path)
     pi_agent_manager = PiAgentManager(
         settings,
@@ -541,6 +557,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.active_runs = active_runs
     app.state.gate = gate
     app.state.user_memory = memory_store
+    app.state.user_profiler = user_profiler
     app.state.pi_usage_store = pi_usage_store
     app.state.runner = runner
     app.state.kernel = kernel
@@ -623,6 +640,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             source = memory.get("source_conversation_id") or ""
             memory["source_conversation_title"] = titles.get(source, "")
         return memories
+
+    def maybe_refresh_profile(user_id: str) -> None:
+        """Lazy profile refresh once at least five active memories exist."""
+        try:
+            if memory_store.stats(user_id).get("active", 0) >= 5:
+                user_profiler.get(user_id, refresh_if_due=True)
+        except Exception as exc:  # noqa: BLE001 - profile is optional
+            LOG.warning("lazy profile refresh failed: %s", exc)
 
     # ---------------------------------------------------------------- meta
 
@@ -956,6 +981,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        maybe_refresh_profile(user["id"])
         return {
             "memory": result,
             "memories": memory_payload(user),
@@ -1116,6 +1142,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id=user["id"],
         )
         return {"memory": result, "stats": memory_store.stats(user["id"], user=user)}
+
+    @app.get("/api/profile")
+    def get_profile(user: dict[str, Any] = User) -> dict[str, Any]:
+        # There is deliberately no user_id parameter: even an admin can only
+        # request the profile bound to their own authenticated account.
+        return user_profiler.payload(user["id"], refresh_if_due=True)
+
+    @app.post("/api/profile/refresh")
+    def refresh_profile(user: dict[str, Any] = User) -> dict[str, Any]:
+        result = user_profiler.refresh(user["id"])
+        if result is None:
+            raise HTTPException(status_code=503, detail="画像刷新暂时不可用")
+        return user_profiler.payload(user["id"])
+
+    @app.post("/api/profile/behavior-opt-in")
+    def set_profile_behavior_opt_in(
+        payload: ProfileOptIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        user_profiler.set_behavior_opt_in(user["id"], payload.enabled)
+        if not payload.enabled:
+            user_profiler.refresh(user["id"])
+        return user_profiler.payload(user["id"])
+
+    @app.delete("/api/profile/memory/{memory_id}")
+    def delete_profile_memory(memory_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        snapshot = user_profiler.delete_memory(user["id"], memory_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="记忆不存在")
+        refreshed = user_profiler.refresh(user["id"])
+        if refreshed is None:
+            user_profiler.invalidate(user["id"])
+        audit.record(
+            event_type="memory_delete",
+            component="profile",
+            action="forget",
+            status="ok",
+            metadata={"op": "delete", "memory_id": memory_id, "snapshot": snapshot},
+            user_id=user["id"],
+        )
+        return user_profiler.payload(user["id"])
 
     @app.delete("/api/memories/{memory_id}")
     def delete_memory(memory_id: str, user: dict[str, Any] = User) -> dict[str, Any]:

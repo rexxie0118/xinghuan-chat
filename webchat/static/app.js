@@ -3119,6 +3119,185 @@
     return role === "manager" && memory.scope === "department" && memory.scope_id === state.user?.department;
   }
 
+  async function openProfilePanel() {
+    const root = modalShell();
+    const card = document.createElement("div");
+    card.className = "modal-card memory-modal";
+    card.innerHTML = `
+      <div class="memory-head">
+        <h3>我的画像</h3>
+        <button class="icon-btn profile-close" type="button" aria-label="关闭画像">
+          <svg class="icon"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <div class="memory-body">
+        <p class="memory-note">画像仅用于改善本账号获得的服务，禁止用于绩效、考核或监控；只有本人可见，管理员也无权查看他人画像。</p>
+        <div class="memory-filters">
+          <button class="memory-filter" type="button" data-profile-refresh>刷新画像</button>
+          <button class="memory-filter" type="button" data-profile-optin>行为推断：关闭</button>
+        </div>
+        <div class="profile-summary"></div>
+        <div class="profile-dimensions"></div>
+        <h4>引用记忆</h4>
+        <div class="profile-memories"></div>
+      </div>
+    `;
+    root.append(card);
+    card.querySelector(".profile-close").addEventListener("click", () => {
+      root.hidden = true;
+      root.innerHTML = "";
+    });
+
+    const summaryEl = card.querySelector(".profile-summary");
+    const dimensionsEl = card.querySelector(".profile-dimensions");
+    const memoriesEl = card.querySelector(".profile-memories");
+    const optinButton = card.querySelector("[data-profile-optin]");
+
+    function render(data) {
+      const profile = data || {};
+      const sentences = profile.summary_sentences || [];
+      summaryEl.innerHTML = "";
+      if (!sentences.length && !profile.summary) {
+        const empty = document.createElement("p");
+        empty.className = "memory-empty";
+        empty.textContent = "还没有画像摘要。可用记忆达到 5 条后，或在有画像模型时手动刷新。";
+        summaryEl.append(empty);
+      } else {
+        for (const sentence of sentences) {
+          const item = document.createElement("div");
+          item.className = "memory-card";
+          const text = document.createElement("p");
+          text.className = "memory-content";
+          text.textContent = sentence.text;
+          const ids = document.createElement("div");
+          ids.className = "memory-source";
+          ids.textContent = `依据：${(sentence.memory_ids || []).join(", ") || "无"}`;
+          item.append(text, ids);
+          summaryEl.append(item);
+        }
+        if (!sentences.length && profile.summary) {
+          const legacy = document.createElement("p");
+          legacy.textContent = profile.summary;
+          summaryEl.append(legacy);
+        }
+      }
+
+      dimensionsEl.innerHTML = "";
+      const aggregate = profile.aggregate || {};
+      const preferences = aggregate.preferences || {};
+      const grid = document.createElement("div");
+      grid.className = "memory-stats";
+      for (const [key, value] of Object.entries(preferences)) {
+        const span = document.createElement("span");
+        span.className = "memory-count";
+        span.textContent = `${key}: ${value || "未识别"}`;
+        grid.append(span);
+      }
+      const memoryStat = aggregate.memory || {};
+      const confidence = document.createElement("span");
+      confidence.className = "memory-count";
+      confidence.textContent = `加权置信度 ${Number(memoryStat.weighted_confidence || 0).toFixed(3)}`;
+      grid.append(confidence);
+      dimensionsEl.append(grid);
+      if (profile.behavior_opt_in) {
+        const behavior = document.createElement("p");
+        behavior.className = "memory-source";
+        const topics = (aggregate.top_topics || []).slice(0, 5).map((item) => item.topic).join("、");
+        behavior.textContent = `行为推断已开启：常见主题 ${topics || "暂无"}。`;
+        dimensionsEl.append(behavior);
+      }
+
+      memoriesEl.innerHTML = "";
+      const entries = profile.memory_entries || [];
+      if (!entries.length) {
+        const empty = document.createElement("div");
+        empty.className = "memory-empty";
+        empty.textContent = "画像当前没有引用 active 记忆。";
+        memoriesEl.append(empty);
+      } else {
+        for (const entry of entries) {
+          const article = document.createElement("article");
+          article.className = "memory-card";
+          const top = document.createElement("div");
+          top.className = "memory-card-top";
+          const kind = document.createElement("span");
+          kind.className = "memory-kind";
+          kind.textContent = memoryKindLabel(entry.kind || "fact");
+          const date = document.createElement("time");
+          date.textContent = memoryDate(entry.created_at || "");
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "memory-delete";
+          remove.textContent = "删除";
+          remove.addEventListener("click", async () => {
+            if (!window.confirm("从画像中软删除这条记忆？")) return;
+            remove.disabled = true;
+            try {
+              const updated = await api(`/api/profile/memory/${encodeURIComponent(entry.id)}`, {
+                method: "DELETE",
+              });
+              render(updated);
+              toast("已删除并刷新画像");
+            } catch (err) {
+              toast(err.message, "error");
+              remove.disabled = false;
+            }
+          });
+          top.append(kind, date, remove);
+          const content = document.createElement("p");
+          content.className = "memory-content";
+          content.textContent = entry.content || "";
+          const evidence = document.createElement("div");
+          evidence.className = "memory-source";
+          evidence.textContent = `证据：${entry.evidence_snippet || entry.content || ""}`;
+          article.append(top, content, evidence);
+          memoriesEl.append(article);
+        }
+      }
+      optinButton.textContent = `行为推断：${profile.behavior_opt_in ? "开启" : "关闭"}`;
+    }
+
+    card.querySelector("[data-profile-refresh]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const data = await api("/api/profile/refresh", { method: "POST" });
+        render(data);
+        toast("画像已刷新");
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    optinButton.addEventListener("click", async () => {
+      optinButton.disabled = true;
+      try {
+        const enabled = optinButton.textContent.includes("关闭");
+        const data = await api("/api/profile/behavior-opt-in", {
+          method: "POST",
+          body: { enabled },
+        });
+        render(data);
+        toast(enabled ? "已开启行为推断" : "已关闭行为推断");
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        optinButton.disabled = false;
+      }
+    });
+
+    try {
+      render(await api("/api/profile"));
+    } catch (err) {
+      summaryEl.innerHTML = "";
+      const error = document.createElement("div");
+      error.className = "memory-empty";
+      error.textContent = err.message;
+      summaryEl.append(error);
+    }
+  }
+
   async function openMemoryManager() {
     const root = modalShell();
     const card = document.createElement("div");
@@ -4141,6 +4320,11 @@
     if (event.target.closest("#connector-btn")) {
       event.preventDefault();
       openConnectorManager();
+      return;
+    }
+    if (event.target.closest("#profile-btn")) {
+      event.preventDefault();
+      openProfilePanel();
       return;
     }
     if (!event.target.closest("#memory-btn")) return;
