@@ -4334,3 +4334,32 @@
 
   document.addEventListener("DOMContentLoaded", boot);
 })();
+
+/* iOS: textarea 内容不足以内部滚动时会吞掉滑动（页面锁死）。
+   触摸边界链：textarea 可滚时自己滚；到边界或不可滚时手动滚动会话区。 */
+(function () {
+  const input = document.getElementById("message-input");
+  const scroller = document.querySelector(".messages");
+  if (!input || !scroller) return;
+  let lastY = 0;
+  input.addEventListener("touchstart", (e) => {
+    lastY = e.touches[0].clientY;
+  }, { passive: true });
+  input.addEventListener("touchmove", (e) => {
+    const y = e.touches[0].clientY;
+    const dy = lastY - y;
+    lastY = y;
+    const overflow = input.scrollHeight - input.clientHeight;
+    if (overflow <= 1) {
+      scroller.scrollTop -= dy;
+      e.preventDefault();
+      return;
+    }
+    const atTop = input.scrollTop <= 0 && dy < 0;
+    const atBottom = input.scrollTop + input.clientHeight >= overflow - 1 && dy > 0;
+    if (atTop || atBottom) {
+      scroller.scrollTop += dy;
+      e.preventDefault();
+    }
+  }, { passive: false });
+})();
