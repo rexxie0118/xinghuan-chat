@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 620" font-family="-apple-system, PingFang SC, sans-serif">
+  <rect width="1360" height="620" fill="#0a0e16"/>
+  <text x="40" y="44" fill="#e6ebf4" font-size="21" font-weight="700">Eval suites · regression guards vs quality measurement</text>
+  <text x="40" y="70" fill="#7c899d" font-size="12">solid = implemented and CI-wired · dashed = planned gap (docs/backlog/task-evals-gaps.md)</text>
+
+  <g>
+    <rect x="40" y="110" width="400" height="170" rx="10" fill="#111722" stroke="#8ca6ff" stroke-opacity=".6"/>
+    <text x="56" y="136" fill="#e6ebf4" font-size="14" font-weight="600">webchat.evals · 7 cases</text>
+    <text x="56" y="160" fill="#7c899d" font-size="10">rag_citations / tool_loop / web_rank_conflict</text>
+    <text x="56" y="178" fill="#7c899d" font-size="10">external_react / failure_injection / permission_gate</text>
+    <text x="56" y="196" fill="#7c899d" font-size="10">complexity_routing (end-to-end, audit verified)</text>
+    <text x="56" y="226" fill="#6be2c0" font-size="10">deterministic · no network · CI wired</text>
+  </g>
+
+  <g>
+    <rect x="480" y="110" width="400" height="170" rx="10" fill="#111722" stroke="#6be2c0" stroke-opacity=".6"/>
+    <text x="496" y="136" fill="#e6ebf4" font-size="14" font-weight="600">webchat.memory_evals · 14 cases</text>
+    <text x="496" y="160" fill="#7c899d" font-size="10">constraint / stale / scope / approval / provenance</text>
+    <text x="496" y="178" fill="#7c899d" font-size="10">rollback / remote recall ×3</text>
+    <text x="496" y="196" fill="#7c899d" font-size="10">causal_stale_write / disputed_conflict / tombstone</text>
+    <text x="496" y="214" fill="#7c899d" font-size="10">curator_end_to_end / profile_end_to_end</text>
+    <text x="496" y="244" fill="#6be2c0" font-size="10">temp SQLite · fake LLM · CI wired</text>
+  </g>
+
+  <g>
+    <rect x="920" y="110" width="400" height="170" rx="10" fill="#111722" stroke="#8ca6ff" stroke-opacity=".6"/>
+    <text x="936" y="136" fill="#e6ebf4" font-size="14" font-weight="600">webchat.evals_kb_cn · 10 cases</text>
+    <text x="936" y="160" fill="#7c899d" font-size="10">Chinese KB retrieval baseline (hit_rate / mrr)</text>
+    <text x="936" y="178" fill="#7c899d" font-size="10">keyword substring scoring</text>
+    <text x="936" y="196" fill="#7c899d" font-size="10">hr 0.8 · common/engineering 0.2 · product 0.0</text>
+    <text x="936" y="226" fill="#ff8494" font-size="10">substring match, not semantic judgement</text>
+  </g>
+
+  <g>
+    <rect x="40" y="330" width="310" height="150" rx="10" fill="#111722" stroke="#ffc46b" stroke-opacity=".7" stroke-dasharray="6 4"/>
+    <text x="56" y="356" fill="#e6ebf4" font-size="13" font-weight="600">Gap 1 · P1</text>
+    <text x="56" y="378" fill="#7c899d" font-size="10">complexity gold set ≥100 labelled turns</text>
+    <text x="56" y="396" fill="#7c899d" font-size="10">simple misjudgement &lt; 5% not measurable</text>
+    <text x="56" y="414" fill="#7c899d" font-size="10">confusion matrix + latency report</text>
+    <text x="56" y="454" fill="#ffc46b" font-size="10">planned</text>
+  </g>
+
+  <g>
+    <rect x="370" y="330" width="310" height="150" rx="10" fill="#111722" stroke="#ffc46b" stroke-opacity=".7" stroke-dasharray="6 4"/>
+    <text x="386" y="356" fill="#e6ebf4" font-size="13" font-weight="600">Gap 2 · P2</text>
+    <text x="386" y="378" fill="#7c899d" font-size="10">profile summary quality grading</text>
+    <text x="386" y="396" fill="#7c899d" font-size="10">over-inference / missing evidence / sensitive</text>
+    <text x="386" y="414" fill="#7c899d" font-size="10">citations validated, claims not scored</text>
+    <text x="386" y="454" fill="#ffc46b" font-size="10">planned</text>
+  </g>
+
+  <g>
+    <rect x="700" y="330" width="310" height="150" rx="10" fill="#111722" stroke="#ffc46b" stroke-opacity=".7" stroke-dasharray="6 4"/>
+    <text x="716" y="356" fill="#e6ebf4" font-size="13" font-weight="600">Gap 3 · P2</text>
+    <text x="716" y="378" fill="#7c899d" font-size="10">KB eval to ≥30 cases with negatives</text>
+    <text x="716" y="396" fill="#7c899d" font-size="10">grouped hit_rate per KB</text>
+    <text x="716" y="414" fill="#7c899d" font-size="10">isolation noise vs routing defect</text>
+    <text x="716" y="454" fill="#ffc46b" font-size="10">planned</text>
+  </g>
+
+  <g>
+    <rect x="1030" y="330" width="290" height="150" rx="10" fill="#111722" stroke="#ffc46b" stroke-opacity=".7" stroke-dasharray="6 4"/>
+    <text x="1046" y="356" fill="#e6ebf4" font-size="13" font-weight="600">Gap 4 · P2</text>
+    <text x="1046" y="378" fill="#7c899d" font-size="10">PostgreSQL retrieval baseline</text>
+    <text x="1046" y="396" fill="#7c899d" font-size="10">evals_kb_cn via WEBCHAT_TEST_PG_URL</text>
+    <text x="1046" y="414" fill="#7c899d" font-size="10">SQLite ↔ PG parity evidence</text>
+    <text x="1046" y="454" fill="#ffc46b" font-size="10">planned</text>
+  </g>
+
+  <text x="40" y="540" fill="#566276" font-size="11">2026-12-22 · eval coverage · 31 deterministic cases across 3 suites</text>
+  <text x="40" y="560" fill="#7c899d" font-size="10">Regression guards are in place for curator / profile / complexity routing; quality measurement (gold set, grading) is the remaining gap.</text>
+</svg>

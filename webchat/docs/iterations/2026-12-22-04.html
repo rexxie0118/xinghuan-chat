@@ -1,0 +1,101 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-22-04</div>
+    <h1>复杂度路由并发化 + Curator 账本收紧 + 评测集端到端补齐</h1>
+    <p class="lede">
+      按评审报告的顺序修掉正确性风险与延迟回归：复杂度分类改为与检索并行（有界 join），
+      Curator 的 24 条上限真正生效且空判定不再结算账本，画像惰性刷新改为后台；
+      同时把三套评测从“只有单测”补到端到端，并把剩余质量度量缺口登记为评测 TODO。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成</span>
+      <span>测试：388 项通过（1 项 PG smoke 跳过）</span>
+      <span>评测：evals 7 / memory_evals 14 / evals_kb_cn 10</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>Memory Curator</strong>（<code>webchat/memory_curator.py</code>）：
+        <code>MAX_CURATE_MESSAGES</code> 上限真正生效——每轮只判最近 24 条未入账 turns，
+        超出部分记 <code>report.deferred</code> 且不入账本，留给后续 run；judge 返回空分类时不再
+        把这些 turns 结算进账本（返回 <code>noop</code>），避免一次退化回复永久跳过整段会话；
+        删除同维度去重里恒假的死分支。</li>
+      <li><strong>复杂度路由</strong>（<code>agent.py</code> / <code>complexity.py</code> / <code>config.py</code>）：
+        分类与检索并行执行，join 等待上限 <code>max(0.1, complexity_timeout) + 0.15</code>，
+        超时回退 <code>medium/fallback</code>；fallback 结果不再写缓存（瞬时故障不再把 medium 钉 5 分钟）；
+        <code>complexity_timeout</code> 默认 0.8s → 0.5s（模块与 Settings 一致）；
+        检索失败路径直接丢弃分类 worker，不等待。</li>
+      <li><strong>用户画像</strong>（<code>main.py</code>）：<code>maybe_refresh_profile</code> 改为后台执行
+        （async 上下文走 <code>asyncio.to_thread</code>，同步端点用 daemon 线程），保存记忆不再被画像摘要的
+        LLM 调用阻塞。</li>
+      <li><strong>测试</strong>：<code>test_memory_curator</code> +2（长会话截断、空判定不结算）；
+        <code>test_complexity_router</code> +5（分类与检索重叠、超时有界、检索失败释放 worker、
+        未知档位回退、fallback 不缓存）。</li>
+      <li><strong>评测</strong>：<code>evals.py</code> +1（<code>complexity_routing</code> 端到端，含审计断言）；
+        <code>memory_evals.py</code> +5（因果/完整性 3 例 + <code>curator_end_to_end</code> +
+        <code>profile_end_to_end</code>）。</li>
+      <li><strong>评测 TODO</strong>：新增 <code>docs/backlog/task-evals-gaps.md</code> 记录 4 个质量度量缺口；
+        三个评测模块的 docstring 挂 TODO 指针。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest discover -s webchat/tests -q
+Ran 388 tests ... OK (skipped=1)
+
+.venv/bin/python -m webchat.evals          7/7 PASS
+.venv/bin/python -m webchat.memory_evals  14/14 PASS
+
+git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"  # 0</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>分类仍是有界阻塞（最坏等待 <code>complexity_timeout + 0.15s</code>），不是完全异步；
+        要彻底解耦需要 Planner 阶段一起改。</li>
+      <li>Curator 长会话是“最近优先”，如果每轮都有新消息，早期 turns 可能被反复推迟。</li>
+      <li>复杂度分类没有标注金集，<code>task-planning.md</code> 的 “simple 误判率 &lt; 5%” 仍无法度量。</li>
+      <li><code>evals_kb_cn.py</code> 仍是子串匹配判分、用例 10 条、只有 SQLite 路径。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>评测缺口 1–4（见下方 Todo 快照与 <code>task-evals-gaps.md</code>）。</li>
+      <li>Curator 第二刀：lifecycle sweep（TTL / 合并 / 归档 / 画像刷新钩子）。</li>
+      <li>规划层第二阶段：Planner DAG + 执行后端插拔。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-22-evals-coverage.svg" alt="2026-12-22 eval coverage" />
+      <figcaption>实线 = 已落地且接入 CI 的回归护栏；虚线 = 计划中的质量度量缺口（金集 / 画像判分 / KB 广度 / PG 基线）。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">评测回归护栏已补齐（已完成 4 项），质量度量缺口 4 项待办。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>Curator 端到端评测（会话 → 整理 → observed 记忆 → 账本阻止重跑）</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P1</td><td>复杂度路由端到端评测（meta + 审计断言）</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P1</td><td>画像端到端评测（引用合法性 + opt-in 边界）</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P1</td><td>因果/完整性记忆评测（stale write / disputed / tombstone）</td><td><span class="status done">已完成</span></td></tr>
+        <tr><td>P1</td><td>复杂度分类标注金集 ≥100 条，度量 simple 误判率（目标 &lt; 5%）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>画像摘要质量判分（过度推断 / 证据不足 / 敏感属性）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>中文 KB 评测扩到 ≥30 例（含弃答负例，按库分组）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>评测 PG 生产路径基线对齐（WEBCHAT_TEST_PG_URL）</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">依据：<code>docs/backlog/task-evals-gaps.md</code>。</p>
+  </section>
+</article>
