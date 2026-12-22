@@ -1,0 +1,37 @@
+# 任务：ContextAssembler——按任务取材的统一上下文组装器
+
+> 定位：收口任务。**依赖：memory-l2 合并后启动**（重构面 agent.py 与 L2 worker 的检索管线
+> 重叠，避免并行冲突；L1 落地后作为新来源挂载即可）。
+> 现状：`kb/context_budget.py` 的预算原语成熟（fit_sections/fit_messages/BudgetReport），
+> 但"取材决策"散落三处：agent.py 硬编码 if 链、mini `_evidence_block`（无记忆无历史）、
+> pi prompt_blocks（格式另算）。三消费方对同一份材料的裁剪/优先级/格式各写一套。
+
+## 目标
+
+1. `kb/context_assembler.py`：`ContextAssembler(settings, kb, memory_store, …)`——
+   - **来源注册表**：每个来源 = {fetcher, 默认优先级, label}；初期注册五个：
+     `kb_evidence`(p1) / `user_memory`(p2, 用 get_preference+recall) / `history_recent`(p3) /
+     `graph`(p4) / `memory_l1`+`history_l2`（占位，来源落地后挂载）
+   - **按任务路由**：query 信号调整来源权重——
+     含时间词（上次/之前/上周/那天）→ boost history_l2/l1；
+     含偏好词（我喜欢/以后/叫我）→ boost user_memory；默认 KB 优先
+   - **输出**：`assemble(question, *, mode, user, history) -> AssembledContext`——
+     sections 文本 + BudgetReport（各来源 token 占用、丢弃清单）+ 命中的来源清单
+2. 三消费方迁移到统一组装器（行为保持）：
+   - agent.py RAG/mini 路径：删除内嵌 if 链
+   - mini_agent：`_evidence_block` 改为调 assembler（**mini 首次获得记忆与历史**）
+   - pi prompt_blocks：格式对齐（pi 的 prompt 由此统一生成）
+3. **审计**：BudgetReport 进 audit/轨迹（回答可追溯"模型看到了什么、丢了什么"）。
+
+## 边界
+
+- 不改各来源的内部实现（KB 检索、recall 本体不动，只动"调用与装配"）。
+- fit_sections/fit_messages 原语复用，不重写预算逻辑。
+- 每消费方迁移一个 commit，行为差异用测试锁定。
+
+## 验收
+
+- mini 路径注入记忆与历史（新增用例证明 mini 上下文含 L0）
+- 路由信号生效：时间词 query 的组装结果含 history_l2/l1 段（≥2 用例）
+- BudgetReport 落 audit ≥1 用例
+- 迁移后全套测试绿（三消费方行为回归锁定）；secret scan 0
