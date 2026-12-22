@@ -26,6 +26,8 @@ HISTORY_RE = __import__("re").compile(
     r"(上次|之前|以前|上周|上个月|那天|当时|历史记录|上次会话)"
 )
 DEFAULT_REBUILD_THRESHOLD = 3
+MEMORY_TOOL_MAX_CALLS = 4
+MEMORY_TOOL_MAX_CHARS = 1200
 LOG = logging.getLogger(__name__)
 
 
@@ -151,6 +153,7 @@ class ContextAssembler:
         self.session_state = SessionState()
         self.snapshot = FrozenMemorySnapshot(self.session_state)
         self._sources: dict[str, SourceSpec] = {}
+        self._retrieval_calls = 0
         self._register_sources()
 
     def _register_sources(self) -> None:
@@ -294,6 +297,29 @@ class ContextAssembler:
         if result is None and self.kb is not None:
             result = self.kb.retrieve(str(request.get("question") or ""))
         return list((result or {}).get("hits") or [])[:8]
+
+    def _begin_tool_cycle(self) -> None:
+        self._retrieval_calls = 0
+
+    def _consume_retrieval(self) -> int:
+        if self._retrieval_calls >= int(
+            getattr(self.settings, "memory_tool_max_calls", MEMORY_TOOL_MAX_CALLS)
+        ):
+            raise RuntimeError("memory tool retrieval budget exhausted")
+        self._retrieval_calls += 1
+        return self._retrieval_calls
+
+    @property
+    def tool_budget(self) -> dict[str, int]:
+        return {
+            "calls": self._retrieval_calls,
+            "max_calls": int(
+                getattr(self.settings, "memory_tool_max_calls", MEMORY_TOOL_MAX_CALLS)
+            ),
+            "max_chars": int(
+                getattr(self.settings, "memory_tool_max_chars", MEMORY_TOOL_MAX_CHARS)
+            ),
+        }
 
     def _fetch_user_memory(self, request: dict[str, Any]) -> list[dict[str, Any]]:
         if request.get("memory_items") is not None:
@@ -498,6 +524,7 @@ class ContextAssembler:
         memory_items: list[dict[str, Any]] | None = None,
     ) -> AssembledContext:
         history = [dict(item) for item in (history or [])]
+        self._begin_tool_cycle()
         signals = self.signals_for(question, history)
         priorities = self._route_priorities(signals)
         request = {
@@ -614,10 +641,18 @@ class ContextAssembler:
             return []
         try:
             items = self.memory_store.recall(
-                user_id, query, k=max(1, min(int(limit), 12)), user=user, agent_id=agent_id
+                user_id,
+                query,
+                k=max(1, min(int(limit), 12)),
+                max_chars=int(
+                    getattr(self.settings, "memory_tool_max_chars", MEMORY_TOOL_MAX_CHARS)
+                ),
+                user=user,
+                agent_id=agent_id,
             )
         except TypeError:
             items = self.memory_store.recall(user_id, query, k=max(1, min(int(limit), 12)))
+        self._consume_retrieval()
         output = []
         for item in items or []:
             item = dict(item)
@@ -668,15 +703,24 @@ class ContextAssembler:
         user_id = str((user or {}).get("id") or "")
         if not user_id or not query.strip():
             return []
+        self._consume_retrieval()
         db = self.db_connector(self.settings.db_path)
         try:
-            return list(self.history_search(
+            items = list(self.history_search(
                 db,
                 user_id=user_id,
                 query=query,
                 limit=max(1, min(int(limit), 20)),
                 exclude_conversation_id=conversation_id,
             ))
+            max_chars = int(
+                getattr(self.settings, "memory_tool_max_chars", MEMORY_TOOL_MAX_CHARS)
+            )
+            for item in items:
+                text = str(item.get("snippet") or item.get("content") or "")
+                if len(text) > max_chars:
+                    item["snippet"] = text[:max_chars]
+            return items
         finally:
             try:
                 db.close()
