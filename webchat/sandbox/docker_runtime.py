@@ -13,7 +13,7 @@ import json
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +31,8 @@ class ContainerInfo:
     state: str = "missing"
     container_id: str = ""
     container_user: str = ""
+    cap_drop: list[str] = field(default_factory=list)
+    cap_add: list[str] = field(default_factory=list)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -147,6 +149,8 @@ class DockerContainerRuntime:
             state=str((item.get("State") or {}).get("Status") or "unknown"),
             container_id=str(item.get("Id") or name),
             container_user=str((item.get("Config") or {}).get("User") or ""),
+            cap_drop=list((item.get("HostConfig") or {}).get("CapDrop") or []),
+            cap_add=list((item.get("HostConfig") or {}).get("CapAdd") or []),
         )
 
     def ensure(
@@ -164,11 +168,18 @@ class DockerContainerRuntime:
             "chown -R pi:pi /workspace && exec gosu pi sleep infinity",
         ]
         current = self.info(key)
-        # Earlier builds created the container with --user 10001:10001. That
-        # user also applied to init, so chown could not prepare the volume.
-        # Re-create such stale containers; new runs always init as root and the
-        # image's gosu command drops to pi. RPC exec keeps --user 10001:10001.
-        if current.container_user:
+        # Stale-container detection: two earlier build shapes both break the
+        # image's init (`chown` + `gosu` drop): (a) containers created with
+        # `--user 10001:10001` — that user also applied to init, so chown could
+        # not prepare the volume; (b) containers with `--cap-drop ALL` and no
+        # CAP_CHOWN added back — chown is denied even as root. Re-create both;
+        # new runs always init as root with the minimal cap set and gosu drops
+        # to pi. RPC exec keeps --user 10001:10001.
+        init_caps = {"CHOWN", "SETUID", "SETGID", "FOWNER"}
+        stale = bool(current.container_user) or (
+            "ALL" in current.cap_drop and not (init_caps & set(current.cap_add))
+        )
+        if stale:
             if current.state not in {"missing", "unknown"}:
                 self._run(["rm", "--force", current.container_id or current.name], timeout=60)
             current = self.info(key)
@@ -187,6 +198,13 @@ class DockerContainerRuntime:
                 "--memory", self.memory,
                 "--security-opt", "no-new-privileges",
                 "--cap-drop", "ALL",
+                # Init needs chown (prepare the volume) and setuid/setgid/fowner
+                # (gosu drop to the unprivileged pi user). Everything else stays
+                # dropped; RPC exec keeps --user 10001:10001.
+                "--cap-add", "CHOWN",
+                "--cap-add", "SETUID",
+                "--cap-add", "SETGID",
+                "--cap-add", "FOWNER",
             ]
             if create_args:
                 args.extend(str(item) for item in create_args)
