@@ -83,9 +83,18 @@ def install_history_search(conn: Any) -> dict[str, str]:
         " WHERE name = 'zhparser'"
     ).fetchall()
     if available:
-        conn.execute("CREATE EXTENSION IF NOT EXISTS zhparser")
+        conn.execute("SAVEPOINT install_zhparser")
+        try:
+            conn.execute("CREATE EXTENSION IF NOT EXISTS zhparser")
+            conn.execute("RELEASE SAVEPOINT install_zhparser")
+        except Exception as exc:  # noqa: BLE001 - degrade if owner cannot install
+            if type(exc).__name__ not in {"InsufficientPrivilege", "FeatureNotSupported"}:
+                raise
+            conn.execute("ROLLBACK TO SAVEPOINT install_zhparser")
+            conn.execute("RELEASE SAVEPOINT install_zhparser")
+            available = []
         config = _text_search_config(conn)
-        if config == "simple":
+        if available and config == "simple":
             conn.execute(
                 "CREATE TEXT SEARCH CONFIGURATION chinese_zh (PARSER = zhparser)"
             )
@@ -100,6 +109,9 @@ def install_history_search(conn: Any) -> dict[str, str]:
                 f" {', '.join(aliases)} WITH simple"
             )
     else:
+        config = "simple"
+
+    if not available:
         config = "simple"
 
     wanted = f"to_tsvector('{config}', content)"
