@@ -425,6 +425,7 @@ class AgentRunner:
                     status=status,
                     on_event=on_event,
                     cancel_token=cancel_token,
+                    context_assembler=assembler,
                 )
                 if pi_result is not None:
                     return pi_result
@@ -741,6 +742,7 @@ class AgentRunner:
                         escalation=decision,
                         mini_result=mini,
                         handoff_brief=brief,
+                        context_assembler=context_assembler,
                     )
                 status("升级预算不可用", decision.get("reason") or "每会话升级次数已用尽")
                 mini.warnings.append("pi 升级预算不可用，mini 结果保持不变")
@@ -799,6 +801,7 @@ class AgentRunner:
         escalation: dict[str, Any] | None = None,
         mini_result: Any | None = None,
         handoff_brief: str = "",
+        context_assembler: ContextAssembler | None = None,
     ) -> AgentResult | None:
         """Route an eligible admin agent request to the resident pi engine."""
         manager = self.pi_agent_manager
@@ -808,39 +811,20 @@ class AgentRunner:
         if escalation is None and route_mode != "direct":
             return None
 
-        prompt_blocks = [f"用户问题：{question}"]
-        if history:
-            history_text = "\n".join(
-                f"{'用户' if item.get('role') == 'user' else '助手'}："
-                + " ".join(str(item.get("content") or "").split())[:500]
-                for item in history[-6:]
-                if item.get("content")
-            )
-            if history_text:
-                prompt_blocks.append("对话历史：\n" + history_text)
-        evidence_lines: list[str] = []
-        for index, hit in enumerate((result.get("hits") or [])[:4], 1):
-            text = " ".join(str(hit.get("text") or "").split())[:700]
-            if text:
-                evidence_lines.append(f"[{index}] 《{hit.get('doc_title', '')}》 {text}")
-        if evidence_lines:
-            prompt_blocks.append(
-                "知识库证据（可能相关，不要伪造引用）：\n" + "\n".join(evidence_lines)
-            )
-        if memories:
-            memory_lines = [
-                f"- [{item.get('kind', 'fact')}] {item.get('content', '')}"
-                for item in memories[:3]
-                if item.get("content")
-            ]
-            if memory_lines:
-                prompt_blocks.append("用户长期记忆（背景参考）：\n" + "\n".join(memory_lines))
-        if handoff_brief:
-            prompt_blocks.append(
-                "Mini → Pi 交接包（同一内容已写入 HANDOFF.md）：\n" + handoff_brief
-            )
-        prompt_blocks.append("请用中文简洁、准确地回答。不要执行破坏性命令。")
-        prompt = "\n\n".join(prompt_blocks)
+        if context_assembler is None:
+            context_assembler = ContextAssembler(self.settings)
+            context_assembler.start_session(user, conversation, history)
+        context_assembler.observe_question(question, conversation=conversation)
+        context = context_assembler.assemble(
+            question,
+            mode="agent",
+            user=user,
+            history=history,
+            conversation=conversation,
+            result=result,
+            memory_items=memories,
+        )
+        prompt = context_assembler.format_pi_prompt(context, handoff_brief=handoff_brief)
 
         delta_index = 0
 
@@ -1027,6 +1011,7 @@ class AgentRunner:
                 "escalation": escalation or {},
                 "token_usage": run.usage.public() if run.usage else {},
                 "kb_id": getattr(result.get("kb"), "id", "") if hasattr(result.get("kb"), "id") else "",
+                "context_assembler": context.public(),
             },
         )
 

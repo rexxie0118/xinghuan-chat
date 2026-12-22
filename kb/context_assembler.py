@@ -296,6 +296,8 @@ class ContextAssembler:
         return list((result or {}).get("hits") or [])[:8]
 
     def _fetch_user_memory(self, request: dict[str, Any]) -> list[dict[str, Any]]:
+        if request.get("memory_items") is not None:
+            return [dict(item) for item in request["memory_items"]]
         if self.memory_store is None or not str(request.get("user_id") or ""):
             return []
         dimensions = (
@@ -493,6 +495,7 @@ class ContextAssembler:
         conversation: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
         agent_id: str = "",
+        memory_items: list[dict[str, Any]] | None = None,
     ) -> AssembledContext:
         history = [dict(item) for item in (history or [])]
         signals = self.signals_for(question, history)
@@ -507,6 +510,7 @@ class ContextAssembler:
             "history": history,
             "result": result or {},
             "agent_id": agent_id,
+            "memory_items": memory_items,
         }
         fetched: dict[str, Any] = {}
         for name, spec in self._sources.items():
@@ -577,6 +581,21 @@ class ContextAssembler:
             snapshot=self.snapshot,
             settings={"mode": mode},
         )
+
+    def format_pi_prompt(
+        self,
+        context: AssembledContext,
+        *,
+        handoff_brief: str = "",
+    ) -> str:
+        """Render the resident pi prompt from the same packed context."""
+        blocks = [context.text]
+        if handoff_brief:
+            blocks.append(
+                "Mini → Pi 交接包（同一内容已写入 HANDOFF.md）：\n" + handoff_brief
+            )
+        blocks.append("请用中文简洁、准确地回答。不要执行破坏性命令。")
+        return "\n\n".join(blocks)
 
     # --------------------------------------------------------- tool facades
 

@@ -99,11 +99,16 @@ class PiRoutingTest(unittest.TestCase):
             events,
         )
         call = manager.calls[0]
+        self.assertTrue(call["prompt"].startswith("用户核心记忆快照"))
+        self.assertIn("对话历史", call["prompt"])
         self.assertEqual(call["user_id"], "u1")
         self.assertEqual(call["conversation_id"], "c1")
         self.assertIn("用户问题：解释年假", call["prompt"])
         self.assertIn("《员工手册》", call["prompt"])
         self.assertIn("用户在 HR 团队", call["prompt"])
+        self.assertGreater(answer.meta["context_assembler"]["budget"]["used_tokens"], 0)
+        self.assertIn("kb_evidence", answer.meta["context_assembler"]["sources_hit"])
+        self.assertIn("user_memory", answer.meta["context_assembler"]["sources_hit"])
 
     def test_non_admin_is_not_routed(self):
         manager = FakePiManager()
