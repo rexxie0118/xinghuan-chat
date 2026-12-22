@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import json
 import tempfile
 import unittest
 from dataclasses import dataclass
@@ -14,6 +15,10 @@ from webchat.agent import AgentRunner
 from webchat.config import ROOT, Settings
 from webchat.db import connect, init_db
 from webchat.observability import AuditLog
+from webchat.history_search import search_messages
+from kb.context_assembler import ContextAssembler
+from webchat.mini_agent import MiniAgentRunner
+from webchat.user_memory import UserMemoryService
 
 
 @dataclass
@@ -46,13 +51,16 @@ class FakeKB:
             "graph": {"nodes": [], "edges": []},
             "stats": {"timings": {}},
         }
-
     def answer(self, question, result, *, memories=None):
         self.answer_calls.append({"memories": memories})
         return Answer("根据历史记录回答。")
 
     def suggestions(self, _question, _result):
         return []
+
+
+class NoSandbox:
+    pass
 
 
 class AgentAssemblerTest(unittest.TestCase):
@@ -134,6 +142,54 @@ class AgentAssemblerTest(unittest.TestCase):
         self.assertIn("section_tokens", report)
         self.assertNotIn("text", events[0]["metadata"])
         self.assertGreater(report["section_tokens"]["history_l2"], 0)
+
+    def test_mini_context_includes_memory_and_history_for_first_time(self):
+        memory = UserMemoryService(self.db_path)
+        memory.remember(
+            self.user["id"],
+            kind="preference",
+            content="我偏好简洁回答",
+            subject="用户",
+            predicate="output_style",
+            object_text="简洁回答",
+        )
+        assembler = ContextAssembler(
+            self.settings,
+            memory_store=memory,
+            db_connector=connect,
+            history_search=search_messages,
+            candidate_extractor=None,
+        )
+        assembler.start_session(self.user, self.conversation, [])
+        chat_calls = []
+        mini = MiniAgentRunner(
+            self.settings,
+            NoSandbox(),
+            lambda *_args, **_kwargs: (
+                chat_calls.append("called"),
+                "FINAL: 已结合历史回答。 [1]",
+            )[1],
+            run_id="mini-context-test",
+            context_assembler=assembler,
+            user=self.user,
+            conversation=self.conversation,
+            history=[{"role": "user", "content": "刚才讨论 deploy-anchor-4177"}],
+        )
+        result = mini.run(
+            "继续",
+            context_hits=[{"doc_title": "手册", "text": "当前手册"}],
+        )
+        task = result.messages[0]["content"]
+        self.assertIn("用户记忆", task)
+        self.assertIn("简洁回答", task)
+        self.assertIn("近期对话历史", task)
+        self.assertIn("deploy-anchor-4177", task)
+        self.assertIn("user_memory", result.context["sources_hit"])
+        self.assertIn("history_recent", result.context["sources_hit"])
+        self.assertGreater(result.context["budget"]["used_tokens"], 0)
+        trajectory = json.loads(Path(result.trajectory_path).read_text(encoding="utf-8"))
+        self.assertEqual(trajectory["info"]["context"]["sources_hit"], result.context["sources_hit"])
+        self.assertEqual(chat_calls, ["called"])
 
 
 if __name__ == "__main__":

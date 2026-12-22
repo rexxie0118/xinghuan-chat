@@ -39,6 +39,7 @@ class SessionState:
     topic: str = ""
     preferences: dict[str, str] = field(default_factory=dict)
     pending_persistence: list[dict[str, Any]] = field(default_factory=list)
+    observed_questions: list[str] = field(default_factory=list)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -216,7 +217,13 @@ class ContextAssembler:
         Persistent persistence is intentionally left to the Curator; failures
         therefore cannot affect the current turn.
         """
-        candidates = list(self.candidate_extractor(question or "")) if self.candidate_extractor else []
+        normalized_question = " ".join(str(question or "").split())
+        already_observed = normalized_question in self.session_state.observed_questions
+        candidates = (
+            [] if already_observed
+            else list(self.candidate_extractor(question or ""))
+            if self.candidate_extractor else []
+        )
         for item in candidates:
             content = str(item.get("content") or "").strip()
             if not content:
@@ -240,6 +247,8 @@ class ContextAssembler:
             self.session_state.pending_persistence.append(item)
         if self.session_state.topic != " ".join(str(question or "").split())[:160]:
             self.session_state.topic = " ".join(str(question or "").split())[:160]
+        if normalized_question and normalized_question not in self.session_state.observed_questions:
+            self.session_state.observed_questions.append(normalized_question)
         return self.session_state.pending_persistence
 
     # ------------------------------------------------------------- routing

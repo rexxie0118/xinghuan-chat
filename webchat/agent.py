@@ -440,6 +440,7 @@ class AgentRunner:
                     conversation=conversation,
                     memories=memories,
                     on_event=on_event,
+                    context_assembler=assembler,
                 )
                 if mini_result is not None:
                     return mini_result
@@ -666,6 +667,7 @@ class AgentRunner:
         conversation: dict[str, Any],
         memories: list[dict[str, Any]],
         on_event: Callable[[str, dict[str, Any]], None] | None,
+        context_assembler: ContextAssembler | None = None,
     ) -> AgentResult | None:
         """mini-swe-agent 风格 bash 循环；仅在有真实 LLM 时启用（mock 直接跳过）。"""
         if kb.provider.is_mock:
@@ -673,7 +675,20 @@ class AgentRunner:
         chat = getattr(kb.provider.chat, "complete", None)
         if chat is None:
             return None
-        runner = MiniAgentRunner(self.settings, self.sandbox, chat, run_id=new_id("mini"))
+        if context_assembler is None:
+            context_assembler = self._context_assembler()
+            context_assembler.start_session(user, conversation, history)
+            context_assembler.observe_question(question, conversation=conversation)
+        runner = MiniAgentRunner(
+            self.settings,
+            self.sandbox,
+            chat,
+            run_id=new_id("mini"),
+            context_assembler=context_assembler,
+            user=user,
+            conversation=conversation,
+            history=history,
+        )
         mini = runner.run(
             question,
             context_hits=result.get("hits") or [],
@@ -755,6 +770,7 @@ class AgentRunner:
                 "token_usage": mini.token_usage,
                 "trajectory": mini.trajectory_path,
                 "kb_id": kb.info.id,
+                "context_assembler": mini.context,
             },
         )
 

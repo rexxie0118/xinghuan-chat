@@ -38,6 +38,7 @@ if str(WORKSPACE) not in sys.path:
     sys.path.insert(0, str(WORKSPACE))
 
 from kb.context_budget import estimate_tokens  # noqa: E402
+from kb.context_assembler import AssembledContext, ContextAssembler  # noqa: E402
 from .cost_guard import (  # noqa: E402
     BudgetedChat,
     ProviderCallBlocked,
@@ -85,6 +86,7 @@ class MiniAgentResult:
     token_usage: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     escalation_reason: str = ""
+    context: dict[str, Any] = field(default_factory=dict)
 
 
 def new_run_id() -> str:
@@ -102,6 +104,10 @@ class MiniAgentRunner:
         *,
         config: MiniAgentConfig | None = None,
         run_id: str = "",
+        context_assembler: ContextAssembler | None = None,
+        user: dict[str, Any] | None = None,
+        conversation: dict[str, Any] | None = None,
+        history: list[dict[str, str]] | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
@@ -116,6 +122,12 @@ class MiniAgentRunner:
             escalate_total_tokens=getattr(settings, "mini_agent_escalate_total_tokens", 20000),
         )
         self.run_id = run_id
+        self.context_assembler = context_assembler
+        self.current_question = ""
+        self.user = user or {}
+        self.conversation = conversation or {}
+        self.history = [dict(item) for item in (history or [])]
+        self.context: AssembledContext | None = None
         self.messages: list[dict[str, Any]] = []
         self.steps: list[dict[str, Any]] = []
         self.api_calls = 0
@@ -164,6 +176,7 @@ class MiniAgentRunner:
                     "escalate_total_tokens": self.config.escalate_total_tokens,
                 },
                 "created_at": iso(),
+                **({"context": self.context.public()} if self.context is not None else {}),
             },
             "messages": self.messages,
             "trajectory_format": TRAJECTORY_FORMAT,
@@ -226,14 +239,32 @@ class MiniAgentRunner:
             return None
 
     def _evidence_block(self, hits: list[dict[str, Any]]) -> str:
-        if not hits:
-            return ""
-        lines = []
-        for index, hit in enumerate(hits[:6], 1):
-            text = " ".join((hit.get("text") or "").split())[:800]
-            title = hit.get("doc_title", "")
-            lines.append(f"[{index}] 《{title}》\n{text}")
-        return "知识库证据：\n" + "\n\n".join(lines) + "\n\n"
+        if self.context_assembler is None:
+            if not hits:
+                return ""
+            lines = []
+            for index, hit in enumerate(hits[:6], 1):
+                text = " ".join((hit.get("text") or "").split())[:800]
+                title = hit.get("doc_title", "")
+                lines.append(f"[{index}] 《{title}》\n{text}")
+            return "知识库证据：\n" + "\n\n".join(lines) + "\n\n"
+        self.context_assembler.observe_question(
+            self.current_question, conversation=self.conversation
+        )
+        context = self.context_assembler.assemble(
+            self.current_question,
+            mode="agent",
+            user=self.user,
+            history=self.history,
+            conversation=self.conversation,
+            result={"hits": hits},
+        )
+        self.context = context
+        block = context.text
+        prefix = f"用户问题：{self.current_question}\n\n"
+        if block.startswith(prefix):
+            block = block[len(prefix):]
+        return block + "\n\n" if block else ""
 
     # ---------------------------------------------------------------- loop
 
@@ -246,6 +277,7 @@ class MiniAgentRunner:
         on_status: Callable[[str, str], None] | None = None,
     ) -> MiniAgentResult:
         status = on_status or (lambda _t, _d: None)
+        self.current_question = question
         evidence = self._evidence_block(context_hits or [])
         task_text = f"任务：{question}"
         if evidence:
@@ -384,4 +416,5 @@ class MiniAgentRunner:
             token_usage=self.budget.snapshot(),
             warnings=list(dict.fromkeys(self.warnings)),
             escalation_reason=self.escalation_reason,
+            context=self.context.public() if self.context is not None else {},
         )
