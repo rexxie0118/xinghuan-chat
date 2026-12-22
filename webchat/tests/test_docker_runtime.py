@@ -152,7 +152,11 @@ class DockerRuntimeTest(unittest.TestCase):
         mkdir = runtime.exec("user:u1", ["mkdir", "-p", "/workspace/sessions/new"])
         self.assertEqual(mkdir.returncode, 0)
         self.assertIn("--user", cli.exec_calls[-1])
-        self.assertIn("chown -R pi:pi '/workspace/sessions/new'", cli.exec_calls[-1][-1])
+        # Prep runs as the pi user (10001:10001): /workspace is already
+        # chowned by the image init, so it's a plain mkdir without chown.
+        self.assertIn("10001:10001", cli.exec_calls[-1])
+        self.assertIn("/workspace/sessions/new", cli.exec_calls[-1])
+        self.assertNotIn("chown", " ".join(cli.exec_calls[-1]))
         proc = runtime.exec(
             "user:u1", ["/usr/local/bin/pi", "--version"],
             env={"DEEPSEEK_API_KEY": "runtime-only"},
