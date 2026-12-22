@@ -254,7 +254,9 @@ class DockerContainerRuntime:
         if command and command[0] == "mkdir":
             path = command[-1]
             args.extend([
-                "--user", "0:0", "sh", "-c",
+                "--user", "0:0",
+                current.container_id or current.name,
+                "sh", "-c",
                 f"mkdir -p '{path}' && chown -R pi:pi '{path}'",
             ])
             return self._run(args, timeout=timeout)
