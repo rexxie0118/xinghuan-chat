@@ -152,6 +152,14 @@ class Settings:
     pi_agent_escalation_bonus_tokens: int = 100000
     pi_agent_max_concurrent: int = 2
     pi_agent_queue_timeout: float = 30.0
+    complexity_router_enabled: bool = True
+    complexity_provider: str = "kb"
+    complexity_base_url: str = "https://api.deepseek.com/v1"
+    complexity_api_key_env: str = "DEEPSEEK_API_KEY"
+    complexity_model: str = "deepseek-chat"
+    complexity_timeout: float = 0.8
+    complexity_cache_seconds: int = 300
+    complexity_cache_max_entries: int = 256
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -328,6 +336,30 @@ class Settings:
             ),
             pi_agent_queue_timeout=max(
                 0.0, float(os.getenv("WEBCHAT_PI_AGENT_QUEUE_TIMEOUT", "30"))
+            ),
+            complexity_router_enabled=_env_bool("WEBCHAT_COMPLEXITY_ROUTER", True),
+            complexity_provider=(
+                os.getenv("WEBCHAT_COMPLEXITY_PROVIDER") or "kb"
+            ).strip().lower(),
+            complexity_base_url=(
+                os.getenv("WEBCHAT_COMPLEXITY_BASE_URL")
+                or os.getenv("DEEPSEEK_BASE_URL")
+                or "https://api.deepseek.com/v1"
+            ).strip().rstrip("/"),
+            complexity_api_key_env=(
+                os.getenv("WEBCHAT_COMPLEXITY_API_KEY_ENV") or "DEEPSEEK_API_KEY"
+            ).strip(),
+            complexity_model=(
+                os.getenv("WEBCHAT_COMPLEXITY_MODEL") or "deepseek-chat"
+            ).strip(),
+            complexity_timeout=max(
+                0.1, min(2.0, float(os.getenv("WEBCHAT_COMPLEXITY_TIMEOUT", "0.8")))
+            ),
+            complexity_cache_seconds=max(
+                0, int(os.getenv("WEBCHAT_COMPLEXITY_CACHE_SECONDS", "300"))
+            ),
+            complexity_cache_max_entries=max(
+                1, int(os.getenv("WEBCHAT_COMPLEXITY_CACHE_MAX_ENTRIES", "256"))
             ),
         )
         settings.ensure_dirs()
