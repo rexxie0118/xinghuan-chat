@@ -4336,3 +4336,29 @@
   document.addEventListener("DOMContentLoaded", boot);
 })();
 
+
+/* iOS: textarea 会捕获触摸滑动；仅在会话区有滚动余量时链条给它，
+   到边界就完全放手（不 preventDefault 不推 scrollTop）——避免压住回弹造成"卡住"。 */
+(function () {
+  const input = document.getElementById("message-input");
+  const scroller = document.querySelector("#chat-scroll");
+  if (!input || !scroller) return;
+  let lastY = 0;
+  input.addEventListener("touchstart", (e) => { lastY = e.touches[0].clientY; }, { passive: true });
+  input.addEventListener("touchmove", (e) => {
+    const y = e.touches[0].clientY;
+    const dy = lastY - y;                    // 上滑为正
+    lastY = y;
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    const overflow = input.scrollHeight - input.clientHeight;
+    const chainedDown = dy < 0 && scroller.scrollTop > 0;          // 手指下滑且有上方余量
+    const chainedUp   = dy > 0 && scroller.scrollTop < max - 1;    // 手指上滑且有下方余量
+    const innerOk     = overflow > 1 && input.scrollTop > 0 && input.scrollTop < overflow - 1;
+    if (innerOk) return;                     // 输入框内部自己滚
+    if (chainedDown || chainedUp) {
+      scroller.scrollTop += dy;
+      e.preventDefault();
+    }
+    // 到边界：完全放手，不拦截不推动（避免压制 iOS 回弹）
+  }, { passive: false });
+})();
