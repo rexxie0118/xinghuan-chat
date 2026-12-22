@@ -42,3 +42,20 @@
 - 路由信号生效：时间词 query 的组装结果含 history_l2/l1 段（≥2 用例）
 - BudgetReport 落 audit ≥1 用例
 - 迁移后全套测试绿（三消费方行为回归锁定）；secret scan 0
+
+## 补充 A：Frozen Snapshot（Prompt 前缀稳定，来源 Hermes Agent）
+
+实测：pi 会话缓存命中 92-97%——但写穿模式每次偏好变更都会改 prompt 前缀 → 缓存全断。
+- 核心记忆（L0 结构化维度 + 画像摘要）渲染为**稳定前缀快照**（versioned）；
+- 快照变更不重建前缀，而是通过**增量上下文消息**同步（"用户偏好已更新：language=zh"）；
+- 累积超过阈值才重建快照（重建后新缓存前缀重新预热）；
+- 会话开始播种时优先复用与持久层版本匹配的既有快照。
+
+## 补充 B：记忆工具集（agent 自主检索，三件套）
+
+- `memory_search(q)`：检索相关记忆（走 assembler 的可见性与预算）。
+- `memory_read(id)`：读取指定记忆全文 + 溯源（evidence/来源会话）。
+- `session_search(q)`：检索历史会话原始证据（复用 L2 的 /api/history/search）。
+- 支持多轮查询与证据回溯；**检索预算**（每次回答的检索调用次数/token 上限）。
+- 暴露方式：pi 容器经 localhost 回调（scoped 短令牌，仅此三端点）；RAG 路径由 assembler 代查。
+- 相关性与可信度分离：召回结果附 importance/confidence/来源类别，由模型按任务判断适用性。

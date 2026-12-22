@@ -18,7 +18,12 @@
    - **Structure**：SPO + 维度键（复用 `_preference_dimension` 白名单）。
    - **Dedup**：LLMSemanticJudge 判重（跨维度不合并；同维度走超弛）。
    - **Increment**：超弛而非删除；触发画像惰性刷新（task-user-profile 的钩子）。
-   - **写穿回填（write-behind）**：会话状态层的"立即生效偏好"由 Curator 负责异步持久化
+   - **Provenance（防召回反馈环）**：派生记忆继承原始来源类别；同源证据不叠加计数
+     （hits 只反映检索频次，不作为证据强度；证据强度看独立来源数）。
+   - **Reflection**：抽样回溯原始证据，检验既有记忆的归纳是否成立；发现偏差 → 修正或降级为候选。
+   - **Promotion/Demotion**：证据充分且复用频繁 → 晋升核心层（进 L0 快照常驻）；
+     长期未复用或证据不足 → 移出常驻（保留按需检索）。晋升看证据与需求，不看 hits。
+   - **写穿回填（write-behind）：会话状态层的"立即生效偏好"由 Curator 负责异步持久化
      到 user_memories（幂等：按 message_id 记账防重复），持久化成功后才从会话状态降级
      为"持久层已覆盖"；失败保留在会话状态并重试。
 4. **预算护栏**：每次整理的 LLM 调用有 token 上限（复用 TokenBudget）；
