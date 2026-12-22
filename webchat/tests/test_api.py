@@ -284,7 +284,7 @@ class ApiTest(unittest.TestCase):
             meta = client.get("/api/meta")
             self.assertEqual(meta.status_code, 200)
             self.assertEqual(meta.json()["agent_engine"], "local")
-            self.assertEqual(len(meta.json()["knowledge_bases"]), 4)
+            self.assertEqual(len(meta.json()["knowledge_bases"]), 5)
             self.assertEqual(meta.json()["departments"], ["产品部", "研发部", "人事部"])
 
     def test_login_flow_and_bad_password(self):

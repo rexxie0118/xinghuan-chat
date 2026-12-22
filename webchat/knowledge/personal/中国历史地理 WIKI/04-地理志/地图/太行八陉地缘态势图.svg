@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 720" font-family="PingFang SC, Microsoft YaHei, sans-serif">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0b1220"/><stop offset="0.5" stop-color="#111a2e"/><stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <marker id="arr2" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#ef4444"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="720" fill="url(#bg2)"/>
+
+  <!-- 山西高原（左） -->
+  <rect x="0" y="40" width="330" height="650" fill="#1c2940" opacity="0.8"/>
+  <text x="150" y="360" fill="#64748b" font-size="26" transform="rotate(-90 150 360)" text-anchor="middle">山西高原（晋）</text>
+  <text x="150" y="90" fill="#e2e8f0" font-size="18">太原</text>
+  <circle cx="180" cy="82" r="7" fill="#fbbf24"/>
+
+  <!-- 太行山脉 -->
+  <path d="M330,40 L360,60 L370,140 L380,240 L370,340 L390,440 L375,540 L390,640 L420,690 L340,690 L330,620 L340,520 L325,420 L340,320 L330,220 L345,120 Z"
+        fill="#14532d" opacity="0.9"/>
+  <path d="M350,60 L360,240 L370,420 L360,600" stroke="#4ade80" stroke-width="2" fill="none" opacity="0.6"/>
+  <text x="300" y="680" fill="#86efac" font-size="22">太行山脉</text>
+
+  <!-- 华北平原（右，高亮） -->
+  <rect x="620" y="40" width="380" height="650" fill="#f59e0b" opacity="0.16"/>
+  <text x="820" y="660" fill="#fbbf24" font-size="26">华北平原</text>
+  <g fill="#fde68a" font-size="17">
+    <circle cx="800" cy="90" r="6" fill="#fbbf24"/><text x="815" y="95">北京</text>
+    <circle cx="850" cy="480" r="6" fill="#fbbf24"/><text x="865" y="485">邺</text>
+    <circle cx="790" cy="540" r="6" fill="#fbbf24"/><text x="805" y="545">邯郸</text>
+    <circle cx="900" cy="640" r="6" fill="#fbbf24"/><text x="915" y="645">洛阳</text>
+  </g>
+
+  <!-- 八陉通道 -->
+  <g stroke="#fde047" stroke-width="4" fill="none">
+    <path d="M345,110 L600,110 L650,105"/><path d="M350,180 L600,180 L650,175"/>
+    <path d="M350,250 L600,250 L650,245"/><path d="M350,320 L600,320 L650,315"/>
+    <path d="M350,390 L600,390 L650,385"/><path d="M350,460 L600,460 L650,455"/>
+    <path d="M350,530 L600,530 L650,525"/><path d="M350,600 L600,600 L650,595"/>
+  </g>
+  <g fill="#fef08a" font-size="16">
+    <text x="410" y="100">军都陉</text><text x="410" y="170">飞狐陉</text><text x="410" y="240">蒲阴陉</text>
+    <text x="410" y="310">井陉</text><text x="410" y="380">滏口陉</text><text x="410" y="450">白陉</text>
+    <text x="410" y="520">太行陉</text><text x="410" y="590">轵关陉</text>
+  </g>
+
+  <!-- 攻防双向箭头 -->
+  <g stroke="#ef4444" stroke-width="4" fill="none" marker-end="url(#arr2)">
+    <path d="M680,330 L720,330 L740,330"/>
+  </g>
+  <g stroke="#38bdf8" stroke-width="4" fill="none" marker-end="url(#arr2)">
+    <path d="M760,430 L720,430 L700,430"/>
+  </g>
+  <text x="760" y="322" fill="#ef4444" font-size="17">晋出太行 · 逐鹿中原</text>
+  <text x="540" y="445" fill="#38bdf8" font-size="17">中原仰攻 · 入晋自守</text>
+
+  <!-- 标题 -->
+  <text x="500" y="705" text-anchor="middle" fill="#f8fafc" font-size="28" font-weight="bold">太行八陉 · 太行的八道门</text>
+</svg>

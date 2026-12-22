@@ -1,0 +1,208 @@
+/* History Waterfall — 垂直时间轴瀑布流 */
+
+.hw-root {
+  --hw-accent: var(--text-accent, #7c5cff);
+  --hw-line: var(--background-modifier-border, rgba(128, 128, 128, 0.3));
+  --hw-card-bg: var(--background-secondary);
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 18px 18px 64px;
+  font-family: var(--font-interface);
+}
+
+.hw-head {
+  text-align: center;
+  margin: 4px 0 30px;
+}
+.hw-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-normal);
+}
+.hw-meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.hw-timeline {
+  position: relative;
+}
+.hw-timeline::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(to bottom, var(--hw-accent), var(--hw-line));
+  border-radius: 2px;
+}
+
+/* ---------- 居中轴：桌面端左右交替 ---------- */
+.hw-axis-center .hw-timeline::before {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.hw-axis-center .hw-event {
+  width: 50%;
+  box-sizing: border-box;
+  padding: 0 30px 24px 0;
+}
+.hw-axis-center .hw-event:nth-child(odd) {
+  margin-left: 50%;
+  padding: 0 0 24px 30px;
+}
+.hw-axis-center .hw-node {
+  right: -8px;
+}
+.hw-axis-center .hw-event:nth-child(odd) .hw-node {
+  left: -8px;
+  right: auto;
+}
+
+/* ---------- 靠左轴：始终单列 ---------- */
+.hw-axis-left .hw-timeline::before {
+  left: 12px;
+}
+.hw-axis-left .hw-event {
+  width: 100%;
+  padding: 0 0 20px 44px;
+  box-sizing: border-box;
+}
+.hw-axis-left .hw-node {
+  left: 5px;
+}
+
+/* ---------- 节点 ---------- */
+.hw-node {
+  position: absolute;
+  top: 18px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--hw-accent);
+  border: 3px solid var(--background-primary);
+  box-shadow: 0 0 0 2px var(--hw-accent);
+  z-index: 2;
+}
+
+/* ---------- 卡片 ---------- */
+.hw-card {
+  position: relative;
+  background: var(--hw-card-bg);
+  border: 1px solid var(--hw-line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+.hw-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hw-date {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hw-accent);
+  background: rgba(124, 92, 255, 0.12);
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.hw-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+.hw-category {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.hw-card-body {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-normal);
+}
+.hw-card-body p {
+  margin: 0 0 6px;
+}
+.hw-card-body :last-child {
+  margin-bottom: 0;
+}
+.hw-empty-desc {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.hw-card-footer {
+  margin-top: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.hw-card-footer button {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  padding: 2px 2px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.hw-card-footer button:hover {
+  color: var(--hw-accent);
+}
+.hw-card.hw-collapsed .hw-card-body {
+  display: none;
+}
+
+.hw-empty {
+  color: var(--text-muted);
+  text-align: center;
+  padding: 40px 12px;
+  line-height: 1.8;
+}
+
+/* ---------- 手机端：切换为左轴单列，保证文字行宽 ---------- */
+@media (max-width: 640px) {
+  .hw-root {
+    padding: 10px 8px 40px;
+  }
+  .hw-title {
+    font-size: 19px;
+  }
+  .hw-timeline::before {
+    left: 10px;
+  }
+  .hw-axis-center .hw-timeline::before,
+  .hw-axis-left .hw-timeline::before {
+    left: 10px;
+    transform: none;
+  }
+  .hw-axis-center .hw-event,
+  .hw-axis-left .hw-event {
+    width: 100%;
+    margin-left: 0;
+    padding: 0 0 16px 36px;
+  }
+  .hw-axis-center .hw-event .hw-node,
+  .hw-axis-center .hw-event:nth-child(odd) .hw-node,
+  .hw-axis-left .hw-event .hw-node {
+    left: 3px;
+    right: auto;
+  }
+  .hw-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+  }
+  .hw-card-title {
+    font-size: 14px;
+  }
+  .hw-card-body {
+    font-size: 13px;
+  }
+}

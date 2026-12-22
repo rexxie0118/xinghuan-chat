@@ -1,0 +1,181 @@
+# ============================================================
+# LLM WIKI 摄入流程 Schema v1.0
+# 用途：定义「新内容如何进入 LLM WIKI」的完整规范——
+#       模块路由、frontmatter 字段、标签枚举、命名与校验规则。
+# 配套：摄入流程/agent-workflow.md（通用 Agent 协议）、README.md（流程说明）
+#       ingest_validator.py（本地校验脚本）
+# ============================================================
+
+meta:
+  library: LLM WIKI
+  root: .                 # 相对知识库根目录
+  version: 1.0
+  updated: 2026-09-14
+
+# ---------- 模块路由表 ----------
+# 摄入时先按 keywords 命中模块；命中多个时取第一个；无命中默认 07-个人笔记
+modules:
+  - id: "00"
+    name: 导航
+    dir: "00-导航"
+    keywords: [导航, 首页, 索引, 地图]
+    description: 知识库导航与索引
+  - id: "01"
+    name: 基础知识
+    dir: "01-基础知识"
+    keywords: [大语言模型, LLM, Transformer, Token, 提示工程, Prompt, 注意力, 神经网络, 机器学习, 预训练, 生成]
+    description: 概念与原理
+  - id: "02"
+    name: 模型中心
+    dir: "02-模型中心"
+    keywords: [GPT, Claude, Gemini, Qwen, DeepSeek, GLM, 豆包, Doubao, Llama, Mistral, 模型档案, 模型对比, 上下文窗口]
+    description: 主流模型档案
+  - id: "03"
+    name: 核心技术
+    dir: "03-核心技术"
+    keywords: [RAG, 检索增强, Agent, 智能体, 微调, 向量化, Embedding, 向量检索, 多模态, 推理, 对齐, RLHF, SFT, 量化, 蒸馏, 函数调用]
+    description: 关键技术专题
+  - id: "04"
+    name: 应用实践
+    dir: "04-应用实践"
+    keywords: [知识库问答, 代码生成, 智能客服, 文本摘要, 翻译, 写作, 应用案例, 落地, 场景, 自动化]
+    description: 落地场景案例
+  - id: "05"
+    name: 工具与框架
+    dir: "05-工具与框架"
+    keywords: [LangChain, LlamaIndex, Ollama, vLLM, 向量数据库, Milvus, Pinecone, Dify, Coze, 扣子, FastAPI, SDK, API]
+    description: 工具链与框架
+  - id: "06"
+    name: 学习路线
+    dir: "06-学习路线"
+    keywords: [学习路线, 课程, 教程, 书单, 资源, 入门指南, roadmap, 学习计划]
+    description: 学习路径与资源
+  - id: "07"
+    name: 个人笔记
+    dir: "07-个人笔记"
+    keywords: [随手, 草稿, 想法, 备忘, 待整理]
+    description: 日常随手笔记（默认兜底）
+  - id: "08"
+    name: 项目实践
+    dir: "08-项目实践"
+    keywords: [项目, 实验, 搭建, 开发, demo, 实战, 部署, 上线]
+    description: 动手项目与实验
+
+# ---------- frontmatter 字段定义 ----------
+frontmatter:
+  fields:
+    - name: title
+      required: true
+      type: string
+      description: 笔记标题（默认取文件名去序号）
+    - name: date
+      required: true
+      type: date
+      format: "YYYY-MM-DD"
+      description: 摄入日期
+    - name: tags
+      required: true
+      type: list
+      min: 1
+      description: 维度标签，形如 类型/概念、领域/基础、场景/学习
+    - name: 来源
+      required: false
+      type: string
+      description: 文章/书籍/课程/官方文档/自研/问答/论文
+    - name: 复杂度
+      required: false
+      type: enum
+      values: [入门, 进阶, 高级]
+    - name: aliases
+      required: false
+      type: list
+      description: 别名，增强双链命中
+
+# ---------- 标签枚举（LLM 打标只能从这些取值） ----------
+tag_system:
+  类型: [概念, 模型, 技术, 工具, 框架, 案例, 路线, 笔记, 项目, 论文]
+  领域: [基础, 模型, 推理, 应用, 工程, 对齐, 评测, 工具, 资源]
+  场景: [学习, 问答, 构建, 研究, 部署, 写作]
+
+# ---------- 命名规范 ----------
+naming:
+  pattern: "{seq:02d}-{title}.md"   # 模块内序号 + 短标题
+  seq_by_module: true               # 序号按模块内递增
+  max_len: 40                       # 标题部分最大长度（超长截断）
+
+# ---------- 校验规则 ----------
+validation:
+  rules:
+    - 必须有 title 字段
+    - 必须有 date 字段，格式 YYYY-MM-DD
+    - tags 至少 1 个；每个 tag 形如 "维度/值"，值必须在 tag_system 枚举内
+    - 文件必须落在对应模块目录（modules[].dir）
+    - 文件名符合 naming.pattern
+  on_error: [提示修正, 不写入]
+
+# ---------- 核心知识提取规则（LLM 摄取原始内容时遵循） ----------
+# 目标：把「原始链接/笔记/问答」转化为结构化 Wiki 页面正文
+knowledge_extraction:
+  mode: auto                # 每次摄入时执行
+  steps:
+    - step: 提取
+      desc: 阅读原始内容，提炼结构化的核心知识
+      output:
+        - 一句话定义: 用 1-2 句话说清「这是什么」
+        - 核心要点: 3-8 条要点，每条独立成句，保留关键数据/机制
+        - 关键概念: "术语表（术语: 一句话解释），用于页面内加粗或小节"
+        - 案例: 有则写 1-3 个真实案例/示例，无则省略
+        - 关联: 预测可能关联的现有页面（双链 [[]]），未知留空
+        - 待深入: 可扩展方向（可选，1-3 条）
+    - step: 组装正文
+      desc: 按以下模板组装 Markdown 正文
+      template: |
+        # {title}
+
+        > [!info] 一句话定义
+        > {定义}
+
+        ## 核心要点
+        - {要点1}
+        - {要点2}
+
+        ## 关键概念
+        - **{术语1}**：{解释}
+        - **{术语2}**：{解释}
+
+        ## 案例
+        - {案例1}
+
+        ## 关联
+        - [[{页面1}]]
+
+        ## 待深入
+        - [ ] {方向1}
+    - step: 更新 index
+      desc: 在模块 index.md 追加条目（勾选框 + 双链 + 一句话说明）
+      action: |
+        - [x] [[{filename}|{title}]] — {一句话说明}
+    - step: 归档日志
+      desc: 根目录 归档日志.md 追加一行
+      action: "| {date} | {来源内容} | {module}/{filename} | {一句话说明} |"
+
+# ---------- 摄入管道（六步） ----------
+pipeline:
+  - step: 路由分类
+    desc: 判断内容属于哪个模块（关键词命中，模型不确定时问 LLM）
+    by: [关键词匹配, LLM]
+  - step: 生成 frontmatter
+    desc: 按 tag_system 枚举生成 tags / 来源 / 复杂度
+    by: LLM
+  - step: 校验
+    desc: 用 ingest_validator.py 检查 schema 合规
+    by: 脚本
+  - step: 命名写入
+    desc: 按 naming 生成序号文件名，写入模块目录
+    by: [Agent, 脚本]
+  - step: 登记 index
+    desc: 模块 index.md 追加条目（勾选框 + 双链）
+    by: Agent
+  - step: 归档日志
+    desc: 根目录 归档日志.md 追加一行
+    by: Agent

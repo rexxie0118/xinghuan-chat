@@ -1,0 +1,27 @@
+{
+  "name": "obsidian-history-waterfall",
+  "version": "1.0.0",
+  "description": "垂直时间轴瀑布流展示 Obsidian 笔记中的历史事件，移动端友好",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "timeline",
+    "history",
+    "waterfall"
+  ],
+  "author": "WorkBuddy",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "latest",
+    "tslib": "^2.9.1",
+    "typescript": "^5.7.2"
+  }
+}

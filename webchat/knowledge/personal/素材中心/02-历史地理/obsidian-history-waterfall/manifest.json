@@ -1,0 +1,10 @@
+{
+  "id": "history-waterfall",
+  "name": "History Waterfall",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "以垂直时间轴瀑布流展示历史事件，移动端友好。",
+  "author": "WorkBuddy",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}

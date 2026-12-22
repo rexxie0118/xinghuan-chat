@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>朝代时间线与断代史融合图</title>
+<style>
+:root{
+  --bg:#fbfaf7;--surface:#ffffff;--ink:#2c2c2a;--muted:#6b6a66;--line:#e3e0d8;
+  --purple:#7f77dd;--purple-lt:#efedfd;
+  --orange:#c07a1e;--orange-lt:#fbefd8;
+  --blue:#3b82d4;--blue-lt:#e8f1fb;
+  --red:#b23a3a;--red-lt:#fbeded;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65}
+.wrap{max-width:1200px;margin:0 auto;padding:40px 30px 64px}
+header h1{font-size:27px;margin:0 0 8px;font-weight:600;letter-spacing:.5px}
+header p{margin:0;color:var(--muted);font-size:14px}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin:30px 0 12px}
+.legend .item{display:flex;align-items:center;gap:8px;font-size:13px;border:1px solid var(--line);background:var(--surface);padding:7px 13px;border-radius:20px}
+.dot{width:12px;height:12px;border-radius:3px;display:inline-block;flex:none}
+.timeline{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px 26px 14px;margin-bottom:22px;position:relative;overflow:hidden}
+.hint{font-size:12px;color:var(--muted);margin-bottom:8px}
+.rows{position:relative;height:190px}
+.midline{position:absolute;left:0;right:0;top:86px;height:2px;background:var(--line)}
+.blk{position:absolute;height:56px;border-radius:8px;border:1.5px solid;cursor:pointer;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:2px;transition:transform .12s,box-shadow .12s;z-index:2}
+.blk:hover{transform:translateY(-2px);box-shadow:0 5px 14px rgba(0,0,0,.12);z-index:7}
+.blk.sel{box-shadow:0 0 0 2px var(--ink);z-index:8}
+.blk .nm{font-weight:600;font-size:12px;white-space:nowrap;line-height:1.2}
+.blk .yr{font-size:10px;opacity:.8;white-space:nowrap;margin-top:3px}
+.stem{position:absolute;width:1.5px;background:var(--line);z-index:1}
+.tick{position:absolute;top:168px;font-size:10px;color:var(--muted);transform:translateX(-50%);white-space:nowrap}
+.detail{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:26px 28px;min-height:210px}
+.d-head{border-left:5px solid;padding-left:16px;margin-bottom:18px}
+.badge{display:inline-block;font-size:12px;padding:3px 10px;border-radius:12px;margin-bottom:8px}
+.detail h2{margin:0;font-size:21px;font-weight:600}
+.detail h2 span{font-size:14px;color:var(--muted);font-weight:400;margin-left:8px}
+.d-theme{font-size:14px;margin:6px 0 0;color:#444}
+.d-grid{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.d-grid h3{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:600;letter-spacing:.5px}
+.d-grid ul{margin:0;padding-left:18px;font-size:13px}
+.d-grid li{margin-bottom:5px}
+.buddha{background:#f6f4fb;border:1px solid #e6e0f5;border-radius:10px;padding:12px 14px;font-size:13px;color:#3c3489}
+.intro h2{font-size:19px;margin:0 0 12px;font-weight:600}
+.intro ol{padding-left:20px;font-size:14px;margin:0}
+.intro li{margin-bottom:10px}
+.intro b{color:var(--ink)}
+.overlap{background:#fff8e8;border:1px solid #f0dfb8;border-radius:8px;padding:10px 14px;font-size:13px;margin-top:14px;color:#7a5a18}
+footer{margin-top:26px;font-size:12px;color:var(--muted);line-height:1.8;border-top:1px solid var(--line);padding-top:18px}
+@media(max-width:760px){.d-grid{grid-template-columns:1fr}.wrap{padding:26px 16px 50px}.timeline{padding:16px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>朝代时间线与断代史融合图</h1>
+    <p>约前 2070 — 1912 · 把七篇断代史接成一条连续骨架，每个朝代按真实公元年份定位</p>
+  </header>
+
+  <div class="legend" id="legend"></div>
+
+  <section class="timeline">
+    <div class="hint">点击任一色块，查看该朝代的脉络、关键节点与佛教暗线 · 上下交错的排布让重叠的朝代不被遮挡</div>
+    <div class="rows" id="rows"><div class="midline"></div></div>
+  </section>
+
+  <section class="detail" id="detail"></section>
+
+  <footer id="footer"></footer>
+</div>
+
+<script>
+const C={
+  teal:{main:'#1d9e75',lt:'#e1f5ee'},
+  amber:{main:'#ba7517',lt:'#faeeda'},
+  pink:{main:'#d4537e',lt:'#fbeaf0'},
+  purple:{main:'#7f77dd',lt:'#efedfd'},
+  orange:{main:'#e8792b',lt:'#fdf0e4'},
+  blue:{main:'#3b82d4',lt:'#e8f1fb'},
+  red:{main:'#b23a3a',lt:'#fbeded'}
+};
+const BOOK={
+  teal:'《夏商周史话》',
+  amber:'《春秋战国史话》',
+  pink:'《秦汉史话》',
+  purple:'《魏晋南北朝历史》',
+  orange:'《隋唐史话》',
+  blue:'《宋史》',
+  red:'《元明清史话》'
+};
+const MIN=-2070,MAX=1912,SPAN=MAX-MIN;
+const P=[
+  {n:'夏',s:-2070,e:-1600,c:'teal',t:'传说走向信史：禅让到世袭，二里头的宫城与青铜',
+   ev:['约前2070 禹建夏（传说）','太康失国与少康中兴','二里头遗址：最早的中国','前1600 商汤灭夏'],
+   bu:'祖先崇拜初现；"家天下"取代禅让，为后世王朝的世袭逻辑奠基。'},
+  {n:'商',s:-1600,e:-1046,c:'teal',t:'甲骨文与青铜文明：中国第一个有文字印证的王朝',
+   ev:['约前1600 商汤灭夏','约前1300 盘庚迁殷','武丁中兴、妇好为将','约前1046 牧野之战商亡'],
+   bu:'上帝崇拜与占卜治国；甲骨文是中国最早的成熟文字系统。'},
+  {n:'西周',s:-1046,e:-771,c:'teal',t:'分封制与礼乐文明：德治思想的源头',
+   ev:['前1046 武王克商','周公制礼作乐、营建洛邑','前841 国人暴动、共和行政','前771 犬戎破镐京'],
+   bu:'"天命靡常，惟德是辅"——从神本转向人本，为后世佛教中国化预埋背景。'},
+  {n:'春秋',s:-770,e:-476,c:'amber',t:'礼崩乐坏：霸政取代王政，尊王攘夷',
+   ev:['前770 平王东迁','前685 齐桓公称霸','前632 城濮之战','前496 吴越争霸'],
+   bu:'孔子创立儒家，以"礼"回应秩序崩坏；诸子思想开始萌生。'},
+  {n:'战国',s:-475,e:-221,c:'amber',t:'变法与兼并：封建转向郡县，百家争鸣',
+   ev:['三家分晋、田氏代齐','商鞅变法','前260 长平之战','前221 秦并天下'],
+   bu:'轴心时代：儒道墨法兵诸家并起；韩非的法家理论被秦采纳。'},
+  {n:'秦',s:-221,e:-207,c:'pink',t:'开创帝制：书同文、车同轨、郡县制',
+   ev:['前221 秦王称始皇帝','废分封行郡县、统一度量衡','前213 焚书坑儒','前209 陈胜吴广起义'],
+   bu:'以暴力统一思想；严刑峻法与徭役导致速亡，教训被汉初吸取。'},
+  {n:'汉',s:-206,e:220,c:'pink',t:'大一统奠基：文景之治、独尊儒术与丝路',
+   ev:['前202 刘邦建汉','前141 汉武帝即位、开疆拓土','张骞通西域、辟丝绸之路','184 黄巾起义，220 曹丕代汉'],
+   bu:'独尊儒术确立正统；西汉末佛教经丝路初传，道教在东汉末年兴起。'},
+  {n:'三国',s:220,e:280,c:'purple',t:'分裂的开端：屯田、九品中正制与三足鼎立',
+   ev:['220 曹丕代汉建魏','263 魏灭蜀','265 司马炎代魏建晋','280 西晋灭吴'],
+   bu:'佛教初传，译经渐起；尚在依附于方术与玄学的阶段。'},
+  {n:'西晋',s:265,e:316,c:'purple',t:'短命统一：大封宗室、门阀固化、胡人内迁三大病根',
+   ev:['291 八王之乱（十六年）','311 永嘉之乱，洛阳陷落','316 长安陷落，西晋亡'],
+   bu:'竺法护等译经活跃，"敦煌菩萨"名震一时；佛教开始扎根。'},
+  {n:'东晋十六国',s:317,e:439,c:'purple',t:'门阀政治的顶峰与北方诸族逐鹿；凉州成佛教东传枢纽',
+   ev:['317 司马睿建康即位','383 淝水之战，前秦崩解','385 吕光携罗什东归','439 北魏灭北凉'],
+   bu:'罗什滞凉州十七年→长安译场；昙无谶译《涅槃经》；天梯山石窟，僧匠东迁成云冈。'},
+  {n:'南北朝',s:439,e:589,c:'purple',t:'北朝造制度、南朝养文化，对峙底色是融合',
+   ev:['494 孝文帝迁洛、全面汉化','548 侯景之乱，门阀凋零','574—577 周武帝灭佛、灭北齐','589 隋灭陈'],
+   bu:'云冈→龙门造像高峰；僧官制度（昙曜任沙门统）；太武、周武二度灭佛反催禅净。'},
+  {n:'隋',s:581,e:618,c:'orange',t:'被低估的再造大一统：四项制度遗产与速亡教训',
+   ev:['581 杨坚代周建隋','589 灭陈统一','开科举、建三省六部、修大运河','618 江都之变，隋亡'],
+   bu:'智顗创天台宗，判教体系成熟；佛学从译介走向宗派建构。'},
+  {n:'唐',s:618,e:907,c:'orange',t:'大一统巅峰：盛世运转、安史之变与佛教大吐纳',
+   ev:['626 玄武门之变','690 武则天称帝','755 安史之乱，藩镇割据','845 会昌法难','907 朱温代唐'],
+   bu:'玄奘西行译经千卷、鉴真东渡；宗派林立；会昌法难后天台华严衰、禅净独盛。'},
+  {n:'五代十国',s:907,e:960,c:'orange',t:'盛世的余波：武人专政，却也孕育新的统一',
+   ev:['907 后梁建立，五代开始','"天子宁有种耶，兵强马壮者为之"','960 陈桥兵变，赵匡胤建宋'],
+   bu:'吴越钱氏治下"东南佛国"，舍利塔与经幢遍布；乱世中佛教重心南移。'},
+  {n:'北宋',s:960,e:1127,c:'blue',t:'文官与商业的时代：繁华与积弱并存',
+   ev:['1005 澶渊之盟','1069 王安石变法','交子、市舶司、夜市繁荣','1127 靖康之变'],
+   bu:'官刻《开宝藏》（中国第一部大藏经）；禅净双修深入士大夫与民间。'},
+  {n:'南宋',s:1127,e:1279,c:'blue',t:'偏安的富庶：江南经济全面超越北方',
+   ev:['1141 绍兴和议，宋金划淮而治','苏湖熟，天下足','1276 临安陷落','1279 崖山之变'],
+   bu:'大足、安岳石刻走向世俗；临济、曹洞并盛，士大夫参禅成风。'},
+  {n:'元',s:1271,e:1368,c:'red',t:'草原帝国入主中原：行省制与欧亚大交流',
+   ev:['1279 灭南宋统一','设行省、宣政院（辖西藏）','八思巴任帝师','1351 红巾军起义，1368 北撤'],
+   bu:'藏传佛教萨迦派进入帝国中枢（帝师制度），首次获跨区域政治支持。'},
+  {n:'明',s:1368,e:1644,c:'red',t:'汉人王朝复兴与内向：废丞相、海禁与晚明活力',
+   ev:['1380 废丞相，君主专制强化','1405 郑和七下西洋','1570s 张居正一条鞭法','1644 甲申之变，崇祯自缢'],
+   bu:'明末四大高僧（莲池、紫柏、憨山、蕅益）融会禅净教律，居士佛学兴盛。'},
+  {n:'清',s:1636,e:1912,c:'red',t:'帝制巅峰与黄昏：疆域顶峰撞上工业世界',
+   ev:['1683 收台湾；平准噶尔、驻藏大臣','1793 马戛尔尼使团来访','1840 鸦片战争','1912 清帝退位，帝制终结'],
+   bu:'尊格鲁派、册封达赖班禅、金瓶掣签，以藏传佛教维系蒙藏边疆；晚清太虚倡"人间佛教"。'}
+];
+
+const pct=y=>((y-MIN)/SPAN*100);
+const rows=document.getElementById('rows');
+
+P.forEach((p,i)=>{
+  const col=C[p.c];
+  const topRow=i%2===0;
+  const b=document.createElement('div');
+  b.className='blk';
+  b.style.left=pct(p.s)+'%';
+  b.style.width=Math.max((p.e-p.s)/SPAN*100,3.2)+'%';
+  b.style.top=(topRow?6:106)+'px';
+  b.style.background=col.lt;
+  b.style.borderColor=col.main;
+  b.style.color=col.main;
+  b.dataset.i=i;
+  const narrow=(p.e-p.s)/SPAN*100<5.5;
+  b.innerHTML='<span class="nm">'+p.n+'</span>'+(narrow?'':'<span class="yr">'+p.s+'–'+p.e+'</span>');
+  b.title=p.n+'（'+p.s+'–'+p.e+'）· '+BOOK[p.c];
+  b.onclick=()=>select(i);
+  rows.appendChild(b);
+  const stem=document.createElement('div');
+  stem.className='stem';
+  stem.style.left=(pct(p.s)+((p.e-p.s)/SPAN*100)/2)+'%';
+  if(topRow){stem.style.top='62px';stem.style.height='24px';}
+  else{stem.style.top='86px';stem.style.height='20px';}
+  rows.appendChild(stem);
+});
+[-2000,-1000,0,500,1000,1500,1912].forEach(y=>{
+  const t=document.createElement('div');
+  t.className='tick';
+  t.style.left=pct(y)+'%';
+  t.textContent=y;
+  rows.appendChild(t);
+});
+
+const legend=document.getElementById('legend');
+Object.keys(BOOK).forEach(k=>{
+  const d=document.createElement('div');
+  d.className='item';
+  d.innerHTML='<span class="dot" style="background:'+C[k].main+'"></span>'+BOOK[k];
+  legend.appendChild(d);
+});
+
+const detail=document.getElementById('detail');
+function intro(){
+  detail.innerHTML='<div class="intro"><h2>这张图怎么把"时间线"和"断代史"融合</h2><ol>'+
+   '<li><b>时间线是骨架</b>——19 个朝代按真实公元年份定位，回答"什么时候"，并让七篇断代史首尾衔接、连续成轴。</li>'+
+   '<li><b>断代史是血肉</b>——颜色对应篇目，点击任一朝代，就展开它的脉络、关键节点与佛教暗线，回答"发生了什么、为什么"。</li>'+
+   '<li><b>重叠区是真相</b>——相邻篇章的年份并非简单接续：581–589（隋与陈）、1271–1279（元与南宋）、1636–1644（清与明）存在重叠。这不是数据错误，而是王朝更替期多个政权并存的真实状态。</li>'+
+   '</ol><div class="overlap">一处对照：三国与西晋在 265–280 重叠、南北朝与隋在 581–589 重叠——重叠越多的时期，往往正是乱世与新旧交替最剧烈的阶段。</div></div>';
+}
+function select(i){
+  const p=P[i],col=C[p.c];
+  document.querySelectorAll('.blk').forEach(b=>b.classList.toggle('sel',+b.dataset.i===i));
+  detail.innerHTML=
+   '<div class="d-head" style="border-color:'+col.main+'">'+
+   '<span class="badge" style="background:'+col.lt+';color:'+col.main+'">归属 '+BOOK[p.c]+'</span>'+
+   '<h2>'+p.n+'<span>'+p.s+' — '+p.e+'</span></h2>'+
+   '<p class="d-theme">'+p.t+'</p></div>'+
+   '<div class="d-grid"><div><h3>关键节点</h3><ul>'+p.ev.map(e=>'<li>'+e+'</li>').join('')+'</ul></div>'+
+   '<div><h3>思想/宗教暗线</h3><div class="buddha">'+p.bu+'</div></div></div>';
+}
+document.getElementById('footer').innerHTML=
+ '数据范围约前 2070—1912，覆盖《夏商周史话》《春秋战国史话》《秦汉史话》《魏晋南北朝历史》《隋唐史话》《宋史》《元明清史话》七篇断代史。'+
+ '颜色区块宽度按朝代存续年数成比例；上下交错排列用于呈现政权并存的重叠期。<br>'+
+ '当前为三级结构：<b>七篇综述主线</b>（精简叙事 2–3 千字）→ <b>题材子页</b>（人物志 / 地理志 / 制度志 / 纪事本末，共 20 页）→ <b>14 个朝代页</b>（下一级时间线骨架）。'+
+ '原六个深度专题的内容已按题材重组进各综述的子页；宗教相对独立且多跨朝代，主线只列主要事件作路标，通史内容统一归「宗教史专题」（11-宗教史）。';
+intro();
+</script>
+</body>
+</html>
