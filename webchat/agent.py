@@ -24,13 +24,16 @@ import httpx
 
 from .agent_defs import ImportedAgent, cited_indices
 from .config import Settings
+from kb.context_assembler import ContextAssembler
 from kb.context_budget import ContextBudget, Section, estimate_tokens
+from .conversation_summaries import SummaryGenerator
 from .external_agent import ExternalAgentClient
 from .cost_guard import TokenBudgetExceeded
 from .db import connect
-from .history_search import session_evidence
+from .history_search import search_messages
 from .knowledge import KnowledgeService
 from .mini_agent import MiniAgentRunner
+from .observability import AuditLog
 from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
 from .pi_handoff import build_handoff_brief
 from .runtime.cancel import CancellationToken
@@ -45,7 +48,7 @@ from .runtime.failures import (
 from .runtime.hooks import HookBus, HookContext
 from .sandbox import RunRequest, SandboxRunner
 from .tools import ToolError, ToolRegistry, ToolSpec
-from .user_memory import UserMemoryService
+from .user_memory import UserMemoryService, extract_candidates
 from .util import new_id
 
 LOG = logging.getLogger("webchat.agent")
@@ -119,12 +122,14 @@ class AgentRunner:
         tool_registry: ToolRegistry | None = None,
         memory_store: UserMemoryService | None = None,
         pi_agent_manager: Any | None = None,
+        audit: AuditLog | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
         self.tool_registry = tool_registry
         self.memory_store = memory_store
         self.pi_agent_manager = pi_agent_manager
+        self.audit = audit
         self.plugin_host = None
         self.hooks: HookBus | None = None
         self.hook_context: HookContext | None = None
@@ -150,30 +155,45 @@ class AgentRunner:
         getter = getattr(host, "get_capability", None)
         return getter(kind, name) if getter else None
 
-    def _history_evidence(
+    def _context_assembler(self) -> ContextAssembler:
+        """Create a request-scoped assembler from already-owned dependencies."""
+        def summary_loader(conversation_id: str) -> dict[str, Any] | None:
+            if not conversation_id:
+                return None
+            db = connect(self.settings.db_path)
+            try:
+                return SummaryGenerator(db).get(conversation_id)
+            finally:
+                db.close()
+
+        return ContextAssembler(
+            self.settings,
+            memory_store=self.memory_store,
+            db_connector=connect,
+            history_search=search_messages,
+            summary_loader=summary_loader,
+            candidate_extractor=extract_candidates,
+        )
+
+    def _audit_context(
         self,
+        context: Any,
         *,
-        user: dict[str, Any],
-        conversation: dict[str, Any],
-        query: str,
-    ) -> list[dict[str, Any]]:
-        """Fetch the user's own L2 evidence; retrieval failure stays soft."""
-        if not user.get("id") or not conversation.get("id"):
-            return []
-        db = connect(self.settings.db_path)
-        try:
-            return session_evidence(
-                db,
-                user_id=user["id"],
-                query=query,
-                conversation_id=conversation["id"],
-                limit=3,
-            )
-        except Exception as exc:  # noqa: BLE001 - L2 is additive context
-            LOG.warning("history evidence retrieval failed: %s", exc)
-            return []
-        finally:
-            db.close()
+        user: dict[str, Any] | None,
+        conversation: dict[str, Any] | None,
+    ) -> None:
+        """Persist only the pack report; prompt/output content stays out."""
+        if self.audit is None:
+            return
+        self.audit.record(
+            event_type="context_assemble",
+            component="context_assembler",
+            action=str(getattr(context, "settings", {}).get("mode") or "rag"),
+            status="ok",
+            metadata={"report": context.report.public(), "sources": context.sources_hit},
+            user_id=str((user or {}).get("id") or ""),
+            conversation_id=str((conversation or {}).get("id") or ""),
+        )
 
     def _emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.hooks is not None and self.hook_context is not None:
@@ -232,23 +252,22 @@ class AgentRunner:
             )
         retrieval_ms = int((time.perf_counter() - started) * 1000)
         self._check_cancel(cancel_token)
-        result["history_evidence"] = self._history_evidence(
+        assembler = self._context_assembler()
+        assembler.start_session(user, conversation, history)
+        assembler.observe_question(question, conversation=conversation)
+        context = assembler.assemble(
+            question,
+            mode=mode,
             user=user,
+            history=history,
             conversation=conversation,
-            query=retrieval_query,
+            result=result,
+            agent_id=str(getattr(imported_agent, "id", "") or "") if imported_agent is not None else "",
         )
-        memories: list[dict[str, Any]] = []
-        if self.memory_store is not None and user.get("id"):
-            try:
-                memories = self.memory_store.recall(
-                    user["id"],
-                    question,
-                    k=5,
-                    user=user,
-                    agent_id=str(getattr(imported_agent, "id", "") or "") if imported_agent is not None else "",
-                )
-            except Exception as exc:  # noqa: BLE001 - memory is soft context
-                LOG.warning("user memory recall failed: %s", exc)
+        result["history_evidence"] = context.source_items.get("history_l2", [])
+        memories = context.source_items.get("user_memory", [])
+        self._audit_context(context, user=user, conversation=conversation)
+        context_meta = context.public()
         self._emit(
             "retrieval_end",
             {
@@ -599,6 +618,7 @@ class AgentRunner:
                     "relations": len(result.get("graph", {}).get("edges", [])),
                 },
                 "context": answer_dict.get("context") or {},
+                "context_assembler": context_meta,
             },
         )
 

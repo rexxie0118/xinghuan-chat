@@ -394,6 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tools,
         memory_store=memory_store,
         pi_agent_manager=pi_agent_manager,
+        audit=audit,
     )
     kernel = AgentKernel(settings, runner)
     plugin_host = load_plugin_host(

@@ -8,6 +8,7 @@ one deterministic object that can be audited without persisting prompt text.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -25,6 +26,7 @@ HISTORY_RE = __import__("re").compile(
     r"(上次|之前|以前|上周|上个月|那天|当时|历史记录|上次会话)"
 )
 DEFAULT_REBUILD_THRESHOLD = 3
+LOG = logging.getLogger(__name__)
 
 
 def _re(query: str) -> bool:
@@ -295,7 +297,11 @@ class ContextAssembler:
         user = request.get("user") or {"id": request["user_id"]}
         try:
             recalled = self.memory_store.recall(
-                request["user_id"], str(request.get("question") or ""), k=5, user=user
+                request["user_id"],
+                str(request.get("question") or ""),
+                k=5,
+                user=user,
+                agent_id=str(request.get("agent_id") or ""),
             )
         except TypeError:
             recalled = self.memory_store.recall(
@@ -358,16 +364,25 @@ class ContextAssembler:
         query = str(request.get("question") or "").strip()
         if not user_id or not query:
             return []
+        candidates = [query]
+        anchors = re.findall(r"[A-Za-z0-9][A-Za-z0-9_.-]{3,}", query)
+        if anchors:
+            candidates.extend(anchors)
         db = self.db_connector(self.settings.db_path)
         try:
-            return list(self.history_search(
-                db,
-                user_id=user_id,
-                query=query,
-                limit=3,
-                exclude_conversation_id=str(request.get("conversation_id") or ""),
-            ))
+            for candidate in candidates:
+                items = list(self.history_search(
+                    db,
+                    user_id=user_id,
+                    query=candidate,
+                    limit=3,
+                    exclude_conversation_id=str(request.get("conversation_id") or ""),
+                ))
+                if items:
+                    return items
+            return []
         except Exception:
+            LOG.warning("history_l2 retrieval failed", exc_info=True)
             return []
         finally:
             try:
@@ -468,6 +483,7 @@ class ContextAssembler:
         history: list[dict[str, str]] | None = None,
         conversation: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
+        agent_id: str = "",
     ) -> AssembledContext:
         history = [dict(item) for item in (history or [])]
         signals = self.signals_for(question, history)
@@ -481,6 +497,7 @@ class ContextAssembler:
             "conversation_id": str((conversation or {}).get("id") or ""),
             "history": history,
             "result": result or {},
+            "agent_id": agent_id,
         }
         fetched: dict[str, Any] = {}
         for name, spec in self._sources.items():
