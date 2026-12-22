@@ -44,6 +44,7 @@ from .conversation_summaries import SummaryGenerator
 from .config import Settings
 from .db import connect, database_url, init_db, is_integrity_error
 from .history_search import search_messages
+from .memory_curator import MemoryCurator
 from .memory_semantic import LLMSemanticJudge
 from .ratelimit import SlidingWindowLimiter
 from .observability import AuditLog, new_request_id, request_id_var, user_id_var
@@ -376,6 +377,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             LOG.warning("conversation summary failed: %s", exc)
         finally:
             sdb.close()
+
+    def build_memory_curator() -> MemoryCurator | None:
+        """Lazy cursor for background memory curation (optional, never raises).
+
+        Called from a worker thread after the chat done event, so both
+        ``memory_store`` and ``semantic_judge`` are already bound by then.
+        """
+        chat = summary_chat()
+        if chat is None:
+            return None
+        try:
+            return MemoryCurator(
+                settings,
+                memory_store,
+                chat,
+                semantic_judge=semantic_judge,
+                audit=audit,
+            )
+        except Exception as exc:  # noqa: BLE001 - curation is optional
+            LOG.warning("memory curator unavailable: %s", exc)
+            return None
+
+    def curate_after_done(
+        user_id: str,
+        conversation_id: str,
+        pending_preferences: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Lazy background memory curation after a chat run: never raises."""
+        if not conversation_id:
+            return
+        curator = build_memory_curator()
+        if curator is None:
+            return
+        cdb = connect(settings.db_path)
+        try:
+            messages = repo.list_messages(
+                cdb, conversation_id=conversation_id, user_id=user_id
+            )
+        except Exception as exc:  # noqa: BLE001 - never break the chat flow
+            LOG.warning("memory curator load failed: %s", exc)
+            return
+        finally:
+            cdb.close()
+        try:
+            report = curator.curate_conversation(
+                conversation_id,
+                messages,
+                user_id=user_id,
+                pending_preferences=pending_preferences,
+            )
+            if report.status not in {"unchanged", "empty"}:
+                LOG.info(
+                    "memory curator %s for %s: %s",
+                    report.status,
+                    conversation_id,
+                    report.summary,
+                )
+        except Exception as exc:  # noqa: BLE001 - curator is soft by contract
+            LOG.warning("memory curator hook failed: %s", exc)
+
+    def schedule_memory_curation(
+        user_id: str,
+        conversation_id: str,
+        pending_preferences: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Fire-and-forget curation on the running loop (done event hook)."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # no loop (sync callers / tests): skip silently
+            return
+        try:
+            loop.create_task(
+                asyncio.to_thread(
+                    curate_after_done, user_id, conversation_id, pending_preferences
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - scheduling is optional
+            LOG.warning("memory curator schedule failed: %s", exc)
 
     register_web_tools(tools, settings)
     connector_service = ConnectorService(settings, tools)
@@ -2181,6 +2260,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     # L1 directory: lazily summarize the conversation on done.
                     refresh_conversation_summary(user["id"], conversation_id)
+                    # L0/L1 curation: fire-and-forget, never blocks the stream.
+                    schedule_memory_curation(user["id"], conversation_id)
                 except RunCancelled:
                     audit.record(
                         event_type="chat_run",
