@@ -4339,7 +4339,7 @@
    触摸边界链：textarea 可滚时自己滚；到边界或不可滚时手动滚动会话区。 */
 (function () {
   const input = document.getElementById("message-input");
-  const scroller = document.querySelector(".messages");
+  const scroller = document.querySelector("#chat-scroll");
   if (!input || !scroller) return;
   let lastY = 0;
   input.addEventListener("touchstart", (e) => {
