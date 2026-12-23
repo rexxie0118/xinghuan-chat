@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings, WORKSPACE
+from .semantic_cache import semantic_cache_invalidate
 
 if str(WORKSPACE) not in sys.path:
     sys.path.insert(0, str(WORKSPACE))
@@ -468,6 +469,8 @@ class KnowledgeService:
                     progress=lambda msg: LOG.debug("ingest %s", msg),
                 )
                 report = ingestor.ingest_file(path)
+                # 语义缓存（RAG P6）：文档变更即失效本 KB 缓存答案
+                semantic_cache_invalidate(self.settings, self.kb_id, reason="document_ingest")
                 self.corpus = self._corpus_counts(conn)
                 return report.__dict__
             finally:
@@ -483,6 +486,11 @@ class KnowledgeService:
                 if row is None:
                     return 0
                 removed = remove_document(conn, doc_id)
+                if removed:
+                    # 语义缓存（RAG P6）：文档删除即失效本 KB 缓存答案
+                    semantic_cache_invalidate(
+                        self.settings, self.kb_id, reason="document_delete"
+                    )
                 source = Path(row["source_uri"])
                 try:
                     source.resolve().relative_to(self.knowledge_dir)
@@ -499,6 +507,8 @@ class KnowledgeService:
         with self._lock:
             conn = self._connection()
             try:
+                # 语义缓存（RAG P6）：重建索引前先清空本 KB 缓存答案
+                semantic_cache_invalidate(self.settings, self.kb_id, reason="reindex")
                 before = self._corpus_counts(conn)
                 self._ingest(conn, force=True)
                 after = self._corpus_counts(conn)
