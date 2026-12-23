@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -361,6 +362,20 @@ def load_community_summaries(
             name = str(row["name"] or "").strip()
             if name:
                 names_by_id[str(row["id"])] = name
+        chunk_ids: list[str] = []
+        for hit in hits:
+            value = hit.get("chunk_id") if isinstance(hit, dict) else getattr(hit, "chunk_id", "")
+            value = str(value or "")
+            if value and value not in chunk_ids:
+                chunk_ids.append(value)
+        mentioned_ids: set[str] = set()
+        if chunk_ids:
+            ph = ",".join("?" for _ in chunk_ids[:20])
+            for row in conn.execute(
+                f"SELECT DISTINCT entity_id FROM mentions WHERE chunk_id IN ({ph})",
+                chunk_ids[:20],
+            ).fetchall():
+                mentioned_ids.add(str(row["entity_id"]))
         haystack_parts = [str(query or "")]
         for hit in hits:
             if isinstance(hit, dict):
@@ -385,6 +400,8 @@ def load_community_summaries(
                 in_hits = any(lowered in text for text in haystacks[1:])
                 if in_question or in_hits:
                     matches.append(name)
+            mentioned = [name for entity_id in entity_ids if entity_id in mentioned_ids and (name := names_by_id.get(entity_id))]
+            matches.extend(mentioned)
             if not matches:
                 continue
             score = sum(2 if name.lower() in (haystacks[0] if haystacks else "") else 1 for name in matches)
@@ -431,6 +448,32 @@ def _knowledge_bases():
     return settings, {info.id: info for info in infos}
 
 
+def _summary_provider(service: Any) -> Any:
+    """Allow a chat-only cheap model without changing KB retrieval embeddings."""
+    kind = os.getenv("KB_GRAPH_SUMMARY_PROVIDER", "").strip()
+    if not kind:
+        return service.provider
+    from .providers import build_provider
+
+    config = {
+        "provider": {
+            "kind": kind,
+            "base_url": os.getenv(
+                "KB_GRAPH_SUMMARY_BASE_URL",
+                "https://open.bigmodel.cn/api/paas/v4",
+            ),
+            "api_key_env": os.getenv("KB_GRAPH_SUMMARY_API_KEY_ENV", "ZHIPU_API_KEY"),
+            "chat_model": os.getenv("KB_GRAPH_SUMMARY_MODEL", "glm-4.5-air"),
+            "embedding_model": "mock-hash-256",
+            "embedding_kind": "mock",
+            "timeout": float(os.getenv("KB_GRAPH_SUMMARY_TIMEOUT", "45")),
+            "max_retries": 1,
+            "chat_extra": {"thinking": {"type": "disabled"}},
+        }
+    }
+    return build_provider(config)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 KB 图谱社区摘要")
     parser.add_argument("--kb", required=True, help="knowledge base id")
@@ -443,10 +486,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     from webchat.knowledge import KnowledgeService
 
     service = KnowledgeService(settings, infos[args.kb])
+    provider = _summary_provider(service)
     conn = service._connection()
     try:
         report = generate_graph_summaries(
-            conn, service.provider, kb_id=args.kb, level=args.level
+            conn, provider, kb_id=args.kb, level=args.level
         )
     finally:
         conn.close()

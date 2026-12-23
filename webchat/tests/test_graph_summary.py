@@ -185,6 +185,11 @@ class GraphSummaryTestCase(unittest.TestCase):
         ensure_schema(self.conn)
         now = "2026-01-02T00:00:00+00:00"
         self.conn.execute(
+            "INSERT INTO mentions(id,entity_id,chunk_id,surface,confidence,created_at)"
+            " VALUES(?,?,?,?,?,?)",
+            ("m1", "e1", "c1", "公司", 0.9, now),
+        )
+        self.conn.execute(
             "INSERT INTO graph_communities(kb_id,community_id,entity_ids,summary,level,refreshed_at)"
             " VALUES(?,?,?,?,?,?)",
             ("product", "community_a", '["e1","e2"]', summary, 0, now),
