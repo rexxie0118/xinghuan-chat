@@ -50,6 +50,7 @@ from .runtime.failures import (
 )
 from .runtime.hooks import HookBus, HookContext
 from .sandbox import RunRequest, SandboxRunner
+from .semantic_cache import semantic_cache_lookup, semantic_cache_store
 from .tools import ToolError, ToolRegistry, ToolSpec
 from .user_memory import UserMemoryService, extract_candidates
 from .util import new_id
@@ -375,6 +376,16 @@ class AgentRunner:
         if smalltalk is not None:
             status("组织回答", "这是一句寒暄，不触发检索")
             return smalltalk
+
+        # 语义缓存（RAG P6）：命中则跳过检索与生成，直接返回缓存答案
+        if mode == "rag" and imported_agent is None and not live:
+            cached = semantic_cache_lookup(
+                self.settings, question=question, kb=kb,
+                user=user, conversation=conversation, audit=self.audit,
+            )
+            if cached is not None:
+                status("缓存命中", str(cached.meta.get("cache", {}).get("detail") or ""))
+                return cached
 
         retrieval_query = self._retrieval_query(question, history)
         # Classification overlaps retrieval instead of adding latency in front
@@ -817,6 +828,11 @@ class AgentRunner:
                 "context": answer_dict.get("context") or {},
                 "context_assembler": context_meta,
             },
+        )
+        # 语义缓存（RAG P6）：只写 RAG 模式、有引用且全部为 KB 文档的成功回答
+        semantic_cache_store(
+            self.settings, question=question, kb=kb, result=local_result,
+            memories=memories, user=user, conversation=conversation, audit=self.audit,
         )
         return self._label_complexity(local_result, classification)
 
