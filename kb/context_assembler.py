@@ -175,6 +175,9 @@ class ContextAssembler:
             "kb_evidence": SourceSpec(
                 "kb_evidence", "知识库证据", 1, self._fetch_kb
             ),
+            "org_overview": SourceSpec(
+                "org_overview", "组织概览", 3, self._fetch_org_overview
+            ),
             "user_memory": SourceSpec(
                 "user_memory", "用户记忆", 2, self._fetch_user_memory
             ),
@@ -293,6 +296,7 @@ class ContextAssembler:
     def _route_priorities(signals: list[str]) -> dict[str, int]:
         priorities = {
             "kb_evidence": 1,
+            "org_overview": 3,
             "user_memory": 2,
             "history_recent": 3,
             "graph": 4,
@@ -433,6 +437,14 @@ class ContextAssembler:
     def _fetch_graph(self, request: dict[str, Any]) -> dict[str, Any]:
         return dict((request.get("result") or {}).get("graph") or {})
 
+    def _fetch_org_overview(self, request: dict[str, Any]) -> list[dict[str, Any]]:
+        result = request.get("result") or {}
+        return [
+            dict(item)
+            for item in (result.get("community_summaries") or [])
+            if item.get("summary")
+        ]
+
     def _fetch_memory_l1(self, request: dict[str, Any]) -> dict[str, Any]:
         if self.summary_loader is None:
             return {}
@@ -526,6 +538,15 @@ class ContextAssembler:
             for item in edges
         )
         return "图谱事实（辅助推理）：\n" + "实体：" + names + ("\n" + relations if relations else "")
+
+    @staticmethod
+    def _org_overview_text(items: list[dict[str, Any]]) -> str:
+        lines = []
+        for item in items[:3]:
+            matched = "、".join(item.get("matched_entities") or [])
+            suffix = f"（关联：{matched}）" if matched else ""
+            lines.append(f"- {item.get('community_id', '')}: {item.get('summary', '')}{suffix}")
+        return "组织概览（来源：图谱社区）：\n" + "\n".join(lines)
 
     @staticmethod
     def _summary_text(summary: dict[str, Any]) -> str:
@@ -624,6 +645,11 @@ class ContextAssembler:
             sections.append(Section(
                 "kb_evidence", self._kb_text(fetched["kb_evidence"]), priorities["kb_evidence"]
             ))
+        if fetched["org_overview"]:
+            sections.append(Section(
+                "org_overview", self._org_overview_text(fetched["org_overview"]),
+                priorities["org_overview"],
+            ))
         if fetched["user_memory"]:
             sections.append(Section(
                 "user_memory", self._memory_text(fetched["user_memory"]), priorities["user_memory"]
@@ -661,8 +687,8 @@ class ContextAssembler:
         text, report = budget.fit_sections(sections)
         sources_hit = [
             name for name in (
-                "kb_evidence", "user_memory", "history_recent", "graph",
-                "memory_l1", "history_l2", "web_lookup", "web_fallback",
+                "kb_evidence", "org_overview", "user_memory", "history_recent",
+                "graph", "memory_l1", "history_l2", "web_lookup", "web_fallback",
             )
             if fetched[name]
         ]

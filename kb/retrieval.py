@@ -21,6 +21,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from .memory import MemoryStore
+from .graph_summary import load_community_summaries
 from .ontology import Ontology
 from .rag import judge_and_score, labels_for, rewrite_query, rerank_scores
 from .terms import TermsStore
@@ -92,6 +93,7 @@ class RetrievalResult:
     timings: dict[str, float] = field(default_factory=dict)
     corrective: dict[str, Any] = field(default_factory=dict)
     web_evidence: list[dict[str, Any]] = field(default_factory=list)
+    community_summaries: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -112,6 +114,7 @@ class RetrievalResult:
             "warnings": self.warnings,
             "corrective": self.corrective,
             "web_evidence": self.web_evidence,
+            "community_summaries": self.community_summaries,
         }
 
 
@@ -551,6 +554,7 @@ class Retriever:
             hits = []
         hits.sort(key=lambda h: -h.score)
         result.hits = hits[:k]
+        result.community_summaries = self._community_summaries(query, result.hits)
         result.entities = nodes[:20]
         result.seeds = seed_ids
         result.unknown_terms = self._unknown_terms(query)
@@ -642,6 +646,21 @@ class Retriever:
                 "请运行 `kb reindex --embeddings`"
                 % (", ".join(sorted(models)), self.provider.embedding_model)
             )
+
+    def _community_summaries(self, query: str, hits: list[ChunkHit]) -> list[dict[str, Any]]:
+        """Best-effort organization summaries for aggregate questions."""
+        if not hits:
+            return []
+        try:
+            return load_community_summaries(
+                self.conn,
+                query,
+                hits,
+                kb_id=str(self.config.get("kb_id") or ""),
+                limit=max(1, int(self.cfg.get("graph_summary_limit", 3))),
+            )
+        except Exception:  # noqa: BLE001 - Graph RAG injection is additive
+            return []
 
     # ------------------------------------------------------------ LLM 重排
 
