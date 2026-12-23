@@ -36,6 +36,7 @@ from kb.providers import Provider, ProviderError, build_provider  # noqa: E402
 from kb.providers.mock import MockChat, MockEmbedder  # noqa: E402
 from kb.providers.openai_compat import OpenAICompatProvider  # noqa: E402
 from kb.retrieval import Retriever  # noqa: E402
+from kb.textutil import keyword_terms  # noqa: E402
 
 SAMPLE_QUESTIONS = ["这个知识库里有什么？"]
 
@@ -551,6 +552,27 @@ def _normalized_hit_key(hit: dict[str, Any]) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _has_query_overlap(query: str, hit: dict[str, Any]) -> bool:
+    """Reject cross-KB candidates with no explainable lexical anchor.
+
+    Independent KB retrievers can each return their local top-N even when that
+    KB is unrelated.  RRF turns those unrelated local winners into fused noise.
+    Chinese matching uses deterministic character bigrams (the same FTS model);
+    a Corrective ``relevant`` label survives because it is an explicit semantic
+    judgment from the existing P1/P2 pipeline.
+    """
+    terms = set(keyword_terms(query, min_len=2, limit=32))
+    if not terms:
+        return True
+    haystack = "\n".join(
+        str(hit.get(key) or "")
+        for key in ("doc_title", "heading_path", "text")
+    ).lower()
+    if any(term in haystack for term in terms):
+        return True
+    return str(hit.get("relevance") or "") == "relevant"
+
+
 def retrieve_multi(
     services: list[KnowledgeService], query: str, *, k: int | None = None
 ) -> dict[str, Any]:
@@ -625,8 +647,14 @@ def retrieve_multi(
             ):
                 group["hit"] = annotated
 
+    relevance_groups = [
+        group
+        for group in grouped.values()
+        if _has_query_overlap(query, group["hit"])
+    ]
+    filtered_hits = len(grouped) - len(relevance_groups)
     ordered = sorted(
-        grouped.values(),
+        relevance_groups,
         key=lambda group: (-group["score"], group["hit"].get("kb_id", ""), group["hit"].get("chunk_id", "")),
     )[:final_k]
     hits: list[dict[str, Any]] = []
@@ -671,6 +699,15 @@ def retrieve_multi(
                 timings[key] = timings.get(key, 0.0) + float(value)
             except (TypeError, ValueError):
                 continue
+    warnings = [
+        warning
+        for _, result in results
+        for warning in (result.get("warnings") or [])
+    ]
+    if filtered_hits:
+        warnings.append(
+            f"跨库融合已过滤 {filtered_hits} 条无词面重叠的候选证据"
+        )
     return {
         "query": query,
         "hits": hits,
@@ -681,11 +718,7 @@ def retrieve_multi(
         "seeds": [],
         "unknown_terms": [],
         "memories": [],
-        "warnings": [
-            warning
-            for _, result in results
-            for warning in (result.get("warnings") or [])
-        ],
+        "warnings": warnings,
         "stats": {
             "hits": len(hits),
             "source_hits": source_hits,
@@ -696,6 +729,8 @@ def retrieve_multi(
             "memories": 0,
             "timings": timings,
             "fusion": "rrf",
+            "relevance_gate": "keyword_overlap_or_corrective_relevant",
+            "filtered_hits": filtered_hits,
         },
     }
 

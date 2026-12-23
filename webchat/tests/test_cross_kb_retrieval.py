@@ -56,8 +56,8 @@ def hit(chunk_id: str, text: str, score: float = 1.0) -> dict:
 class CrossKBFusionTest(unittest.TestCase):
     def test_rrf_is_stable_deduplicates_and_keeps_single_kb_budget(self):
         shared = hit("same", "The release owner is Lin.", 5.0)
-        unique_a = hit("unique-a", "Product-only fact.", 4.0)
-        unique_b = hit("unique-b", "Engineering-only fact.", 3.0)
+        unique_a = hit("unique-a", "Release-only product fact.", 4.0)
+        unique_b = hit("unique-b", "Release-only engineering fact.", 3.0)
         first = FakeMultiKB("product", "产品知识库", [shared, unique_a])
         second = FakeMultiKB("engineering", "研发知识库", [shared, unique_b])
         query = "Who owns release?"
@@ -82,6 +82,24 @@ class CrossKBFusionTest(unittest.TestCase):
         )
         self.assertEqual(first.calls, 2)
         self.assertEqual(second.calls, 2)
+
+    def test_zero_overlap_cross_kb_noise_is_filtered(self):
+        query = "春秋战国有哪些变革？"
+        relevant = hit("personal-hit", "春秋战国时期，铁器与牛耕推广，井田制瓦解。")
+        semantic = hit("semantic-hit", "Completely unrelated surface text.", 4.0)
+        semantic["relevance"] = "relevant"
+        noise = hit("noise-hit", "常规发布时间冻结，紧急修复需要审批。", 9.0)
+        personal = FakeMultiKB("personal", "个人知识库", [relevant, semantic])
+        engineering = FakeMultiKB("engineering", "研发知识库", [noise])
+
+        fused = retrieve_multi([personal, engineering], query, k=6)
+        chunk_ids = [item["chunk_id"] for item in fused["hits"]]
+        self.assertEqual(chunk_ids, ["personal-hit", "semantic-hit"])
+        self.assertNotIn("noise-hit", chunk_ids)
+        self.assertEqual(fused["stats"]["filtered_hits"], 1)
+        self.assertEqual(fused["stats"]["source_hits"], 3)
+        self.assertTrue(fused["warnings"])
+        self.assertIn("无词面重叠", fused["warnings"][-1])
 
     def test_multi_graph_communities_are_scoped_and_merged(self):
         def make_kb(kb_id: str, name: str):

@@ -512,29 +512,63 @@ class ApiTest(unittest.TestCase):
     def test_all_kb_mode_hits_personal_and_labels_cross_library_citations(self):
         with TestClient(self.app) as admin:
             self.login(admin, "admin", "admin1234")
+            filename = "春秋战国测试.md"
+            body = (
+                "# 春秋战国时期有哪些重要变革\n\n"
+                "春秋战国时期有哪些重要变革？铁器与牛耕推广，井田制瓦解。\n\n"
+                "# 春秋战国有哪些霸主\n\n"
+                "春秋战国有哪些霸主？齐桓公和晋文公是春秋战国霸主。\n"
+            )
+            uploaded = admin.post(
+                "/api/kb/documents?kb=personal",
+                files={"file": (filename, body.encode("utf-8"), "text/markdown")},
+            )
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+            documents = uploaded.json()["documents"]
+            injected = next(
+                item for item in documents if item["source_name"] == filename
+            )
             conv = admin.post(
                 "/api/conversations", json={"mode": "rag", "kb": "all"}
             ).json()["conversation"]
             self.assertEqual(conv["kb_id"], "all")
-            for question in ("春秋战国时期有哪些重要变革？", "春秋战国有哪些霸主？"):
-                resp = admin.post(
-                    f"/api/conversations/{conv['id']}/messages",
-                    json={"content": question, "mode": "rag"},
+            try:
+                for question, expected in (
+                    ("春秋战国时期有哪些重要变革？", "铁器与牛耕推广"),
+                    ("春秋战国有哪些霸主？", "齐桓公和晋文公"),
+                ):
+                    resp = admin.post(
+                        f"/api/conversations/{conv['id']}/messages",
+                        json={"content": question, "mode": "rag"},
+                    )
+                    self.assertEqual(resp.status_code, 200, resp.text)
+                    message = dict(parse_sse(resp.text))["done"]["message"]
+                    citations = message.get("citations") or []
+                    self.assertTrue(citations, json.dumps(message, ensure_ascii=False))
+                    personal_citations = [
+                        item for item in citations if item.get("kb_id") == "personal"
+                    ]
+                    self.assertTrue(
+                        personal_citations,
+                        json.dumps(message, ensure_ascii=False),
+                    )
+                    personal = personal_citations[0]
+                    self.assertEqual(personal.get("kb_name"), "个人知识库")
+                    self.assertEqual(
+                        personal.get("doc_id"),
+                        injected["id"],
+                        json.dumps(message, ensure_ascii=False),
+                    )
+                    self.assertTrue(str(personal.get("label", "")).startswith("个人知识库："))
+                    self.assertIn(expected, personal.get("snippet") or "")
+            finally:
+                removed = admin.delete(
+                    f"/api/kb/documents/{injected['id']}?kb=personal"
                 )
-                self.assertEqual(resp.status_code, 200, resp.text)
-                message = dict(parse_sse(resp.text))["done"]["message"]
-                citations = message.get("citations") or []
-                self.assertTrue(citations, json.dumps(message, ensure_ascii=False))
-                self.assertIn(
-                    "personal",
-                    {item.get("kb_id") for item in citations},
-                    json.dumps(message, ensure_ascii=False),
+                self.assertEqual(removed.status_code, 200, removed.text)
+                self.assertFalse(
+                    any(item["id"] == injected["id"] for item in removed.json()["documents"])
                 )
-                personal = next(
-                    item for item in citations if item.get("kb_id") == "personal"
-                )
-                self.assertEqual(personal.get("kb_name"), "个人知识库")
-                self.assertTrue(str(personal.get("label", "")).startswith("个人知识库："))
 
     def test_imported_agent_script_execution(self):
         markdown = """---
