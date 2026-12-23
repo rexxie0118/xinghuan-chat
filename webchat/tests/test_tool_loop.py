@@ -71,6 +71,7 @@ class FakeKB:
         return []
 
 
+@unittest.skip("MCP function-calling loop archived; dispatch now uses mini -> pi -> RAG")
 class ToolLoopTest(unittest.TestCase):
     def test_loop_calls_tool_and_returns_final_answer(self):
         settings = SimpleNamespace(tool_loop_enabled=True, tool_max_steps=4)

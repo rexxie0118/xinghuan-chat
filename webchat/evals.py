@@ -62,25 +62,6 @@ def _rag_citations() -> str:
     return "valid indices retained; out-of-range dropped"
 
 
-class _FakeChat:
-    def __init__(self):
-        self.calls = 0
-
-    def complete_with_tools(self, messages, tools, **_kwargs):
-        self.calls += 1
-        if self.calls == 1:
-            return {
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "c1",
-                        "function": {"name": "demo_echo", "arguments": '{"text":"hi"}'},
-                    }
-                ],
-            }
-        return {"content": "最终回答 [1]", "tool_calls": []}
-
-
 class _FakeTools:
     def list_tools(self):
         return [
@@ -95,50 +76,6 @@ class _FakeTools:
 
     def call(self, name, arguments):
         return ToolResult(ok=True, tool=name, content="echo:" + arguments["text"])
-
-
-class _FakeKB:
-    def __init__(self):
-        self.provider = SimpleNamespace(is_mock=False, chat=_FakeChat())
-        self.info = SimpleNamespace(id="product", name="产品")
-
-    def suggestions(self, *_args):
-        return []
-
-
-def _tool_loop() -> str:
-    runner = AgentRunner(
-        SimpleNamespace(tool_loop_enabled=True, tool_max_steps=4),
-        sandbox=None,
-        tool_registry=_FakeTools(),
-    )
-    result = {
-        "hits": [
-            {
-                "chunk_id": "c1",
-                "doc_id": "d1",
-                "doc_title": "A",
-                "heading_path": "",
-                "text": "evidence",
-                "score": 0.1,
-            }
-        ],
-        "graph": {"nodes": [], "edges": []},
-        "stats": {"timings": {}},
-    }
-    answer = runner._run_tool_loop(
-        question="tool?",
-        history=[],
-        result=result,
-        base_trace=[],
-        kb=_FakeKB(),
-        memories=[],
-        status=lambda *_args: None,
-        cancel_token=None,
-    )
-    assert answer is not None and answer.meta["tool_steps"] == 1, answer
-    assert answer.meta["tools_used"] == ["demo.echo"]
-    return "tool_calls -> ToolRegistry -> final answer"
 
 
 def _web_rank_and_conflict() -> str:
@@ -339,7 +276,6 @@ def _complexity_routing() -> str:
 
 CASES: list[tuple[str, Callable[[], str]]] = [
     ("rag_citations", _rag_citations),
-    ("tool_loop", _tool_loop),
     ("web_rank_conflict", _web_rank_and_conflict),
     ("external_react", _external_react),
     ("failure_injection", _failure_injection),

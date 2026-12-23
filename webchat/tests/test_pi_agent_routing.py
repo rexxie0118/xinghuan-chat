@@ -350,7 +350,7 @@ class DynamicEscalationRoutingTest(unittest.TestCase):
         self.assertIn("重构模块", manager.prompts[0]["prompt"])
         self.assertIn("HANDOFF.md", manager.prompts[0]["prompt"])
 
-    def test_denied_cap_returns_mini_without_pi(self):
+    def test_denied_cap_returns_none_for_rag_fallback_without_pi(self):
         chat = SequenceChat(["ESCALATE: need help"])
         manager = FakeEscalationPiManager(allowed=False)
         runner = AgentRunner(self.settings(), sandbox=FakeSandbox(), pi_agent_manager=manager)
@@ -367,10 +367,7 @@ class DynamicEscalationRoutingTest(unittest.TestCase):
             memories=[],
             on_event=None,
         )
-        self.assertIsNotNone(answer)
-        assert answer is not None
-        self.assertEqual(answer.meta["answer_mode"], "mini_agent")
-        self.assertEqual(answer.meta["exit_status"], "EscalateRequested")
+        self.assertIsNone(answer)
         self.assertIn(("升级预算不可用", "升级预算次数已用尽"), statuses)
         self.assertEqual(manager.prompts, [])
 
