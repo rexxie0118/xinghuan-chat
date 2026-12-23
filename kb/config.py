@@ -41,7 +41,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "memory_k": 6,
         "rrf_k": 60,
         "min_graph_weight": 0.35,
-        "use_rerank": False,
+        "use_rerank": True,
+        "rerank_top_n": 20,
+        "corrective_top_n": 10,
+        "use_web_fallback": True,
+        "strong_rrf_score": 0.03,
+        "rerank_tie_window": 2.0,
     },
     "memory": {
         "dedup_threshold": 0.92,
@@ -140,6 +145,7 @@ def load_config(
 
     if overrides:
         config = deep_merge(config, overrides)
+    _apply_rag_switches(config)
     config["_config_path"] = str(config_path) if config_path else None
     return config
 
@@ -153,3 +159,31 @@ def api_key(config: Mapping[str, Any]) -> str | None:
 
 def db_path(config: Mapping[str, Any]) -> Path:
     return Path(str(config.get("db_path") or "data/kb.sqlite3")).expanduser()
+
+
+def _apply_rag_switches(config: dict[str, Any]) -> None:
+    """Apply the product-level RAG switches after file configuration.
+
+    WEBCHAT_RAG_* switches intentionally take precedence over kb.config.json:
+    they are deployment controls for the corrective/rerank circuit and default
+    to enabled, while retaining explicit opt-out for tests and local runs.
+    """
+    retrieval = config.setdefault("retrieval", {})
+
+    def boolean(name: str, default: bool) -> bool:
+        raw = os.environ.get(name)
+        if raw is None:
+            return default
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+    def integer(name: str, default: int, minimum: int) -> int:
+        try:
+            return max(minimum, int(os.environ.get(name, default)))
+        except (TypeError, ValueError):
+            return default
+
+    retrieval["use_rerank"] = boolean("WEBCHAT_RAG_RERANK", True)
+    retrieval["rerank_top_n"] = integer("WEBCHAT_RAG_RERANK_TOP_N", 20, 1)
+    retrieval["use_corrective"] = boolean("WEBCHAT_RAG_CORRECTIVE", True)
+    retrieval["corrective_top_n"] = integer("WEBCHAT_RAG_CORRECTIVE_TOP_N", 10, 1)
+    retrieval["use_web_fallback"] = boolean("WEBCHAT_RAG_WEB_FALLBACK", True)

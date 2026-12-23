@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from kb.context_budget import ContextBudget, Section, estimate_tokens
+from kb.audit import record_corrective_events
+from kb.rag import enabled
 
 
 FOLLOWUP_RE = re.compile(
@@ -297,6 +299,7 @@ class ContextAssembler:
             "memory_l1": 4,
             "history_l2": 4,
             "web_lookup": 8,
+            "web_fallback": 2,
         }
         if "continuous_conversation" in signals:
             priorities["history_recent"] = 1
@@ -312,6 +315,27 @@ class ContextAssembler:
 
     def _fetch_web_lookup(self, _request: dict[str, Any]) -> dict[str, str]:
         return {"label": "联网能力说明", "text": WEB_LOOKUP_TEXT}
+
+    def _fetch_web_fallback(self, request: dict[str, Any]) -> list[dict[str, Any]]:
+        return list((request.get("result") or {}).get("web_evidence") or [])
+
+    def _audit_corrective(self, request: dict[str, Any]) -> None:
+        """Persist corrective metadata to the webchat audit ledger when available."""
+        if not enabled("WEBCHAT_RAG_AUDIT", True):
+            return
+        result = request.get("result") or {}
+        corrective = result.get("corrective") or {}
+        events = [event for event in corrective.get("events") or [] if event.get("action") != "none"]
+        if not events or corrective.get("audit_written"):
+            return
+        written = record_corrective_events(
+            getattr(self.settings, "db_path", ""),
+            events,
+            user_id=str(request.get("user_id") or ""),
+            conversation_id=str(request.get("conversation_id") or ""),
+        )
+        if written:
+            corrective["audit_written"] = True
 
     # ------------------------------------------------------------ fetching
 
@@ -537,6 +561,16 @@ class ContextAssembler:
         text = str(item.get("text") or WEB_LOOKUP_TEXT)
         return "联网能力说明：\n" + text
 
+    @staticmethod
+    def _web_fallback_text(items: list[dict[str, Any]]) -> str:
+        lines = []
+        for index, item in enumerate(items[:3], 1):
+            title = str(item.get("title") or item.get("domain") or "公开网页")
+            url = str(item.get("url") or "")
+            snippet = " ".join(str(item.get("snippet") or "").split())[:800]
+            lines.append(f"[web {index}] {title}\n{url}\n{snippet}")
+        return "联网证据（与知识库证据区分，仅供参考）：\n" + "\n".join(lines)
+
     # ------------------------------------------------------------ assembly
 
     def assemble(
@@ -576,6 +610,8 @@ class ContextAssembler:
             except Exception:
                 fetched[name] = {} if name in {"graph", "memory_l1"} else []
 
+        fetched["web_fallback"] = self._fetch_web_fallback(request)
+        self._audit_corrective(request)
         snapshot_text = self.snapshot.render()
         state_text = self._state_text(self.session_state)
         sections: list[Section] = [
@@ -612,6 +648,11 @@ class ContextAssembler:
                 "web_lookup", self._web_lookup_text(fetched["web_lookup"]),
                 priorities["web_lookup"],
             ))
+        if fetched["web_fallback"]:
+            sections.append(Section(
+                "web_fallback", self._web_fallback_text(fetched["web_fallback"]),
+                priorities["web_fallback"],
+            ))
 
         budget = ContextBudget(
             int(getattr(self.settings, "context_max_tokens", 12000)),
@@ -621,7 +662,7 @@ class ContextAssembler:
         sources_hit = [
             name for name in (
                 "kb_evidence", "user_memory", "history_recent", "graph",
-                "memory_l1", "history_l2", "web_lookup",
+                "memory_l1", "history_l2", "web_lookup", "web_fallback",
             )
             if fetched[name]
         ]

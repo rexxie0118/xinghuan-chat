@@ -22,9 +22,10 @@ import numpy as np
 
 from .memory import MemoryStore
 from .ontology import Ontology
+from .rag import labels_for, rewrite_query, rerank_scores, score_relevance
 from .terms import TermsStore
 from .textutil import content_units, embed_tokens, keyword_terms
-from .util import clamp, truncate
+from .util import truncate
 from .vectors import KIND_CHUNK, load_matrix
 
 
@@ -46,6 +47,7 @@ class ChunkHit:
     doc_family: str = ""
     source_uri: str = ""
     source_type: str = "kb"
+    relevance: str = ""
 
     @property
     def citation(self) -> str:
@@ -70,6 +72,8 @@ class ChunkHit:
             "modified_at": self.modified_at,
             "doc_family": self.doc_family,
             "source_uri": self.source_uri,
+            "source_type": self.source_type,
+            "relevance": self.relevance,
         }
 
 
@@ -86,6 +90,8 @@ class RetrievalResult:
     coverage: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
+    corrective: dict[str, Any] = field(default_factory=dict)
+    web_evidence: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +110,8 @@ class RetrievalResult:
                 for m in self.memories
             ],
             "warnings": self.warnings,
+            "corrective": self.corrective,
+            "web_evidence": self.web_evidence,
         }
 
 
@@ -216,10 +224,11 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
 
 
 class Retriever:
-    def __init__(self, conn, config: dict, provider) -> None:
+    def __init__(self, conn, config: dict, provider, *, web_research=None) -> None:
         self.conn = conn
         self.config = config
         self.provider = provider
+        self._web_research = web_research
         self.cfg = config.get("retrieval", {}) or {}
         self.ontology = Ontology(conn)
         self.memory = MemoryStore(conn, config, provider)
@@ -335,6 +344,71 @@ class Retriever:
                 fused[cid] = fused.get(cid, 0.0) + weight / (k + idx + 1)
         return fused
 
+    def _recall(
+        self, query: str, candidate_limit: int, result: RetrievalResult
+    ) -> tuple[list[dict], list[dict], list[ChunkHit], list[str]]:
+        """Run three-way retrieval and return graph data plus RRF-ranked candidates."""
+        vk = int(self.cfg.get("vector_k", 40))
+        fk = int(self.cfg.get("fts_k", 40))
+        search_query, extra_seeds = self._expanded_query(query, result)
+        vec_hits = self._vector_search(search_query, vk)
+        fts_hits = self._fts_search(search_query, fk)
+        nodes, edges, graph_hits, seed_ids = self._graph_search(
+            search_query, int(self.cfg.get("graph_k", 20)), extra_seeds
+        )
+        vec_ids = [chunk_id for chunk_id, _ in vec_hits]
+        fts_ids = [chunk_id for chunk_id, _ in fts_hits]
+        graph_ids = [chunk_id for chunk_id, _ in graph_hits]
+        fused = self._rrf(
+            [(1.0, vec_ids), (1.0, fts_ids), (0.8, graph_ids)],
+            k=int(self.cfg.get("rrf_k", 60)),
+        )
+        candidates = sorted(fused.items(), key=lambda item: -item[1])[:candidate_limit]
+        hydrated = self._hydrate([chunk_id for chunk_id, _ in candidates])
+        vector_scores = dict(vec_hits)
+        fts_scores = dict(fts_hits)
+        vector_rank = {chunk_id: rank for rank, chunk_id in enumerate(vec_ids, 1)}
+        fts_rank = {chunk_id: rank for rank, chunk_id in enumerate(fts_ids, 1)}
+        graph_rank = {chunk_id: rank for rank, chunk_id in enumerate(graph_ids, 1)}
+        hits: list[ChunkHit] = []
+        for chunk_id, score in candidates:
+            row = hydrated.get(chunk_id)
+            if row is None:
+                continue
+            hits.append(
+                ChunkHit(
+                    chunk_id=chunk_id,
+                    doc_id=row["doc_id"],
+                    doc_title=row["doc_title"],
+                    heading_path=row["heading_path"] or "",
+                    text=row["text"],
+                    score=score,
+                    vector_rank=vector_rank.get(chunk_id),
+                    fts_rank=fts_rank.get(chunk_id),
+                    graph_rank=graph_rank.get(chunk_id),
+                    vector_score=vector_scores.get(chunk_id, 0.0),
+                    fts_score=fts_scores.get(chunk_id, 0.0),
+                    effective_date=effective_date(
+                        row["doc_title"], row["text"], row["source_uri"], row["meta_json"]
+                    ),
+                    modified_at=document_modified_at(row["meta_json"], row["source_uri"]),
+                    doc_family=doc_family(row["doc_title"]),
+                    source_uri=row["source_uri"],
+                )
+            )
+        return nodes, edges, prefer_latest_policies(query, hits), seed_ids
+
+    def _expanded_query(self, query: str, result: RetrievalResult) -> tuple[str, list[str]]:
+        """Apply the optional terminology layer to the retrieval expression."""
+        search_query = query
+        extra_seeds: list[str] = []
+        if bool(self.cfg.get("use_terms", False)):
+            search_query, term_hits = self.terms.expand(query)
+            result.term_hits = term_hits
+            result.coverage = self.terms.coverage(query)
+            extra_seeds = [h["entity_id"] for h in term_hits if h.get("entity_id")]
+        return search_query, extra_seeds
+
     def search(
         self,
         query: str,
@@ -349,81 +423,118 @@ class Retriever:
         result = RetrievalResult(query=query)
         if not query:
             return result
-        vk = int(self.cfg.get("vector_k", 40))
-        fk = int(self.cfg.get("fts_k", 40))
+        rerank_top_n = max(k, int(self.cfg.get("rerank_top_n", 20)))
         self._check_vector_model(result)
-
-        # 术语层：只在检索式上做加法，原问题仍用于图谱种子与覆盖度判断
-        search_query = query
-        extra_seeds: list[str] = []
-        if bool(self.cfg.get("use_terms", False)):
-            search_query, term_hits = self.terms.expand(query)
-            result.term_hits = term_hits
-            result.coverage = self.terms.coverage(query)
-            extra_seeds = [h["entity_id"] for h in term_hits if h.get("entity_id")]
-
         t0 = time.perf_counter()
-        vec_hits = self._vector_search(search_query, vk)
+        nodes, edges, hits, seed_ids = self._recall(query, rerank_top_n, result)
         t1 = time.perf_counter()
-        fts_hits = self._fts_search(search_query, fk)
-        t2 = time.perf_counter()
-        nodes, edges, graph_hits, seed_ids = self._graph_search(
-            search_query, int(self.cfg.get("graph_k", 20)), extra_seeds
-        )
-        t3 = time.perf_counter()
-
-        vec_ids = [c for c, _ in vec_hits]
-        fts_ids = [c for c, _ in fts_hits]
-        graph_ids = [c for c, _ in graph_hits]
-        fused = self._rrf(
-            [(1.0, vec_ids), (1.0, fts_ids), (0.8, graph_ids)],
-            k=int(self.cfg.get("rrf_k", 60)),
-        )
-        if not fused:
+        if not hits:
             result.warnings.append("没有任何召回结果：知识库可能是空的，或向量/关键词索引未建立")
             return result
 
-        candidates = sorted(fused.items(), key=lambda x: -x[1])[: max(k * 3, 24)]
-        hydrated = self._hydrate([cid for cid, _ in candidates])
-        vscore = dict(vec_hits)
-        fscore = dict(fts_hits)
-        vrank = {c: i + 1 for i, c in enumerate(vec_ids)}
-        frank = {c: i + 1 for i, c in enumerate(fts_ids)}
-        grank = {c: i + 1 for i, c in enumerate(graph_ids)}
+        corrective_ms = 0.0
+        do_corrective = bool(self.cfg.get("use_corrective", True)) and not self.provider.is_mock
+        if do_corrective:
+            started = time.perf_counter()
+            corrective_top_n = max(1, min(int(self.cfg.get("corrective_top_n", 10)), len(hits)))
+            strong_rrf_score = float(self.cfg.get("strong_rrf_score", 0.03))
+            strong_anchor = bool(hits and hits[0].score >= strong_rrf_score)
+            if strong_anchor:
+                hits[0].relevance = "relevant"
+            evidence = [f"{h.doc_title}\n{h.text}" for h in hits[:corrective_top_n]]
+            try:
+                scores = score_relevance(self.provider, query, evidence)
+            except Exception as exc:  # noqa: BLE001 - evidence scoring is advisory
+                result.corrective = {
+                    "enabled": True, "status": "score_failed", "error": type(exc).__name__,
+                }
+                scores = {}
+            if scores:
+                labels = labels_for([scores.get(i, 0.0) for i in range(1, len(evidence) + 1)])
+                if strong_anchor and labels:
+                    labels[0] = "relevant"
+                for index, hit in enumerate(hits[:corrective_top_n], 1):
+                    if not (index == 1 and strong_anchor):
+                        hit.relevance = labels[index - 1]
+                distribution = {
+                    name: labels.count(name)
+                    for name in ("relevant", "marginal", "irrelevant")
+                }
+                action, rewritten, web_status, web = "none", "", "", []
+                if not distribution["relevant"]:
+                    anchor = hits[0] if strong_anchor else None
+                    low = [
+                        f"{h.doc_title}：{h.text}"
+                        for h in hits[:corrective_top_n]
+                        if h.relevance != "relevant"
+                    ]
+                    try:
+                        rewritten = rewrite_query(self.provider, query, low)
+                    except Exception as exc:  # noqa: BLE001 - rewriting is advisory
+                        result.corrective["rewrite_error"] = type(exc).__name__
+                    if rewritten and rewritten != query:
+                        try:
+                            nodes, edges, hits, seed_ids = self._recall(
+                                rewritten, rerank_top_n, result
+                            )
+                            if anchor and not any(h.chunk_id == anchor.chunk_id for h in hits):
+                                hits.append(anchor)
+                            action = "query_rewrite"
+                        except Exception:
+                            action = "rewrite_failed"
+                    if not any(h.relevance == "relevant" for h in hits[:corrective_top_n]):
+                        if rewritten and rewritten != query:
+                            evidence = [f"{h.doc_title}\n{h.text}" for h in hits[:corrective_top_n]]
+                            try:
+                                scores = score_relevance(self.provider, rewritten, evidence)
+                                labels = labels_for(
+                                    [scores.get(i, 0.0) for i in range(1, len(evidence) + 1)]
+                                )
+                                for index, hit in enumerate(hits[:corrective_top_n], 1):
+                                    if not (
+                                        index == 1 and strong_anchor
+                                        and hit.chunk_id == anchor.chunk_id
+                                    ):
+                                        hit.relevance = labels[index - 1]
+                            except Exception:
+                                pass
+                        if not any(h.relevance == "relevant" for h in hits[:corrective_top_n]):
+                            web, web_status = self._web_fallback(rewritten or query)
+                            action = "web_fallback" if web else "web_unavailable"
+                            result.web_evidence = web
+                            if web:
+                                hits = []
+                result.corrective = {
+                    "enabled": True,
+                    "status": "ok",
+                    "original_query": query,
+                    "rewritten_query": rewritten if rewritten != query else "",
+                    "action": action,
+                    "score_distribution": distribution,
+                    "events": [{
+                        "action": action,
+                        "original_query": query,
+                        "rewritten_query": rewritten if rewritten != query else "",
+                        "score_distribution": distribution,
+                        "web_status": web_status,
+                    }],
+                }
+            corrective_ms = (time.perf_counter() - started) * 1000
 
-        hits: list[ChunkHit] = []
-        for cid, score in candidates:
-            row = hydrated.get(cid)
-            if row is None:
-                continue
-            hits.append(
-                ChunkHit(
-                    chunk_id=cid,
-                    doc_id=row["doc_id"],
-                    doc_title=row["doc_title"],
-                    heading_path=row["heading_path"] or "",
-                    text=row["text"],
-                    score=score,
-                    vector_rank=vrank.get(cid),
-                    fts_rank=frank.get(cid),
-                    graph_rank=grank.get(cid),
-                    vector_score=vscore.get(cid, 0.0),
-                    fts_score=fscore.get(cid, 0.0),
-                    effective_date=effective_date(
-                        row["doc_title"], row["text"], row["source_uri"], row["meta_json"]
-                    ),
-                    modified_at=document_modified_at(row["meta_json"], row["source_uri"]),
-                    doc_family=doc_family(row["doc_title"]),
-                    source_uri=row["source_uri"],
-                )
-            )
+        do_rerank = bool(self.cfg.get("use_rerank", True)) if use_rerank is None else use_rerank
+        do_rerank = do_rerank and not self.provider.is_mock
+        rerank_ms = 0.0
+        if do_rerank and len(hits) > 1:
+            hits = self._llm_rerank(query, hits, result=result)
+            rerank_ms = float(result.timings.get("rerank_ms", 0.0))
 
-        hits = prefer_latest_policies(query, hits)
-
-        do_rerank = bool(self.cfg.get("use_rerank", False)) if use_rerank is None else use_rerank
-        if do_rerank and not self.provider.is_mock and len(hits) > 1:
-            hits = self._llm_rerank(query, hits)
-
+        corrective_ok = result.corrective.get("status") == "ok"
+        if corrective_ok and result.web_evidence:
+            hits = []
+        elif corrective_ok and not any(h.relevance == "relevant" for h in hits):
+            # Keep irrelevant KB text out of the prompt when the corrective judge
+            # found no anchor. Web fallback is carried in a distinct evidence class.
+            hits = []
         hits.sort(key=lambda h: -h.score)
         result.hits = hits[:k]
         result.entities = nodes[:20]
@@ -439,11 +550,36 @@ class Retriever:
         t4 = time.perf_counter()
         result.timings = {
             "vector_ms": round((t1 - t0) * 1000, 1),
-            "fts_ms": round((t2 - t1) * 1000, 1),
-            "graph_ms": round((t3 - t2) * 1000, 1),
+            "fts_ms": 0.0,
+            "graph_ms": 0.0,
+            "recall_ms": round((t1 - t0) * 1000, 1),
+            "corrective_ms": round(corrective_ms, 1),
+            "rerank_ms": round(rerank_ms, 1),
             "total_ms": round((t4 - t0) * 1000, 1),
         }
         return result
+
+    def _web_fallback(self, query: str) -> tuple[list[dict[str, Any]], str]:
+        """Best-effort public-web fallback using the existing research service."""
+        if not bool(self.cfg.get("use_web_fallback", True)):
+            return [], "disabled"
+        try:
+            from webchat.websearch import WebResearchService
+            service = self._web_research or WebResearchService()
+            data = service.research({"query": query, "limit": 3})
+            return [
+                {
+                    "title": item.get("title") or "",
+                    "url": item.get("url") or "",
+                    "snippet": item.get("snippet") or item.get("text") or "",
+                    "published_at": item.get("published_at") or "",
+                    "domain": item.get("domain") or "",
+                    "source_type": "web",
+                }
+                for item in (data.get("sources") or [])[:3]
+            ], "ok"
+        except Exception as exc:  # noqa: BLE001 - provider misconfiguration is not fatal
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _hydrate(self, chunk_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         if not chunk_ids:
@@ -495,30 +631,50 @@ class Retriever:
 
     # ------------------------------------------------------------ LLM 重排
 
-    def _llm_rerank(self, query: str, hits: list[ChunkHit]) -> list[ChunkHit]:
-        batch = hits[:20]
-        listing = "\n\n".join(
-            f"[{i + 1}] {truncate(h.text, 350)}" for i, h in enumerate(batch)
-        )
-        prompt = (
-            f"问题：{query}\n\n候选片段：\n{listing}\n\n"
-            "请给每个片段与问题的相关性打分（0-10，只输出 JSON："
-            '{"scores":[{"i":1,"score":7}]}），不要解释。'
-        )
+    def _llm_rerank(
+        self, query: str, hits: list[ChunkHit], *, result: RetrievalResult | None = None
+    ) -> list[ChunkHit]:
+        batch = hits[:max(1, int(self.cfg.get("rerank_top_n", 20)))]
+        started = time.perf_counter()
         try:
-            raw = self.provider.chat.complete(
-                "你是检索结果重排器，只输出 JSON。", prompt, json_mode=True, max_tokens=600
+            scores = rerank_scores(
+                self.provider,
+                query,
+                [f"{h.doc_title}\n{h.text}" for h in batch],
+                normalize=False,
             )
-            import json as _json
-
-            start, end = raw.find("{"), raw.rfind("}")
-            if start == -1 or end <= start:
-                return hits
-            data = _json.loads(raw[start : end + 1])
-            scores = {int(s["i"]): float(s["score"]) for s in data.get("scores", []) if "i" in s}
-        except Exception:  # noqa: BLE001 - 重排失败就用原序
+        except Exception as exc:  # noqa: BLE001 - rerank failure preserves RRF order
+            if result is not None:
+                result.corrective["rerank_status"] = f"failed:{type(exc).__name__}"
             return hits
-        for i, hit in enumerate(batch, 1):
-            if i in scores:
-                hit.score = hit.score * 0.3 + clamp(scores[i] / 10.0, 0, 1) * 0.7
+        if result is not None:
+            result.corrective["rerank_status"] = "ok"
+            result.timings["rerank_ms"] = round((time.perf_counter() - started) * 1000, 1)
+
+        # A strong lexical/vector consensus at RRF rank one is not something a
+        # single noisy pointwise response should overturn.
+        if batch and batch[0].score >= float(self.cfg.get("strong_rrf_score", 0.03)):
+            scores[1] = max(scores.get(1, 0.0), max(scores.values(), default=0.0))
+
+        # Group scores within the tie window before applying them. Original RRF
+        # order therefore survives near-equal LLM scores instead of flipping on
+        # hundredths produced by a small model.
+        tie_window = max(0.0, float(self.cfg.get("rerank_tie_window", 2.0)))
+        ranked_indices = sorted(
+            (index for index in scores if 1 <= index <= len(batch)),
+            key=lambda index: (-scores[index], index),
+        )
+        groups: list[list[int]] = []
+        for index in ranked_indices:
+            if groups and scores[groups[-1][-1]] - scores[index] <= tie_window:
+                groups[-1].append(index)
+            else:
+                groups.append([index])
+        for group in groups:
+            group.sort()
+        for group_rank, group in enumerate(groups):
+            group_score = len(groups) - group_rank
+            for position, index in enumerate(group):
+                stable_rrf = 1.0 - (position / max(1, len(group) + 1)) * 0.01
+                batch[index - 1].score = group_score + stable_rrf
         return hits
