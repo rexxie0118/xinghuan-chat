@@ -782,6 +782,15 @@ class AgentRunner:
             }
         answer_ms = int((time.perf_counter() - started) * 1000)
         self._check_cancel(cancel_token)
+        hit_labels = {
+            str(hit.get("chunk_id")): (hit.get("kb_id") or "", hit.get("kb_name") or "")
+            for hit in result.get("hits", [])
+        }
+        for citation in answer_dict.get("citations", []):
+            kb_id, kb_name = hit_labels.get(str(citation.get("chunk_id")), ("", ""))
+            if kb_id and not citation.get("kb_id"):
+                citation["kb_id"] = kb_id
+                citation["kb_name"] = kb_name
         self._emit(
             "answer_end",
             {"answer": answer_dict, "duration_ms": answer_ms},
@@ -1968,6 +1977,7 @@ class AgentRunner:
             if not (1 <= index <= len(hits)):
                 continue
             hit = hits[index - 1]
+            label = hit.get("citation") or f"《{hit['doc_title']}》"
             out.append(
                 {
                     "index": index,
@@ -1976,7 +1986,9 @@ class AgentRunner:
                     "doc_title": hit["doc_title"],
                     "heading_path": hit.get("heading_path", ""),
                     "snippet": hit.get("text", "")[:280],
-                    "label": f"《{hit['doc_title']}》",
+                    "label": label,
+                    "kb_id": hit.get("kb_id", ""),
+                    "kb_name": hit.get("kb_name", ""),
                 }
             )
         return out
@@ -2006,6 +2018,8 @@ class AgentRunner:
                     "heading_path": hit.get("heading_path", ""),
                     "text": hit.get("text", "")[:1400],
                     "score": hit.get("score", 0),
+                    "kb_id": hit.get("kb_id", ""),
+                    "kb_name": hit.get("kb_name", ""),
                 }
             )
         started = time.perf_counter()

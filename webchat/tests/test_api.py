@@ -433,7 +433,7 @@ class ApiTest(unittest.TestCase):
 
     def test_department_kb_access_and_filtering(self):
         expected = {
-            ("demo", "demo1234"): {"product", "common", "personal"},
+            ("demo", "demo1234"): {"product", "common"},
             ("alice", "alice1234"): {"engineering", "common"},
             ("bob", "bob1234"): {"hr", "common"},
         }
@@ -467,6 +467,74 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(len(engineering["conversations"]), 0)
             self.assertEqual(len(common["conversations"]), 1)
             self.assertEqual(common["conversations"][0]["id"], common_conv["id"])
+
+    def test_all_kb_mode_respects_department_visibility(self):
+        with TestClient(self.app) as client:
+            self.login(client)
+            catalog = client.get("/api/kbs").json()
+            self.assertEqual(
+                {kb["id"] for kb in catalog["knowledge_bases"]},
+                {"product", "common"},
+            )
+            conv = client.post(
+                "/api/conversations", json={"mode": "rag", "kb": "all"}
+            ).json()["conversation"]
+            self.assertEqual(conv["kb_id"], "all")
+            self.assertEqual(client.get("/api/conversations?kb=all").status_code, 200)
+            for question in ("年假有几天？", "试用期多长？", "报销流程是什么？"):
+                resp = client.post(
+                    f"/api/conversations/{conv['id']}/messages",
+                    json={"content": question, "mode": "rag"},
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+                message = dict(parse_sse(resp.text))["done"]["message"]
+                sources = {
+                    citation.get("kb_id")
+                    for citation in message.get("citations") or []
+                }
+                self.assertNotIn("hr", sources)
+                self.assertNotIn("personal", sources)
+
+            # Alice's all-mode contains only engineering + common; Bob's only hr + common.
+            self.login(client, "alice", "alice1234")
+            alice_catalog = client.get("/api/kbs").json()
+            self.assertEqual(
+                {kb["id"] for kb in alice_catalog["knowledge_bases"]},
+                {"engineering", "common"},
+            )
+            self.login(client, "bob", "bob1234")
+            bob_catalog = client.get("/api/kbs").json()
+            self.assertEqual(
+                {kb["id"] for kb in bob_catalog["knowledge_bases"]},
+                {"hr", "common"},
+            )
+
+    def test_all_kb_mode_hits_personal_and_labels_cross_library_citations(self):
+        with TestClient(self.app) as admin:
+            self.login(admin, "admin", "admin1234")
+            conv = admin.post(
+                "/api/conversations", json={"mode": "rag", "kb": "all"}
+            ).json()["conversation"]
+            self.assertEqual(conv["kb_id"], "all")
+            for question in ("春秋战国时期有哪些重要变革？", "春秋战国有哪些霸主？"):
+                resp = admin.post(
+                    f"/api/conversations/{conv['id']}/messages",
+                    json={"content": question, "mode": "rag"},
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+                message = dict(parse_sse(resp.text))["done"]["message"]
+                citations = message.get("citations") or []
+                self.assertTrue(citations, json.dumps(message, ensure_ascii=False))
+                self.assertIn(
+                    "personal",
+                    {item.get("kb_id") for item in citations},
+                    json.dumps(message, ensure_ascii=False),
+                )
+                personal = next(
+                    item for item in citations if item.get("kb_id") == "personal"
+                )
+                self.assertEqual(personal.get("kb_name"), "个人知识库")
+                self.assertTrue(str(personal.get("label", "")).startswith("个人知识库："))
 
     def test_imported_agent_script_execution(self):
         markdown = """---

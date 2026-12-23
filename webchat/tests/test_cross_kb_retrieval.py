@@ -1,0 +1,224 @@
+"""Cross-KB visibility, RRF fusion, graph aggregation, and "all" cache keys."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from webchat import semantic_cache as sc
+from webchat.config import ROOT, Settings
+from webchat.knowledge import MultiKnowledgeService, retrieve_multi
+
+
+class FakeMultiKB:
+    def __init__(self, kb_id: str, name: str, hits: list[dict]):
+        self.info = SimpleNamespace(
+            id=kb_id,
+            name=name,
+            directory="unused",
+            color="#7ee0c0",
+            sample_questions=(),
+        )
+        self.cfg = {"retrieval": {"rrf_k": 60}}
+        self.provider = SimpleNamespace(
+            kind="mock",
+            is_mock=True,
+            chat=SimpleNamespace(model="mock"),
+            embedding_model="mock-hash-256",
+        )
+        self.hits = hits
+        self.received_k = None
+        self.calls = 0
+
+    def _config_k(self, k):
+        return max(3, min(int(k or 6), 12))
+
+    def retrieve(self, _query, *, k=None):
+        self.calls += 1
+        self.received_k = k
+        return {"hits": self.hits, "graph": {"nodes": [], "edges": []}}
+
+
+def hit(chunk_id: str, text: str, score: float = 1.0) -> dict:
+    return {
+        "chunk_id": chunk_id,
+        "doc_id": f"doc-{chunk_id}",
+        "doc_title": "Shared handbook",
+        "heading_path": "rules",
+        "text": text,
+        "score": score,
+        "citation": "《Shared handbook》 › rules",
+    }
+
+
+class CrossKBFusionTest(unittest.TestCase):
+    def test_rrf_is_stable_deduplicates_and_keeps_single_kb_budget(self):
+        shared = hit("same", "The release owner is Lin.", 5.0)
+        unique_a = hit("unique-a", "Product-only fact.", 4.0)
+        unique_b = hit("unique-b", "Engineering-only fact.", 3.0)
+        first = FakeMultiKB("product", "产品知识库", [shared, unique_a])
+        second = FakeMultiKB("engineering", "研发知识库", [shared, unique_b])
+        query = "Who owns release?"
+
+        fused = retrieve_multi([first, second], query, k=6)
+        self.assertEqual(first.received_k, 6)
+        self.assertEqual(second.received_k, 6)
+        self.assertEqual(len(fused["hits"]), 3)
+        self.assertLessEqual(len(fused["hits"]), 6)
+        self.assertEqual(fused["stats"]["hits"], 3)
+        self.assertEqual(fused["stats"]["source_hits"], 4)
+        self.assertEqual(fused["hits"][0]["kb_ids"], ["product", "engineering"])
+        self.assertEqual(fused["hits"][0]["kb_names"], ["产品知识库", "研发知识库"])
+        self.assertGreater(fused["hits"][0]["rrf_score"], fused["hits"][1]["rrf_score"])
+        self.assertTrue(all(item["citation"].startswith("产品知识库：") for item in fused["hits"] if item["chunk_id"] == "unique-a"))
+        self.assertTrue(all(item["citation"].startswith("研发知识库：") for item in fused["hits"] if item["chunk_id"] == "unique-b"))
+
+        again = retrieve_multi([first, second], query, k=6)
+        self.assertEqual(
+            [item["chunk_id"] for item in fused["hits"]],
+            [item["chunk_id"] for item in again["hits"]],
+        )
+        self.assertEqual(first.calls, 2)
+        self.assertEqual(second.calls, 2)
+
+    def test_multi_graph_communities_are_scoped_and_merged(self):
+        def make_kb(kb_id: str, name: str):
+            service = FakeMultiKB(kb_id, name, [])
+            service.graph = {
+                "nodes": [{"id": f"{kb_id}-entity", "name": name}],
+                "edges": [{"src": f"{kb_id}-entity", "dst": f"{kb_id}-other", "weight": 2}],
+            }
+            service.summary = {
+                "community_id": f"{kb_id}-community",
+                "summary": f"{name} summary",
+            }
+
+            def retrieve(_query, *, k=None):
+                return {
+                    "hits": [],
+                    "graph": service.graph,
+                    "community_summaries": [service.summary],
+                }
+
+            service.retrieve = retrieve
+            return service
+
+        multi = MultiKnowledgeService(
+            Settings(
+                root=ROOT,
+                data_dir=Path(tempfile.gettempdir()),
+                db_path=Path(tempfile.gettempdir()) / "unused.sqlite3",
+                kb_path=Path(tempfile.gettempdir()) / "unused-kb.sqlite3",
+                kb_config_path=ROOT / "kb.config.json",
+                knowledge_dir=ROOT / "knowledge",
+                static_dir=ROOT / "static",
+                agent_url=None,
+                agent_token=None,
+                agent_timeout=1,
+                session_days=1,
+                secure_cookie=False,
+                kb_provider="mock",
+                seed_demo_users=False,
+            ),
+            [make_kb("product", "产品知识库"), make_kb("hr", "人事知识库")],
+        )
+        result = multi.retrieve("总结主要业务")
+        self.assertEqual(
+            {item["kb_id"] for item in result["community_summaries"]},
+            {"product", "hr"},
+        )
+        self.assertEqual(
+            [item["kb_name"] for item in result["community_summaries"]],
+            ["产品知识库", "人事知识库"],
+        )
+        self.assertEqual(
+            {node["kb_id"] for node in result["graph"]["nodes"]},
+            {"product", "hr"},
+        )
+
+    def test_all_cache_key_is_separate_from_single_kb(self):
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            settings = Settings(
+                root=ROOT,
+                data_dir=tmp,
+                db_path=tmp / "webchat.sqlite3",
+                kb_path=tmp / "kb.sqlite3",
+                kb_config_path=ROOT / "kb.config.json",
+                knowledge_dir=ROOT / "knowledge",
+                static_dir=ROOT / "static",
+                agent_url=None,
+                agent_token=None,
+                agent_timeout=1,
+                session_days=1,
+                secure_cookie=False,
+                kb_provider="mock",
+                seed_demo_users=False,
+            )
+
+            class CacheKB:
+                def __init__(self, kb_id: str, name: str):
+                    self.info = SimpleNamespace(id=kb_id, name=name)
+                    self.provider = SimpleNamespace(kind="mock")
+                    self.directory = "unused"
+                    self.color = "#7ee0c0"
+                    self.sample_questions = ()
+
+            def result(answer: str):
+                return SimpleNamespace(
+                    answer=answer,
+                    mode="rag",
+                    meta={"answer_mode": "llm"},
+                    citations=[{
+                        "index": 1,
+                        "chunk_id": "chunk",
+                        "doc_id": "doc",
+                        "doc_title": "Doc",
+                        "heading_path": "",
+                        "snippet": answer,
+                        "label": "《Doc》",
+                        "source_type": "kb",
+                    }],
+                )
+
+            self.assertTrue(sc.semantic_cache_store(
+                settings,
+                question="同一问题",
+                kb=CacheKB("all", "全部知识库"),
+                result=result("cross answer"),
+            ))
+            self.assertTrue(sc.semantic_cache_store(
+                settings,
+                question="同一问题",
+                kb=CacheKB("common", "公共库"),
+                result=result("single answer"),
+            ))
+            conn = sc._connect(settings)
+            try:
+                rows = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT kb_id, answer FROM query_cache WHERE query_norm=? ORDER BY kb_id",
+                        (sc.normalize_query("同一问题"),),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+            self.assertEqual(rows, [
+                {"kb_id": "all", "answer": "cross answer"},
+                {"kb_id": "common", "answer": "single answer"},
+            ])
+            self.assertEqual(
+                sc.semantic_cache_lookup(settings, question="同一问题", kb=CacheKB("all", "全部知识库")).answer,
+                "cross answer",
+            )
+            self.assertEqual(
+                sc.semantic_cache_lookup(settings, question="同一问题", kb=CacheKB("common", "公共库")).answer,
+                "single answer",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

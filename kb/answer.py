@@ -47,13 +47,15 @@ class Citation:
     heading_path: str
     snippet: str
     source_type: str = "kb"
+    label_prefix: str = ""
 
     def label(self) -> str:
         path = self.heading_path or ""
         # 标题路径通常以文档标题开头，避免"《X》 › X › Y"的重复
         if path.startswith(self.doc_title):
             path = path[len(self.doc_title) :].lstrip(" ›")
-        return f"《{self.doc_title}》{' › ' + path if path else ''}"
+        label = f"《{self.doc_title}》{' › ' + path if path else ''}"
+        return f"{self.label_prefix}{label}" if self.label_prefix else label
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +67,7 @@ class Citation:
             "snippet": self.snippet,
             "label": self.label(),
             "source_type": self.source_type,
+            "label_prefix": self.label_prefix,
         }
 
 
@@ -101,6 +104,9 @@ def _evidence_blocks(hits: Sequence[ChunkHit]) -> tuple[str, list[Citation]]:
             snippet=truncate(hit.text, 220),
             source_type=getattr(hit, "source_type", "kb"),
         )
+        kb_name = str(getattr(hit, "kb_name", "") or "")
+        if kb_name:
+            cit.label = f"{kb_name}：{cit.label}"
         citations.append(cit)
         prefix = (
             "历史对话（会话记忆，非KB文档）"

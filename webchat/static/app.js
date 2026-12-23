@@ -444,13 +444,16 @@
     } catch {
       saved = null;
     }
-    state.kbId = state.kbs.some((kb) => kb.id === saved)
+    state.kbId = saved === "all" || state.kbs.some((kb) => kb.id === saved)
       ? saved
       : state.defaultKb;
     updateKbSelector();
   }
 
   function currentKb() {
+    if (state.kbId === "all" && state.kbs.length) {
+      return { id: "all", name: "全部知识库", department: "all", description: "当前用户可见知识库", color: "#7ee0c0" };
+    }
     return state.kbs.find((kb) => kb.id === state.kbId) || null;
   }
 
@@ -485,6 +488,31 @@
       menu.innerHTML = `<div class="kb-menu-empty">当前账号没有可访问的知识库</div>`;
       return;
     }
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "kb-menu-item" + (state.kbId === "all" ? " active" : "");
+    allBtn.setAttribute("role", "option");
+    allBtn.setAttribute("aria-selected", String(state.kbId === "all"));
+    allBtn.innerHTML = `
+      <span class="kb-item-dot" style="background:#7ee0c0"></span>
+      <span class="kb-item-meta">
+        <span class="kb-item-name"></span>
+        <span class="kb-item-desc"></span>
+        <span class="kb-item-count">${formatNumber(state.kbs.length)} 个可见知识库</span>
+      </span>
+      ${state.kbId === "all" ? '<span class="kb-item-check"><svg class="icon"><use href="#i-check"/></svg></span>' : ""}
+    `;
+    allBtn.querySelector(".kb-item-name").textContent = "全部知识库";
+    allBtn.querySelector(".kb-item-desc").textContent = "并行检索当前账号可见的所有库";
+    allBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      switchKnowledgeBase("all");
+    });
+    menu.append(allBtn);
+    const allLabel = document.createElement("div");
+    allLabel.className = "kb-menu-label";
+    allLabel.textContent = "单库";
+    menu.append(allLabel);
     const groups = new Map();
     for (const kb of state.kbs) {
       const key = kb.department === "all" ? "公司共享" : kb.department;

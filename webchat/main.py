@@ -58,7 +58,7 @@ from .oidc import (
     encode_state,
     state_secret,
 )
-from .knowledge import KnowledgeRegistry, KnowledgeService
+from .knowledge import KnowledgeRegistry, KnowledgeService, MultiKnowledgeService
 from kb.ingest import SUPPORTED_SUFFIXES
 from .sandbox import build_sandbox_runner
 from .sandbox.apple_runtime import AppleContainerRuntime, ContainerRuntimeError
@@ -121,7 +121,7 @@ class LoginIn(BaseModel):
 
 class ConversationIn(BaseModel):
     mode: Literal["rag", "agent"] = "agent"
-    kb: str | None = Field(default=None, max_length=40)
+    kb: Literal["all"] | str | None = Field(default=None, max_length=40)
 
 
 class ConversationPatch(BaseModel):
@@ -694,6 +694,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allowed = registry.for_user(user)
         if not allowed:
             raise HTTPException(status_code=403, detail="当前账号还没有可访问的知识库")
+        if kb_id == "all":
+            return MultiKnowledgeService(settings, allowed)
         if not kb_id:
             return allowed[0]
         for kb_service in allowed:
@@ -2428,6 +2430,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     MAX_KB_UPLOAD = 10 * 1024 * 1024
 
     def can_manage_kb(user: dict[str, Any], kb_service: KnowledgeService) -> bool:
+        if kb_service.info.id == "all":
+            return False
         role = str(user.get("role") or "member")
         if role == "admin":
             return True

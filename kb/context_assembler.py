@@ -542,10 +542,14 @@ class ContextAssembler:
     @staticmethod
     def _org_overview_text(items: list[dict[str, Any]]) -> str:
         lines = []
-        for item in items[:3]:
+        for item in items:
             matched = "、".join(item.get("matched_entities") or [])
+            kb_name = str(item.get("kb_name") or "")
+            prefix = f"{kb_name} · " if kb_name else ""
             suffix = f"（关联：{matched}）" if matched else ""
-            lines.append(f"- {item.get('community_id', '')}: {item.get('summary', '')}{suffix}")
+            lines.append(
+                f"- {prefix}{item.get('community_id', '')}: {item.get('summary', '')}{suffix}"
+            )
         return "组织概览（来源：图谱社区）：\n" + "\n".join(lines)
 
     @staticmethod

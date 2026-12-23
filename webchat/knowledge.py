@@ -12,6 +12,9 @@ import logging
 import os
 import sys
 import threading
+import concurrent.futures
+import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +49,7 @@ class KBInfo:
     directory: str
     color: str
     sample_questions: tuple[str, ...]
+    visibility: str = "department"
 
     @property
     def is_shared(self) -> bool:
@@ -220,6 +224,7 @@ class KnowledgeService:
             return payload
         finally:
             conn.close()
+
 
     def _graph_for_result(self, conn, result) -> dict[str, Any]:
         ontology = Ontology(conn)
@@ -471,6 +476,9 @@ class KnowledgeService:
                 report = ingestor.ingest_file(path)
                 # 语义缓存（RAG P6）：文档变更即失效本 KB 缓存答案
                 semantic_cache_invalidate(self.settings, self.kb_id, reason="document_ingest")
+                semantic_cache_invalidate(
+                    self.settings, "all", reason="document_ingest:multi"
+                )
                 self.corpus = self._corpus_counts(conn)
                 return report.__dict__
             finally:
@@ -491,6 +499,9 @@ class KnowledgeService:
                     semantic_cache_invalidate(
                         self.settings, self.kb_id, reason="document_delete"
                     )
+                semantic_cache_invalidate(
+                    self.settings, "all", reason="document_delete:multi"
+                )
                 source = Path(row["source_uri"])
                 try:
                     source.resolve().relative_to(self.knowledge_dir)
@@ -509,6 +520,7 @@ class KnowledgeService:
             try:
                 # 语义缓存（RAG P6）：重建索引前先清空本 KB 缓存答案
                 semantic_cache_invalidate(self.settings, self.kb_id, reason="reindex")
+                semantic_cache_invalidate(self.settings, "all", reason="reindex:multi")
                 before = self._corpus_counts(conn)
                 self._ingest(conn, force=True)
                 after = self._corpus_counts(conn)
@@ -527,6 +539,295 @@ class KnowledgeService:
             if sample != question and sample not in out:
                 out.append(sample)
         return out[:3]
+
+
+def _normalized_hit_key(hit: dict[str, Any]) -> str:
+    """Identify evidence that would duplicate the same prompt content."""
+    value = "\n".join(
+        str(hit.get(key) or "")
+        for key in ("doc_title", "heading_path", "text")
+    )
+    value = re.sub(r"\s+", " ", value).strip().lower()
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def retrieve_multi(
+    services: list[KnowledgeService], query: str, *, k: int | None = None
+) -> dict[str, Any]:
+    """Run each visible KB independently, then fuse their top-N with RRF.
+
+    ``KnowledgeService.retrieve`` remains unchanged and still performs its own
+    vector/full-text/graph recall, corrective scoring, and rerank.  The second
+    RRF is rank-based so scores from independently reranked KBs are not mixed.
+    The output is capped at ``k`` so all-KB mode cannot inflate the evidence
+    prompt relative to single-KB mode.
+    """
+    services = list(services)
+    if not services:
+        return {
+            "hits": [],
+            "graph": {"nodes": [], "edges": []},
+            "community_summaries": [],
+            "stats": {"hits": 0},
+        }
+    final_k = max(3, min(int(k or services[0]._config_k(None)), 12))
+    # Each library contributes a wider candidate list, but the fused prompt is
+    # still capped at final_k.  This preserves recall without token bloat.
+    candidate_k = services[0]._config_k(final_k)
+
+    def retrieve_one(service: KnowledgeService) -> tuple[str, dict[str, Any]]:
+        return service.info.id, service.retrieve(query, k=candidate_k)
+
+    workers = min(len(services), 4)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(retrieve_one, services))
+    result_by_kb = dict(results)
+
+    # Aggregate RRF by evidence content before deduplication.  If two visible
+    # KBs contain the same chunk, it gains consensus instead of taking two
+    # prompt slots; a KB-specific chunk competes with its original rank.
+    rrf_k = int(services[0].cfg.get("retrieval", {}).get("rrf_k", 60))
+    grouped: dict[str, dict[str, Any]] = {}
+    source_hits = 0
+    for service in services:
+        result = result_by_kb.get(service.info.id, {})
+        hits = list(result.get("hits") or [])
+        source_hits += len(hits)
+        for rank, hit in enumerate(hits, 1):
+            annotated = dict(hit)
+            annotated["kb_id"] = service.info.id
+            annotated["kb_name"] = service.info.name
+            fallback_citation = f"《{hit.get('doc_title') or '文档'}》"
+            source_citation = str(hit.get("citation") or fallback_citation)
+            annotated["citation"] = f"{service.info.name}：{source_citation}"
+            key = _normalized_hit_key(annotated)
+            contribution = 1.0 / (rrf_k + rank)
+            if key not in grouped:
+                grouped[key] = {
+                    "hit": annotated,
+                    "score": contribution,
+                    "kb_ids": [service.info.id],
+                    "kb_names": [service.info.name],
+                    "ranks": [rank],
+                }
+                continue
+            group = grouped[key]
+            group["score"] += contribution
+            group["kb_ids"].append(service.info.id)
+            group["kb_names"].append(service.info.name)
+            group["ranks"].append(rank)
+            # Deterministic winner when identical evidence occurs in many KBs.
+            previous = group["hit"]
+            if (-float(hit.get("score") or 0), rank, service.info.id) < (
+                -float(previous.get("score") or 0),
+                group["ranks"][0],
+                str(previous.get("kb_id") or ""),
+            ):
+                group["hit"] = annotated
+
+    ordered = sorted(
+        grouped.values(),
+        key=lambda group: (-group["score"], group["hit"].get("kb_id", ""), group["hit"].get("chunk_id", "")),
+    )[:final_k]
+    hits: list[dict[str, Any]] = []
+    for rank, group in enumerate(ordered, 1):
+        hit = dict(group["hit"])
+        hit["rrf_score"] = round(group["score"], 8)
+        hit["rrf_rank"] = rank
+        hit["kb_ids"] = list(dict.fromkeys(group["kb_ids"]))
+        hit["kb_names"] = list(dict.fromkeys(group["kb_names"]))
+        hits.append(hit)
+
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    summaries: list[dict[str, Any]] = []
+    seen_summaries: set[str] = set()
+    for service in services:
+        result = result_by_kb.get(service.info.id, {})
+        graph = result.get("graph") or {}
+        for node in graph.get("nodes") or []:
+            annotated = dict(node)
+            annotated.setdefault("kb_id", service.info.id)
+            nodes[str(node.get("id") or len(nodes))] = annotated
+        for edge in graph.get("edges") or []:
+            annotated = dict(edge)
+            annotated["kb_id"] = service.info.id
+            edges.append(annotated)
+        for summary in result.get("community_summaries") or []:
+            annotated = dict(summary)
+            annotated["kb_id"] = service.info.id
+            annotated["kb_name"] = service.info.name
+            key = str(annotated.get("summary") or "")
+            if key and key not in seen_summaries:
+                seen_summaries.add(key)
+                summaries.append(annotated)
+    edges.sort(key=lambda edge: -float(edge.get("weight") or 0))
+    graph = {"nodes": list(nodes.values())[:40], "edges": edges[:24]}
+
+    timings: dict[str, float] = {}
+    for _, result in results:
+        for key, value in (result.get("stats", {}).get("timings") or {}).items():
+            try:
+                timings[key] = timings.get(key, 0.0) + float(value)
+            except (TypeError, ValueError):
+                continue
+    return {
+        "query": query,
+        "hits": hits,
+        "graph": graph,
+        "community_summaries": summaries,
+        "entities": graph.get("nodes", []),
+        "relations": graph.get("edges", []),
+        "seeds": [],
+        "unknown_terms": [],
+        "memories": [],
+        "warnings": [
+            warning
+            for _, result in results
+            for warning in (result.get("warnings") or [])
+        ],
+        "stats": {
+            "hits": len(hits),
+            "source_hits": source_hits,
+            "kbs": len(services),
+            "kb_ids": [service.info.id for service in services],
+            "entities": len(graph["nodes"]),
+            "relations": len(graph["edges"]),
+            "memories": 0,
+            "timings": timings,
+            "fusion": "rrf",
+        },
+    }
+
+
+class MultiKnowledgeService:
+    """Read-only facade for the caller's visible KBs (session kb_id="all")."""
+
+    def __init__(self, settings: Settings, services: list[KnowledgeService]) -> None:
+        if not services:
+            raise ValueError("multi-KB service requires at least one visible KB")
+        self.settings = settings
+        self.services = services
+        primary = services[0]
+        self.info = KBInfo(
+            id="all",
+            name="全部知识库",
+            department="all",
+            description="当前用户可见知识库的并行检索与跨库融合",
+            directory=primary.info.directory,
+            color="#7ee0c0",
+            sample_questions=primary.info.sample_questions,
+            visibility="all",
+        )
+        self.kb_id = self.info.id
+        self.name = self.info.name
+        self.department = self.info.department
+        self.knowledge_dir = getattr(
+            primary, "knowledge_dir", settings.root / primary.info.directory
+        )
+        self.provider = primary.provider
+        self.warning = getattr(primary, "warning", None)
+        self.cfg = primary.cfg
+        self.corpus = getattr(primary, "corpus", {})
+
+    def retrieve(self, question: str, *, k: int | None = None) -> dict[str, Any]:
+        return retrieve_multi(self.services, question, k=k)
+
+    def answer(self, question: str, result: dict[str, Any], **kwargs):
+        labels = {
+            str(hit.get("chunk_id")): str(hit.get("kb_name") or "")
+            for hit in (result.get("hits") or [])
+            if hit.get("kb_name")
+        }
+        answer = self.services[0].answer(question, result, **kwargs)
+        for citation in answer.citations:
+            kb_name = labels.get(str(citation.chunk_id))
+            if kb_name and not citation.label_prefix:
+                citation.label_prefix = f"{kb_name}："
+        return answer
+
+    def suggestions(self, question: str, result: dict[str, Any]) -> list[str]:
+        return self.services[0].suggestions(question, result)
+
+    def overview(self) -> dict[str, Any]:
+        overviews = [service.overview() for service in self.services]
+        documents = [
+            {**document, "kb_id": service.info.id, "kb_name": service.info.name}
+            for service, overview in zip(self.services, overviews)
+            for document in overview.get("documents") or []
+        ]
+        documents.sort(key=lambda item: str(item.get("title") or ""))
+        stats = {
+            key: sum(int(item.get("stats", {}).get(key) or 0) for item in overviews)
+            for key in ("documents", "chunks", "entities", "relations")
+        }
+        return {
+            "id": self.info.id,
+            "name": self.info.name,
+            "department": self.info.department,
+            "description": self.info.description,
+            "color": self.info.color,
+            "sample_questions": [
+                question
+                for service in self.services
+                for question in service.info.sample_questions
+            ],
+            "stats": stats,
+            "documents": documents,
+            "provider": {
+                "kind": self.provider.kind,
+                "chat_model": getattr(
+                    self.provider.chat,
+                    "chat_model",
+                    getattr(self.provider.chat, "model", "unknown"),
+                ),
+                "embedding_model": self.provider.embedding_model,
+                "warning": next((service.warning for service in self.services if service.warning), None),
+            },
+        }
+
+    def documents(self) -> list[dict[str, Any]]:
+        return [
+            {**document, "kb_id": service.info.id, "kb_name": service.info.name}
+            for service in self.services
+            for document in service.documents()
+        ]
+
+    def global_graph(self, *, limit: int = 30) -> dict[str, Any]:
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: list[dict[str, Any]] = []
+        for service in self.services:
+            graph = service.global_graph(limit=limit)
+            for node in graph.get("nodes") or []:
+                node = dict(node)
+                node.setdefault("kb_id", service.info.id)
+                nodes[str(node.get("id"))] = node
+            edges.extend(dict(edge, kb_id=service.info.id) for edge in graph.get("edges") or [])
+        edges.sort(key=lambda edge: -float(edge.get("weight") or 0))
+        return {"nodes": list(nodes.values())[:limit], "edges": edges[:limit * 3]}
+
+    def graph_for_query(self, query: str) -> dict[str, Any]:
+        if not (query or "").strip():
+            return self.global_graph()
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: list[dict[str, Any]] = []
+        for service in self.services:
+            graph = service.graph_for_query(query)
+            for node in graph.get("nodes") or []:
+                node = dict(node)
+                node.setdefault("kb_id", service.info.id)
+                nodes[str(node.get("id"))] = node
+            edges.extend(dict(edge, kb_id=service.info.id) for edge in graph.get("edges") or [])
+        edges.sort(key=lambda edge: -float(edge.get("weight") or 0))
+        return {"nodes": list(nodes.values())[:40], "edges": edges[:24]}
+
+    def entity_detail(self, entity_id: str) -> dict[str, Any] | None:
+        for service in self.services:
+            detail = service.entity_detail(entity_id)
+            if detail is not None:
+                return dict(detail, kb_id=service.info.id, kb_name=service.info.name)
+        return None
+
 
 
 class KnowledgeRegistry:
@@ -553,6 +854,7 @@ class KnowledgeRegistry:
                     directory=str(raw.get("dir") or f"knowledge/{raw['id']}"),
                     color=str(raw.get("color") or "#8ca6ff"),
                     sample_questions=tuple(raw.get("sample_questions") or ()),
+                    visibility=str(raw.get("visibility") or "department"),
                 )
             )
         if not self.infos:
@@ -579,7 +881,8 @@ class KnowledgeRegistry:
         return [
             svc
             for svc in self.all()
-            if svc.info.is_shared or svc.info.department == department
+            if getattr(svc.info, "visibility", "department") != "private"
+            and (svc.info.is_shared or svc.info.department == department)
         ]
 
     def default_for(self, user: dict[str, Any]) -> KnowledgeService | None:

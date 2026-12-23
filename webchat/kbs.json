@@ -65,6 +65,7 @@
       "id": "personal",
       "name": "个人知识库",
       "department": "产品部",
+      "visibility": "private",
       "description": "个人 Obsidian 知识库：历史地理、AI 技术、思维模型、面试与旅行笔记（526 篇）",
       "dir": "knowledge-personal/personal",
       "color": "#f4a3a3",
