@@ -13,7 +13,7 @@ from .util import deep_merge
 DEFAULT_CONFIG: dict[str, Any] = {
     "db_path": "data/kb.sqlite3",
     "provider": {
-        "kind": "mock",  # mock | ark | openai | openai-compatible
+        "kind": "mock",  # mock | ark | openai | openai-compatible | local-fastembed
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "api_key_env": "ARK_API_KEY",
         "api_key": None,
@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout": 60,
         "max_retries": 3,
         "batch_size": 16,
+        "embedding_kind": None,
     },
     "chunking": {"target_chars": 700, "max_chars": 1200, "overlap_chars": 120},
     "extraction": {
@@ -79,6 +80,12 @@ PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
         "chat_model": "gpt-4o-mini",
         "embedding_model": "text-embedding-3-small",
         "embedding_dim": 1536,
+    },
+    "local-fastembed": {
+        "embedding_kind": "local-fastembed",
+        "embedding_model": "BAAI/bge-small-zh-v1.5",
+        "embedding_dim": 512,
+        "batch_size": 32,
     },
 }
 
