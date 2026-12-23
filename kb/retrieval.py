@@ -22,7 +22,7 @@ import numpy as np
 
 from .memory import MemoryStore
 from .ontology import Ontology
-from .rag import labels_for, rewrite_query, rerank_scores, score_relevance
+from .rag import judge_and_score, labels_for, rewrite_query, rerank_scores
 from .terms import TermsStore
 from .textutil import content_units, embed_tokens, keyword_terms
 from .util import truncate
@@ -441,16 +441,22 @@ class Retriever:
             strong_anchor = bool(hits and hits[0].score >= strong_rrf_score)
             if strong_anchor:
                 hits[0].relevance = "relevant"
-            evidence = [f"{h.doc_title}\n{h.text}" for h in hits[:corrective_top_n]]
+            rerank_evidence = [
+                f"{h.doc_title}\n{h.text}" for h in hits[:rerank_top_n]
+            ]
             try:
-                scores = score_relevance(self.provider, query, evidence)
+                judged, point_scores = judge_and_score(self.provider, query, rerank_evidence)
             except Exception as exc:  # noqa: BLE001 - evidence scoring is advisory
                 result.corrective = {
                     "enabled": True, "status": "score_failed", "error": type(exc).__name__,
                 }
-                scores = {}
-            if scores:
-                labels = labels_for([scores.get(i, 0.0) for i in range(1, len(evidence) + 1)])
+                judged, point_scores = {}, {}
+            combined_scores: dict[int, float] = {}
+            if judged or point_scores:
+                labels = [
+                    judged.get(index, "irrelevant")
+                    for index in range(1, corrective_top_n + 1)
+                ]
                 if strong_anchor and labels:
                     labels[0] = "relevant"
                 for index, hit in enumerate(hits[:corrective_top_n], 1):
@@ -484,12 +490,17 @@ class Retriever:
                             action = "rewrite_failed"
                     if not any(h.relevance == "relevant" for h in hits[:corrective_top_n]):
                         if rewritten and rewritten != query:
-                            evidence = [f"{h.doc_title}\n{h.text}" for h in hits[:corrective_top_n]]
+                            rerank_evidence = [
+                                f"{h.doc_title}\n{h.text}" for h in hits[:rerank_top_n]
+                            ]
                             try:
-                                scores = score_relevance(self.provider, rewritten, evidence)
-                                labels = labels_for(
-                                    [scores.get(i, 0.0) for i in range(1, len(evidence) + 1)]
+                                judged, point_scores = judge_and_score(
+                                    self.provider, rewritten, rerank_evidence
                                 )
+                                labels = [
+                                    judged.get(index, "irrelevant")
+                                    for index in range(1, corrective_top_n + 1)
+                                ]
                                 for index, hit in enumerate(hits[:corrective_top_n], 1):
                                     if not (
                                         index == 1 and strong_anchor
@@ -519,12 +530,15 @@ class Retriever:
                         "web_status": web_status,
                     }],
                 }
+                combined_scores = point_scores
             corrective_ms = (time.perf_counter() - started) * 1000
 
         do_rerank = bool(self.cfg.get("use_rerank", True)) if use_rerank is None else use_rerank
         do_rerank = do_rerank and not self.provider.is_mock
         rerank_ms = 0.0
-        if do_rerank and len(hits) > 1:
+        if do_rerank and len(hits) > 1 and combined_scores:
+            hits = self._apply_rerank_scores(hits, combined_scores, result=result)
+        elif do_rerank and len(hits) > 1:
             hits = self._llm_rerank(query, hits, result=result)
             rerank_ms = float(result.timings.get("rerank_ms", 0.0))
 
@@ -650,6 +664,15 @@ class Retriever:
         if result is not None:
             result.corrective["rerank_status"] = "ok"
             result.timings["rerank_ms"] = round((time.perf_counter() - started) * 1000, 1)
+
+        return self._apply_rerank_scores(hits, scores, result=result)
+
+    def _apply_rerank_scores(
+        self, hits: list[ChunkHit], scores: dict[int, float], *, result: RetrievalResult | None = None
+    ) -> list[ChunkHit]:
+        batch = hits[:max(1, int(self.cfg.get("rerank_top_n", 20)))]
+        if result is not None:
+            result.corrective["rerank_status"] = "ok"
 
         # A strong lexical/vector consensus at RRF rank one is not something a
         # single noisy pointwise response should overturn.

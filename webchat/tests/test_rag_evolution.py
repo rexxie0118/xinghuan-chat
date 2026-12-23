@@ -93,16 +93,11 @@ class RagEvolutionTest(unittest.TestCase):
             self.assertFalse(cfg["retrieval"]["use_corrective"])
 
     def test_relevant_evidence_is_reranked_pointwise(self):
-        provider = FakeProvider([
-            json.dumps({"labels": [
-                {"i": 1, "label": "irrelevant"},
-                {"i": 2, "label": "relevant"},
-                {"i": 3, "label": "marginal"},
-            ]}),
-            json.dumps({"scores": [
-                {"i": 1, "score": 1}, {"i": 2, "score": 9}, {"i": 3, "score": 5},
-            ]}),
-        ])
+        provider = FakeProvider([json.dumps({"items": [
+            {"i": 1, "label": "irrelevant", "score": 1},
+            {"i": 2, "label": "relevant", "score": 9},
+            {"i": 3, "label": "marginal", "score": 5},
+        ]})])
         retriever = make_retriever(provider, {"rerank_top_n": 20})
         result = retriever.search("target evidence")
         self.assertEqual(result.hits[0].doc_id, "d2")
@@ -113,9 +108,13 @@ class RagEvolutionTest(unittest.TestCase):
 
     def test_zero_relevant_falls_back_to_web_evidence(self):
         provider = FakeProvider([
-            json.dumps({"labels": [{"i": i, "label": "irrelevant"} for i in range(1, 4)]}),
+            json.dumps({"items": [
+                {"i": i, "label": "irrelevant", "score": 1} for i in range(1, 4)
+            ]}),
             " rewritten question ",
-            json.dumps({"labels": [{"i": i, "label": "irrelevant"} for i in range(1, 4)]}),
+            json.dumps({"items": [
+                {"i": i, "label": "irrelevant", "score": 1} for i in range(1, 4)
+            ]}),
         ])
         retriever = make_retriever(provider)
         retriever._web_fallback = lambda _query: (
@@ -129,25 +128,24 @@ class RagEvolutionTest(unittest.TestCase):
         self.assertEqual(result.corrective["rewritten_query"], "rewritten question")
 
     def test_strong_rrf_top1_survives_corrective_and_rerank_noise(self):
-        provider = FakeProvider([
-            json.dumps({"labels": [{"i": i, "label": "irrelevant"} for i in range(1, 4)]}),
-            json.dumps({"scores": [{"i": 1, "score": 2}, {"i": 2, "score": 9}, {"i": 3, "score": 9}]}),
-        ])
+        provider = FakeProvider([json.dumps({"items": [
+            {"i": 1, "label": "irrelevant", "score": 2},
+            {"i": 2, "label": "irrelevant", "score": 9},
+            {"i": 3, "label": "irrelevant", "score": 9},
+        ]})])
         retriever = make_retriever(provider)
         retriever.cfg["strong_rrf_score"] = 0.015
         result = retriever.search("strong evidence")
         self.assertEqual(result.hits[0].doc_id, "d1")
         self.assertEqual(result.corrective["action"], "none")
-        self.assertEqual(len(provider.chat.calls), 2)
+        self.assertEqual(len(provider.chat.calls), 1)
 
     def test_near_tied_rerank_scores_preserve_rrf_order(self):
-        provider = FakeProvider([
-            json.dumps({"labels": [
-                {"i": 1, "label": "relevant"}, {"i": 2, "label": "relevant"},
-                {"i": 3, "label": "irrelevant"},
-            ]}),
-            json.dumps({"scores": [{"i": 1, "score": 8}, {"i": 2, "score": 8.5}, {"i": 3, "score": 1}]}),
-        ])
+        provider = FakeProvider([json.dumps({"items": [
+            {"i": 1, "label": "relevant", "score": 8},
+            {"i": 2, "label": "relevant", "score": 8.5},
+            {"i": 3, "label": "irrelevant", "score": 1},
+        ]})])
         retriever = make_retriever(provider)
         retriever.cfg["strong_rrf_score"] = 0.5
         result = retriever.search("target evidence")

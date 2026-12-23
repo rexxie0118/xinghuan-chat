@@ -138,6 +138,54 @@ def rerank_scores(
     return out
 
 
+def judge_and_score(
+    provider: Any,
+    query: str,
+    items: Sequence[Any],
+    *,
+    max_chars: int = 280,
+    max_tokens: int = 1200,
+) -> tuple[dict[int, str], dict[int, float]]:
+    """One bounded pointwise call for both corrective labels and rerank scores.
+
+    Corrective resolution still happens before final ordering; combining the
+    wire calls prevents two sequential model round trips on every request.
+    """
+    if not items:
+        return {}, {}
+    listing = "\n\n".join(
+        f"[{index}] {truncate(str(item), max_chars)}" for index, item in enumerate(items, 1)
+    )
+    prompt = (
+        f"问题：{query}\n\n候选片段：\n{listing}\n\n"
+        "对每个片段：判断 label（relevant/marginal/irrelevant）并打相关性 score（0-10）。"
+        '只输出 JSON：{"items":[{"i":1,"label":"relevant","score":8}]}。'
+    )
+    raw = provider.chat.complete(
+        "你是检索证据判定和重排器，只输出 JSON。", prompt, json_mode=True, max_tokens=max_tokens
+    )
+    data = parse_json_object(raw)
+    values = data.get("items") or []
+    labels: dict[int, str] = {}
+    scores: dict[int, float] = {}
+    if not isinstance(values, list):
+        return labels, scores
+    for value in values:
+        if not isinstance(value, dict):
+            continue
+        try:
+            index = int(value.get("i") or value.get("index") or 0)
+            score = float(value.get("score"))
+        except (TypeError, ValueError):
+            continue
+        label = str(value.get("label") or "").strip().lower()
+        if 1 <= index <= len(items) and label in LABEL_SCORE:
+            labels[index] = label
+        if 1 <= index <= len(items):
+            scores[index] = max(0.0, min(score, 10.0))
+    return labels, scores
+
+
 def labels_for(indices: dict[int, float]) -> list[str]:
     values = indices.values() if isinstance(indices, dict) else indices
     return [
