@@ -39,6 +39,7 @@ from .mini_agent import MiniAgentRunner
 from .observability import AuditLog
 from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
 from .pi_handoff import build_handoff_brief
+from .route_tier import route_tier
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -200,6 +201,77 @@ class AgentRunner:
             user_id=str((user or {}).get("id") or ""),
             conversation_id=str((conversation or {}).get("id") or ""),
         )
+
+    def _route_tier(
+        self,
+        *,
+        question: str,
+        assembled_report: Any,
+        complexity: ComplexityResult | None,
+        mode: str,
+        user: dict[str, Any] | None,
+        conversation: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Evaluate the routing rule after assembly and persist its signals."""
+        if not getattr(self.settings, "signal_routing_enabled", True):
+            return None
+        decision = route_tier(question, assembled_report, complexity, mode)
+        if self.audit is not None:
+            self.audit.record(
+                event_type="tier_route",
+                component="signal_router",
+                action=decision["tier"],
+                status="ok",
+                metadata={
+                    "question_summary": self._summarize_question(question),
+                    "signals": decision["signals"],
+                    "override": decision["override"],
+                    "mode": mode,
+                    "rule_version": "v1",
+                },
+                user_id=str((user or {}).get("id") or ""),
+                conversation_id=str((conversation or {}).get("id") or ""),
+            )
+        return decision
+
+    @staticmethod
+    def _apply_rag_override(
+        result: AgentResult,
+        decision: dict[str, Any] | None,
+        mode: str,
+    ) -> AgentResult:
+        """Keep rag safe and make an execution-capability shortfall visible."""
+        if decision is None or decision.get("tier") != "direct":
+            return result
+        if not decision.get("override") or mode != "rag":
+            return result
+        signals = decision.get("signals") or {}
+        # A classifier fallback or disabled classifier is uncertainty, not an
+        # observed execution need; do not overwrite an ordinary direct answer
+        # when the cheap model is unavailable.
+        needs_execution = (
+            (
+                not signals.get("complexity")
+                and signals.get("complexity_source") not in {"fallback", "disabled"}
+            )
+            or signals.get("web_lookup_elevated")
+            or signals.get("execution_verb")
+        )
+        if not needs_execution:
+            return result
+        warning = "此问题需要执行能力，建议切换 Agent 模式"
+        result.warnings = _dedupe([warning, *result.warnings])
+        result.answer = f"{warning}\n\n{result.answer}".strip()
+        result.trace.append(
+            _step(
+                "模式覆盖",
+                warning,
+                kind="check",
+                data={"signals": signals, "override": True},
+            )
+        )
+        result.meta["tier_route"] = dict(decision)
+        return result
 
     def _summarize_question(self, question: str, limit: int = 100) -> str:
         """Audit needs a replayable label but not the complete user prompt."""
@@ -449,6 +521,19 @@ class AgentRunner:
         memories = context.source_items.get("user_memory", [])
         self._audit_context(context, user=user, conversation=conversation)
         context_meta = context.public()
+        tier_route = self._route_tier(
+            question=question,
+            assembled_report=context,
+            complexity=classification,
+            mode=mode,
+            user=user,
+            conversation=conversation,
+        )
+        if tier_route is not None:
+            status(
+                "路由判定",
+                f"信号路由 {tier_route['tier']}；mode 覆盖={tier_route['override']}",
+            )
         self._emit(
             "retrieval_end",
             {
@@ -829,6 +914,8 @@ class AgentRunner:
                 "context_assembler": context_meta,
             },
         )
+        local_result.meta["tier_route"] = dict(tier_route or {})
+        self._apply_rag_override(local_result, tier_route, mode)
         # 语义缓存（RAG P6）：只写 RAG 模式、有引用且全部为 KB 文档的成功回答
         semantic_cache_store(
             self.settings, question=question, kb=kb, result=local_result,
