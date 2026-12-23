@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -29,6 +30,12 @@ SYSTEM_PROMPT = """你是证据问答助手，回答必须完全基于给定的�
 4. 如果多个证据相互冲突，指出冲突并分别标注来源。
 5. 用中文回答，先给结论，再给依据；能用一两句说清就不要展开。
 6. 证据区分「KB文档」和「历史对话（会话记忆）」；不要把会话记忆说成知识库文档。"""
+
+
+STRICT_GROUNDING_SUFFIX = """
+
+这是接地校验后的重答：只使用证据区块中的事实，不要补充外部知识或推测。
+每个关键结论都要保留 [n] 引用；证据不足时明确说缺什么，而不是推测补齐。"""
 
 
 @dataclass
@@ -262,6 +269,136 @@ def synthesize(
     if provider is None or provider.is_mock:
         return _extractive(question, hits + history_hits, result, cfg)
 
+    if not _grounding_enabled():
+        return _llm_answer(
+            question,
+            result,
+            provider,
+            cfg,
+            history=history,
+            session_evidence=session_evidence,
+            hits=hits,
+            history_hits=history_hits,
+        )
+
+    started = time.perf_counter()
+    answer = _llm_answer(
+        question,
+        result,
+        provider,
+        cfg,
+        history=history,
+        session_evidence=session_evidence,
+        hits=hits,
+        history_hits=history_hits,
+    )
+    from webchat.grounding import (  # imported lazily: kb remains web-runtime independent
+        audit_db_path,
+        grounding_report,
+        judge_grounding,
+        record_grounding_check,
+        render_marked_sentences,
+    )
+
+    evidence = [hit.text for hit in list(result.hits) + list(history_hits)]
+    try:
+        supported = judge_grounding(
+            provider, answer.text, evidence, question=question
+        )
+        report = grounding_report(supported, marked=not all(supported) if supported else False)
+    except Exception as exc:  # noqa: BLE001 - grounding validation is soft
+        report = grounding_report([], status="failed")
+        report["failure_class"] = type(exc).__name__
+        supported = []
+
+    first_ratio = report.get("ratio")
+    if (
+        report.get("status") == "ok"
+        and first_ratio is not None
+        and first_ratio < 0.5
+        and hits
+    ):
+        retry = _llm_answer(
+            question,
+            result,
+            provider,
+            cfg,
+            history=history,
+            session_evidence=session_evidence,
+            hits=hits,
+            history_hits=history_hits,
+            strict=True,
+        )
+        try:
+            retry_supported = judge_grounding(
+                provider, retry.text, evidence, question=question
+            )
+            if retry_supported:
+                retry_report = grounding_report(
+                    retry_supported,
+                    marked=not all(retry_supported),
+                    regenerated=True,
+                    first_ratio=first_ratio,
+                )
+                if not all(retry_supported):
+                    retry.text = render_marked_sentences(retry.text, retry_supported)
+                answer = retry
+                report = retry_report
+            else:
+                # Validation failed after regeneration; the unvalidated retry is
+                # discarded and the already-measured original stays marked.
+                answer.text = render_marked_sentences(answer.text, supported)
+                report = grounding_report(
+                    supported,
+                    marked=not all(supported) if supported else False,
+                    status="failed",
+                    regenerated=True,
+                    first_ratio=first_ratio,
+                )
+                report["failure_class"] = "empty_grounding_response"
+        except Exception as exc:  # noqa: BLE001 - grounding validation is soft
+            answer.text = render_marked_sentences(answer.text, supported)
+            report = grounding_report(
+                supported,
+                marked=not all(supported) if supported else False,
+                status="failed",
+                regenerated=True,
+                first_ratio=first_ratio,
+            )
+            report["failure_class"] = type(exc).__name__
+    elif report.get("status") == "ok" and supported:
+        if not all(supported):
+            answer.text = render_marked_sentences(answer.text, supported)
+            report["marked"] = True
+
+    answer.context["grounding"] = report
+    record_grounding_check(
+        audit_db_path(config),
+        report,
+        duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+    )
+    return answer
+
+
+def _grounding_enabled() -> bool:
+    """Resolve the switch without importing webchat when it is disabled."""
+    from .rag import enabled
+
+    return enabled("WEBCHAT_RAG_GROUNDING", True)
+
+
+def _llm_answer(
+    question: str,
+    result: RetrievalResult,
+    provider: Any,
+    cfg: dict,
+    *,
+    history: Sequence[dict[str, str]] | None = None,
+    session_evidence: Sequence[dict[str, Any]] | None = None,
+    hits: Sequence[ChunkHit] | None = None,
+    history_hits: Sequence[ChunkHit] | None = None,
+    strict: bool = False,
+) -> Answer:
     max_context_tokens = int(cfg.get("max_context_tokens", 7000))
     prompt, citations = build_prompt(
         question,
@@ -275,9 +412,15 @@ def synthesize(
         "used_tokens": estimate_tokens(prompt),
         "truncated": "上下文已压缩" in prompt,
     }
+    if hits is None:
+        hits = [h for h in result.hits if h.score >= min_score][: int(cfg.get("max_hits", 8))]
+    if history_hits is None:
+        history_hits = []
     try:
         text = provider.chat.complete(
-            SYSTEM_PROMPT, prompt, max_tokens=int(cfg.get("max_tokens", 900))
+            SYSTEM_PROMPT + (STRICT_GROUNDING_SUFFIX if strict else ""),
+            prompt,
+            max_tokens=int(cfg.get("max_tokens", 900)),
         )
     except Exception as exc:  # noqa: BLE001 - 模型失败降级为抽取式
         fallback = _extractive(question, hits + history_hits, result, cfg)
