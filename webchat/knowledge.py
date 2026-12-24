@@ -578,7 +578,14 @@ def _has_query_overlap(query: str, hit: dict[str, Any]) -> bool:
     ).lower()
     if any(term in haystack for term in terms):
         return True
-    return str(hit.get("relevance") or "") == "relevant"
+    if str(hit.get("relevance") or "") == "relevant":
+        return True
+    # 强向量命中保留：语义检索的全部意义就是找到字面不重叠的相关内容。
+    # 阈值取 bge-small-zh 同域 top 分数的明显高位（实测同域 0.60+，跨域噪声 <0.45）。
+    try:
+        return float(hit.get("vector_score") or 0.0) >= 0.5
+    except (TypeError, ValueError):
+        return False
 
 
 def retrieve_multi(

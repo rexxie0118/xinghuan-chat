@@ -1,6 +1,10 @@
 {
   "provider": {
-    "kind": "mock"
+    "kind": "mock",
+    "embedding_kind": "local-fastembed",
+    "embedding_model": "BAAI/bge-small-zh-v1.5",
+    "embedding_dim": 512,
+    "batch_size": 32
   },
   "chunking": {
     "target_chars": 620,
@@ -21,7 +25,8 @@
     "memory_k": 0,
     "rrf_k": 60,
     "min_graph_weight": 0.35,
-    "use_rerank": false
+    "use_rerank": false,
+    "use_web_fallback": false
   },
   "answer": {
     "max_context_chars": 6000,

@@ -128,6 +128,12 @@ DOC_VERSION_SUFFIX_RE = re.compile(
 )
 HISTORY_QUERY_RE = re.compile(r"历史|旧版|之前|以前|对比|变化|旧制度|上一版|20\d{2}\s*年")
 POLICY_TITLE_RE = re.compile(r"制度|政策|规定|办法|规范")
+# 政策压制只在查询本身是政策语用时激活——个人维基/历史语料的《制度志》等标题
+# 会误触 POLICY_TITLE_RE，把语义检索的正确结果整组过滤掉。
+POLICY_QUERY_RE = re.compile(
+    r"最新|现行|有效|哪个版本|目前|现在|政策|制度|规定|办法|规范|流程|标准|通知|公告"
+    r"|报销|考勤|休假|请假|审批|权限|报销标准"
+)
 
 
 def effective_date(title: str, text: str, source_uri: str = "", meta_json: str = "") -> str:
@@ -184,7 +190,7 @@ def _is_history_query(query: str) -> bool:
 
 
 def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit"]:
-    if _is_history_query(query):
+    if _is_history_query(query) or not POLICY_QUERY_RE.search(query or ""):
         return hits
     family_versions: dict[str, dict[str, tuple[str, str]]] = {}
     for hit in hits:
