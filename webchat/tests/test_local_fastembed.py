@@ -102,6 +102,10 @@ class LocalFastembedProviderTest(unittest.TestCase):
         self.assertEqual(config["provider"]["embedding_kind"], "local-fastembed")
         self.assertEqual(config["provider"]["embedding_dim"], 512)
         self.assertNotIn("api_key", config["provider"])
+        # The embedding comparison keeps RRF deterministic and avoids optional
+        # LLM reranking; the answer/chat provider itself is unchanged.
+        self.assertFalse(config["retrieval"]["use_rerank"])
+        self.assertFalse(config["retrieval"]["use_corrective"])
 
 
 class EmbeddingHookAndBackfillTest(unittest.TestCase):

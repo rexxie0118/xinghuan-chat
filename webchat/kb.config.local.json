@@ -8,5 +8,9 @@
     "embedding_model": "BAAI/bge-small-zh-v1.5",
     "embedding_dim": 512,
     "batch_size": 32
+  },
+  "retrieval": {
+    "use_rerank": false,
+    "use_corrective": false
   }
 }
