@@ -1,6 +1,6 @@
 """Sentence-level grounding checks for generated RAG answers.
 
-The validator is advisory: a provider failure, malformed JSON, or an unusable
+The validator is advisory: an embedding failure or an unusable
 audit database never replaces the answer with an exception.  The caller receives
 an explicit report so the webchat result structure can expose the outcome while
 the audit ledger only stores counts and status.
@@ -16,21 +16,13 @@ from pathlib import Path
 from typing import Any, Sequence
 from uuid import uuid4
 
-from kb.rag import enabled, parse_json_object
+from kb.rag import enabled
 from kb.textutil import split_sentences
 from kb.util import truncate
 from webchat.observability import request_id_var, user_id_var
 
-GROUNDING_SYSTEM_PROMPT = """你是回答接地校验器，只输出 JSON。
-
-规则：
-1. 只根据证据判断每句是否由证据直接支撑。
-2. supported：事实可以逐字或近似地从证据推导。
-3. unsupported：推测、外部知识、超过证据范围的比较或结论。
-4. 证据编号在回答里只是来源提示；没有证据内容支撑时仍然判定 unsupported。
-5. 不要改写句子，不要解释。"""
-
-_MARK = "（推测）"
+_MARK = "（模型扩展）"
+_LEXICAL_MARK_THRESHOLD = 0.20
 _RENDER_SENTENCE_RE = re.compile(r"(?<=[。！？!?；;])")
 _INSERT = """
 INSERT INTO audit_events(id, request_id, user_id, conversation_id,
@@ -53,16 +45,19 @@ def judge_grounding(
     question: str = "",
     max_chars: int = 340,
     max_tokens: int = 900,
+    threshold: float = 0.45,
 ) -> list[bool]:
-    """Return a supported flag for each sentence in ``answer_text``.
+    """Return advisory support flags without another chat round-trip.
 
-    Missing indices are treated conservatively as unsupported.  No partial
-    answer is produced when the model response is malformed.
+    The generative answer is already the user-visible result.  We therefore
+    compares each sentence to the retrieved evidence directly (embedding cosine
+    when the runtime has an embedder; a lexical fallback otherwise). Unsupported
+    sentences are marked downstream, never deleted.
     """
     sentences = [sentence.strip() for sentence in split_sentences(answer_text) if sentence.strip()]
     if not sentences:
         return []
-    blocks: list[str] = []
+    documents: list[str] = []
     for index, item in enumerate(evidence, 1):
         if isinstance(item, dict):
             text = (
@@ -74,38 +69,69 @@ def judge_grounding(
             )
         else:
             text = str(item)
-        blocks.append(f"[{index}] {truncate(text, max_chars)}")
-    listing = "\n".join(f"{index}. {sentence}" for index, sentence in enumerate(sentences, 1))
-    prompt = (
-        f"问题：{question}\n\n回答句子：\n{listing}\n\n证据：\n{chr(10).join(blocks)}\n\n"
-        '逐句判断。只输出 JSON：'
-        '{"sentences":[{"i":1,"label":"supported"}]}。'
-    )
-    raw = provider.chat.complete(
-        GROUNDING_SYSTEM_PROMPT,
-        prompt,
-        json_mode=True,
-        max_tokens=max_tokens,
-    )
-    data = parse_json_object(raw)
-    values = data.get("sentences") or data.get("items") or []
-    if not isinstance(values, list):
-        raise ValueError("grounding response is not a list")
-    labels: dict[int, str] = {}
-    for value in values:
-        if not isinstance(value, dict):
-            continue
-        try:
-            index = int(value.get("i") or value.get("index") or 0)
-        except (TypeError, ValueError):
-            continue
-        if 1 <= index <= len(sentences):
-            labels[index] = str(value.get("label") or "").strip().lower()
-    return [labels.get(index) == "supported" for index in range(1, len(sentences) + 1)]
+        documents.append(truncate(text, max_chars))
+    del question, max_tokens  # kept for API compatibility; no model call is made
+    try:
+        limit = min(1.0, max(0.0, float(threshold)))
+    except (TypeError, ValueError):
+        limit = 0.45
+
+    semantic_scores = _semantic_scores(provider, sentences, documents)
+    if semantic_scores is not None:
+        return [score >= limit for score in semantic_scores]
+    lexical_limit = max(_LEXICAL_MARK_THRESHOLD, min(0.35, limit / 2))
+    return [
+        max(
+            _lexical_similarity(sentence, document)
+            for document in documents
+        ) >= lexical_limit
+        for sentence in sentences
+    ]
+
+
+def _semantic_scores(
+    provider: Any, sentences: Sequence[str], evidence: Sequence[str]
+) -> list[float] | None:
+    """Return best evidence cosine per sentence, or None when unavailable."""
+    embedder = getattr(provider, "embedder", None)
+    embed = getattr(embedder, "embed", None)
+    if not callable(embed) or not evidence:
+        return None
+    try:
+        import numpy as np
+
+        vectors = np.asarray(embed(list(sentences) + list(evidence)), dtype=float)
+        if vectors.ndim != 2 or len(vectors) != len(sentences) + len(evidence):
+            return None
+        vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+        answer_vectors = vectors[: len(sentences)]
+        evidence_vectors = vectors[len(sentences) :]
+        similarities = answer_vectors @ evidence_vectors.T
+        return [float(row.max()) for row in similarities]
+    except Exception:  # noqa: BLE001 - soft validation falls back to lexical
+        return None
+
+
+def _lexical_similarity(left: str, right: str) -> float:
+    """A conservative overlap score used only when embeddings are unavailable."""
+    def units(text: str) -> tuple[set[str], set[str]]:
+        clean = re.sub(r"\[[0-9,，\s]+\]|\s+", "", text or "")
+        unigrams = set(clean)
+        bigrams = {clean[i : i + 2] for i in range(len(clean) - 1)}
+        return unigrams, bigrams
+
+    left_uni, left_bi = units(left)
+    right_uni, right_bi = units(right)
+    if not left_uni or not right_uni:
+        return 0.0
+    uni = len(left_uni & right_uni) / len(left_uni | right_uni)
+    bi_denom = len(left_bi | right_bi)
+    bi = len(left_bi & right_bi) / bi_denom if bi_denom else 0.0
+    return 0.4 * uni + 0.6 * bi
 
 
 def render_marked_sentences(answer_text: str, supported: Sequence[bool]) -> str:
-    """Append the speculation marker to every unsupported sentence."""
+    """Append the extension marker to every unsupported sentence."""
     flags = list(supported)
     rendered_lines: list[str] = []
     for raw_line in (answer_text or "").splitlines():
@@ -136,8 +162,7 @@ def grounding_report(
     *,
     status: str = "ok",
     marked: bool = False,
-    regenerated: bool = False,
-    first_ratio: float | None = None,
+    threshold: float | None = None,
 ) -> dict[str, Any]:
     flags = [bool(value) for value in supported]
     sentence_count = len(flags)
@@ -150,10 +175,12 @@ def grounding_report(
         "supported_count": supported_count,
         "ratio": round(ratio, 3),
         "marked": bool(marked),
-        "regenerated": bool(regenerated),
+        "unsupported_indexes": [
+            index for index, value in enumerate(flags, 1) if not value
+        ],
     }
-    if first_ratio is not None:
-        report["first_ratio"] = round(float(first_ratio), 3)
+    if threshold is not None:
+        report["threshold"] = round(float(threshold), 3)
     return report
 
 

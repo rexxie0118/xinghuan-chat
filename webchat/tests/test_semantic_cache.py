@@ -176,7 +176,7 @@ class SemanticCacheRunnerTest(unittest.TestCase):
         self.assertEqual(result.meta.get("answer_mode"), "llm")
         rows = self.cache_rows()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], sc.normalize_query(QUESTION))  # query_norm
+        self.assertEqual(rows[0][0], sc.cache_query(QUESTION))      # versioned query key
         self.assertEqual(rows[0][1], "common")                      # kb_id
         self.assertEqual(rows[0][2], kb.answer_text)                # answer
         self.assertIn("北极星", rows[0][3])                          # citations_json

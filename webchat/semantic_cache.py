@@ -12,8 +12,8 @@ RAG 模式在检索前先查 ``query_cache``：命中（相似问题已有答案
   3. 向量语义匹配：等真实 embedding 上线后启用——``semantic_cache_lookup``
      预留 ``query_vector`` 接口（``_vector_candidates`` 目前恒为空）。
 
-存储：``query_cache(query_norm, kb_id, answer, citations_json, model,
-created_at, hit_count)``，DDL 在本模块内惰性创建（SQLite）。PostgreSQL
+存储：``query_cache(query_norm, kb_id, ...)``，其中 ``query_norm`` 是
+``cache_query()`` 产出的“归一化问句 + answer_version”版本化键；DDL 在本模块内惰性创建（SQLite）。PostgreSQL
 不做运行时 DDL（运行时角色无 DDL 权限），表由 owner 预建：
 
     CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -70,6 +70,9 @@ TTL_ENV = "WEBCHAT_SEMANTIC_CACHE_TTL_DAYS"
 DEFAULT_ENABLED = True
 DEFAULT_THRESHOLD = 0.92
 DEFAULT_TTL_DAYS = 7.0
+# Composed answers changed in the answer-composition revision.  Bumping this
+# version changes every cache key, so legacy fragment answers cannot be hit.
+ANSWER_VERSION = "v2"
 
 # 单条缓存的引用 JSON 上限（正常 ~2KB；防御性拒绝超长异常值）
 MAX_CITATIONS_JSON = 65536
@@ -174,6 +177,11 @@ def ttl_days() -> float:
 def normalize_query(text: str) -> str:
     """去空白/标点/大小写：只保留字母数字与 CJK，用于匹配键。"""
     return _STRIP_RE.sub("", text or "").casefold()
+
+
+def cache_query(text: str) -> str:
+    """Cache key scoped by answer format so old answers cannot be replayed."""
+    return f"{normalize_query(text)}::answer-{ANSWER_VERSION}"
 
 
 def _trigrams(text: str) -> set[str]:
@@ -339,7 +347,7 @@ def _age_seconds(created_at: str) -> float:
 def _lookup_row(
     settings: Any, *, question: str, kb_id: str, query_vector: list[float] | None = None
 ) -> dict[str, Any] | None:
-    query_norm = normalize_query(question)
+    query_norm = cache_query(question)
     if not query_norm:
         return None
     cutoff = iso(utcnow() - timedelta(days=ttl_days()))
@@ -517,7 +525,7 @@ def semantic_cache_store(
     kb_id, _kb_name = _kb_identity(kb)
     if not kb_id:
         return False
-    query_norm = normalize_query(question)
+    query_norm = cache_query(question)
     if not query_norm:
         return False
     citations_json = json.dumps(

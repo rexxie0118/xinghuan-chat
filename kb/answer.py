@@ -21,21 +21,18 @@ from .util import truncate
 
 CITE_RE = re.compile(r"\[(\d+(?:\s*[,，]\s*\d+)*)\]")
 
-SYSTEM_PROMPT = """你是证据问答助手，回答必须完全基于给定的“证据”区块。
+SYSTEM_PROMPT = """你是证据问答助手，基于“证据”区块写出面向用户的完整回答。
 
 规则：
-1. 只使用证据中的信息，不补充外部知识；证据不足时直接说明缺什么。
-2. 每个关键结论后用方括号编号标注来源，例如 [1] 或 [2,3]。
-3. 编号只能来自证据区块，严禁编造。
-4. 如果多个证据相互冲突，指出冲突并分别标注来源。
-5. 用中文回答，先给结论，再给依据；能用一两句说清就不要展开。
+1. 用 3 到 6 个完整中文句子组句回答；先给直接结论，再补充过程、原因或关键影响。
+2. 每个来自证据的关键结论都要在句尾内联标注来源，例如 [1] 或 [2,3]；编号只能来自证据区块。
+3. 不要输出来源清单或复述编号含义；不要只堆砌片段，句子之间要有连贯逻辑。
+4. 只使用证据中的事实，不补充外部知识或推测。问题明确要求但证据没有覆盖的部分，单独说明“知识库未覆盖：……”。
+5. 如果多个证据相互冲突，指出冲突并分别标注来源。
 6. 证据区分「KB文档」和「历史对话（会话记忆）」；不要把会话记忆说成知识库文档。"""
 
 
-STRICT_GROUNDING_SUFFIX = """
-
-这是接地校验后的重答：只使用证据区块中的事实，不要补充外部知识或推测。
-每个关键结论都要保留 [n] 引用；证据不足时明确说缺什么，而不是推测补齐。"""
+ANSWER_VERSION = "v2"
 
 
 @dataclass
@@ -194,8 +191,10 @@ def build_prompt(
     *,
     max_tokens: int | None = None,
     session_evidence: Sequence[dict[str, Any]] | None = None,
+    max_hits: int | None = None,
 ) -> tuple[str, list[Citation]]:
-    all_hits = list(result.hits) + session_hits(session_evidence)
+    all_hits = list(result.hits[:max_hits] if max_hits else result.hits)
+    all_hits += session_hits(session_evidence)
     blocks, citations = _evidence_blocks(all_hits)
     parts = [f"问题：{question}"]
     history_text = _history_block(history)
@@ -306,76 +305,43 @@ def synthesize(
         render_marked_sentences,
     )
 
-    evidence = [hit.text for hit in list(result.hits) + list(history_hits)]
+    evidence = [hit.text for hit in hits + history_hits]
+    threshold = grounding_threshold(cfg)
     try:
         supported = judge_grounding(
-            provider, answer.text, evidence, question=question
+            provider,
+            answer.text,
+            evidence,
+            question=question,
+            threshold=threshold,
+            max_chars=1200,
         )
-        report = grounding_report(supported, marked=not all(supported) if supported else False)
+        report = grounding_report(
+            supported,
+            marked=not all(supported) if supported else False,
+            threshold=threshold,
+        )
     except Exception as exc:  # noqa: BLE001 - grounding validation is soft
         report = grounding_report([], status="failed")
         report["failure_class"] = type(exc).__name__
         supported = []
 
-    first_ratio = report.get("ratio")
-    if (
-        report.get("status") == "ok"
-        and first_ratio is not None
-        and first_ratio < 0.5
-        and hits
-    ):
-        retry = _llm_answer(
-            question,
-            result,
-            provider,
-            cfg,
-            history=history,
-            session_evidence=session_evidence,
-            hits=hits,
-            history_hits=history_hits,
-            strict=True,
-        )
-        try:
-            retry_supported = judge_grounding(
-                provider, retry.text, evidence, question=question
-            )
-            if retry_supported:
-                retry_report = grounding_report(
-                    retry_supported,
-                    marked=not all(retry_supported),
-                    regenerated=True,
-                    first_ratio=first_ratio,
-                )
-                if not all(retry_supported):
-                    retry.text = render_marked_sentences(retry.text, retry_supported)
-                answer = retry
-                report = retry_report
-            else:
-                # Validation failed after regeneration; the unvalidated retry is
-                # discarded and the already-measured original stays marked.
-                answer.text = render_marked_sentences(answer.text, supported)
-                report = grounding_report(
-                    supported,
-                    marked=not all(supported) if supported else False,
-                    status="failed",
-                    regenerated=True,
-                    first_ratio=first_ratio,
-                )
-                report["failure_class"] = "empty_grounding_response"
-        except Exception as exc:  # noqa: BLE001 - grounding validation is soft
-            answer.text = render_marked_sentences(answer.text, supported)
-            report = grounding_report(
-                supported,
-                marked=not all(supported) if supported else False,
-                status="failed",
-                regenerated=True,
-                first_ratio=first_ratio,
-            )
-            report["failure_class"] = type(exc).__name__
-    elif report.get("status") == "ok" and supported:
+    if report.get("status") == "ok" and supported:
         if not all(supported):
             answer.text = render_marked_sentences(answer.text, supported)
             report["marked"] = True
+        if not any(supported) and hits:
+            # Treat a wholly unsupported reply as one unsupported independent
+            # claim.  Partial extensions stay visible and explicitly marked.
+            fallback = _extractive(question, hits + history_hits, result, cfg)
+            fallback.warnings.append("生成回答没有证据支撑，已降级为抽取式回答")
+            fallback.context["grounding"] = report
+            record_grounding_check(
+                audit_db_path(config),
+                report,
+                duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+            )
+            return fallback
 
     answer.context["grounding"] = report
     record_grounding_check(
@@ -393,6 +359,15 @@ def _grounding_enabled() -> bool:
     return enabled("WEBCHAT_RAG_GROUNDING", True)
 
 
+def grounding_threshold(cfg: dict) -> float:
+    """Resolve the advisory semantic-support threshold."""
+    try:
+        value = float(cfg.get("grounding_threshold", 0.45))
+    except (TypeError, ValueError):
+        return 0.45
+    return min(1.0, max(0.0, value))
+
+
 def _llm_answer(
     question: str,
     result: RetrievalResult,
@@ -403,8 +378,8 @@ def _llm_answer(
     session_evidence: Sequence[dict[str, Any]] | None = None,
     hits: Sequence[ChunkHit] | None = None,
     history_hits: Sequence[ChunkHit] | None = None,
-    strict: bool = False,
 ) -> Answer:
+    min_score = float(cfg.get("min_score", 0.005))
     max_context_tokens = int(cfg.get("max_context_tokens", 7000))
     prompt, citations = build_prompt(
         question,
@@ -412,6 +387,7 @@ def _llm_answer(
         history=history,
         max_tokens=max_context_tokens,
         session_evidence=session_evidence,
+        max_hits=int(cfg.get("max_hits", 6)),
     )
     context_info = {
         "max_tokens": max_context_tokens,
@@ -424,7 +400,7 @@ def _llm_answer(
         history_hits = []
     try:
         text = provider.chat.complete(
-            SYSTEM_PROMPT + (STRICT_GROUNDING_SUFFIX if strict else ""),
+            SYSTEM_PROMPT,
             prompt,
             max_tokens=int(cfg.get("max_tokens", 900)),
         )
