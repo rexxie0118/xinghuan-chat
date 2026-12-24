@@ -66,9 +66,10 @@ def test_unknown_terms_uses_retrieval_scores_without_corpus_scan() -> None:
     assert retriever._unknown_terms("统一登录服务") == ["统", "登", "录", "服", "务"]
 
 
-def test_knowledge_service_reuses_and_rebinds_one_thread_retriever() -> None:
+def test_knowledge_service_pool_reuses_and_rebinds_retriever() -> None:
     service = KnowledgeService.__new__(KnowledgeService)
-    service._retriever_local = __import__("threading").local()
+    service._retriever_pool = []
+    service._retriever_pool_lock = __import__("threading").Lock()
     service.cfg = {}
     service.provider = object()
     service._config_k = lambda k=None: 6
@@ -92,4 +93,4 @@ def test_knowledge_service_reuses_and_rebinds_one_thread_retriever() -> None:
         service.retrieve("second question")
 
     assert factory.call_count == 1
-    assert fake.bind_calls == 1
+    assert fake.bind_calls == 2

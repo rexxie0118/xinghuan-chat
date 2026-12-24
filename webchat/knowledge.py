@@ -67,7 +67,8 @@ class KnowledgeService:
         self.knowledge_dir = (settings.root / info.directory).resolve()
         self.kb_path = settings.data_dir / f"kb_{info.id}.sqlite3"
         self._lock = threading.Lock()
-        self._retriever_local = threading.local()
+        self._retriever_pool: list[Retriever] = []
+        self._retriever_pool_lock = threading.Lock()
         self.warning: str | None = None
         self.corpus: dict[str, Any] = {}
         self.cfg = load_config(
@@ -205,13 +206,12 @@ class KnowledgeService:
 
     def retrieve(self, question: str, *, k: int | None = None) -> dict[str, Any]:
         conn = self._connection()
+        with self._retriever_pool_lock:
+            retriever = self._retriever_pool.pop() if self._retriever_pool else None
+        if retriever is None:
+            retriever = Retriever(conn, self.cfg, self.provider)
         try:
-            retriever = getattr(self._retriever_local, "retriever", None)
-            if retriever is None:
-                retriever = Retriever(conn, self.cfg, self.provider)
-                self._retriever_local.retriever = retriever
-            else:
-                retriever.bind(conn)
+            retriever.bind(conn)
             result = retriever.search(question, k=self._config_k(k))
             graph = self._graph_for_result(conn, result)
             payload = result.to_dict()
@@ -230,6 +230,8 @@ class KnowledgeService:
             }
             return payload
         finally:
+            with self._retriever_pool_lock:
+                self._retriever_pool.append(retriever)
             conn.close()
 
 

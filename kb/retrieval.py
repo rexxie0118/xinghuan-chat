@@ -240,6 +240,7 @@ class Retriever:
         self.terms = TermsStore(conn, config)
         self._vector_top_score = 0.0
         self._fts_top_score = 0.0
+        self._vector_model_mismatch = False
 
     def bind(self, conn) -> None:
         """Point a cached retriever at the caller's connection.
@@ -254,10 +255,13 @@ class Retriever:
         self.terms.conn = conn
         self._vector_top_score = 0.0
         self._fts_top_score = 0.0
+        self._vector_model_mismatch = False
 
     # ------------------------------------------------------------ 三路召回
 
     def _vector_search(self, query: str, k: int) -> list[tuple[str, float]]:
+        if self._vector_model_mismatch:
+            return []
         if getattr(self.conn, "is_postgres", False):
             q = self.provider.embedder.embed([query])
             if q.size == 0:
@@ -659,6 +663,9 @@ class Retriever:
             "SELECT DISTINCT model FROM vectors WHERE owner_kind=?", (KIND_CHUNK,)
         ).fetchall()
         models = {r["model"] for r in rows}
+        self._vector_model_mismatch = bool(
+            models and self.provider.embedding_model not in models
+        )
         if models and self.provider.embedding_model not in models:
             result.warnings.append(
                 "已存向量模型（%s）与当前 provider（%s）不一致，向量检索会被跳过；"
