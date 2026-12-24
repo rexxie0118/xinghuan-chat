@@ -63,6 +63,7 @@ class ChunkHit:
             "heading_path": self.heading_path,
             "text": self.text,
             "score": round(self.score, 5),
+            "vector_score": round(float(self.vector_score or 0.0), 5),
             "ranks": {
                 "vector": self.vector_rank,
                 "fts": self.fts_rank,

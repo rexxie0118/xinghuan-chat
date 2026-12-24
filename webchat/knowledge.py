@@ -668,9 +668,19 @@ def retrieve_multi(
         if _has_query_overlap(query, group["hit"])
     ]
     filtered_hits = len(grouped) - len(relevance_groups)
+
+    def _blend(group: dict[str, Any]) -> float:
+        # RRF 主导库内排序；向量分作为跨库平手裁决——否则无关库的本地第 1 名
+        # 会与真正相关库的第 1 名并列，再按 kb_id 字母序反而排在前面。
+        try:
+            vector_boost = min(float(group["hit"].get("vector_score") or 0.0), 1.0)
+        except (TypeError, ValueError):
+            vector_boost = 0.0
+        return -(group["score"] + 0.02 * vector_boost)
+
     ordered = sorted(
         relevance_groups,
-        key=lambda group: (-group["score"], group["hit"].get("kb_id", ""), group["hit"].get("chunk_id", "")),
+        key=_blend,
     )[:final_k]
     hits: list[dict[str, Any]] = []
     for rank, group in enumerate(ordered, 1):
