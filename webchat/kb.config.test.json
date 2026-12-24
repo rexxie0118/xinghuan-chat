@@ -10,5 +10,8 @@
   },
   "answer": {
     "extractive_floor_ratio": 0.6
+  },
+  "extraction": {
+    "enabled": true
   }
 }
