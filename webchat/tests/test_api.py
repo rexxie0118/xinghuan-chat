@@ -512,12 +512,12 @@ class ApiTest(unittest.TestCase):
     def test_all_kb_mode_hits_personal_and_labels_cross_library_citations(self):
         with TestClient(self.app) as admin:
             self.login(admin, "admin", "admin1234")
-            filename = "春秋战国测试.md"
+            filename = "独有春秋战国测试.md"
             body = (
-                "# 春秋战国时期有哪些重要变革\n\n"
-                "春秋战国时期有哪些重要变革？铁器与牛耕推广，井田制瓦解。\n\n"
-                "# 春秋战国有哪些霸主\n\n"
-                "春秋战国有哪些霸主？齐桓公和晋文公是春秋战国霸主。\n"
+                "# 独有春秋变革测试 ZXQA\n\n"
+                "独有春秋变革测试 ZXQA？铁器与牛耕推广，井田制瓦解。\n\n"
+                "# 独有春秋霸主测试 ZXQB\n\n"
+                "独有春秋霸主测试 ZXQB？齐桓公和晋文公是春秋战国霸主。\n"
             )
             uploaded = admin.post(
                 "/api/kb/documents?kb=personal",
@@ -534,8 +534,8 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(conv["kb_id"], "all")
             try:
                 for question, expected in (
-                    ("春秋战国时期有哪些重要变革？", "铁器与牛耕推广"),
-                    ("春秋战国有哪些霸主？", "齐桓公和晋文公"),
+                    ("独有春秋变革测试 ZXQA？", "铁器与牛耕推广"),
+                    ("独有春秋霸主测试 ZXQB？", "齐桓公和晋文公"),
                 ):
                     resp = admin.post(
                         f"/api/conversations/{conv['id']}/messages",
