@@ -1,9 +1,9 @@
 {
   "provider": {
-    "kind": "mock",
+    "kind": "openai-compatible",
     "base_url": "https://api.deepseek.com/v1",
     "api_key_env": "DEEPSEEK_API_KEY",
-    "chat_model": "",
+    "chat_model": "deepseek-flash",
     "embedding_kind": "local-fastembed",
     "embedding_model": "BAAI/bge-small-zh-v1.5",
     "embedding_dim": 512,
@@ -17,5 +17,8 @@
   "answer": {
     "extractive_floor_ratio": 0.6,
     "grounding_threshold": 0.45
+  },
+  "extraction": {
+    "enabled": false
   }
 }
