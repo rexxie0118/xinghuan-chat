@@ -702,7 +702,11 @@ class AgentRunner:
             if external is not None:
                 return self._label_complexity(external, classification)
 
-        if (mode == "agent" or live) and imported_agent is None:
+        # live（联网连接器）只表示"允许 agent 链"，不再无条件进入：
+        # 信号路由判 direct（有证据+简单问题）时仍走 RAG 快路径，
+        # 只有 agent 类问题（联网/执行/复杂）才进 mini→pi 链。
+        _tier_decision = (tier_route or {}).get("tier")
+        if (mode == "agent" or (live and _tier_decision != "direct")) and imported_agent is None:
             self._check_cancel(cancel_token)
             if getattr(self.settings, "pi_agent_route_mode", "escalation") == "direct":
                 pi_result = self._run_pi_agent(
@@ -805,7 +809,10 @@ class AgentRunner:
             and not kb.provider.is_mock
             and (
                 answer_dict.get("mode") == "no-answer"
-                or REFUSAL_RE.search(answer_dict.get("answer") or "")
+                or (
+                    REFUSAL_RE.search(answer_dict.get("answer") or "")
+                    and not answer_dict.get("citations")
+                )
             )
         ):
             status("切换通用回答", "知识库证据不足，使用模型通用知识")
