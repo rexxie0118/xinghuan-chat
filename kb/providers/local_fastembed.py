@@ -7,6 +7,7 @@ BAAI/bge-small-zh-v1.5 运行在 ONNX Runtime/CPU 上；模型进程内懒加载
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from typing import Any, Sequence
 
 import numpy as np
@@ -19,6 +20,9 @@ DEFAULT_BATCH_SIZE = 32
 
 _MODEL_CACHE: dict[tuple[str, str | None, int | None], Any] = {}
 _MODEL_LOCK = threading.Lock()
+_QUERY_CACHE: "OrderedDict[tuple[str, str | None, int | None, str], Any]" = OrderedDict()
+_QUERY_CACHE_LOCK = threading.Lock()
+_QUERY_CACHE_MAX = 128
 
 
 def _load_model(model: str, cache_dir: str | None, threads: int | None) -> Any:
@@ -46,7 +50,7 @@ class LocalFastembedEmbedder:
         self.cache_dir = cache_dir
         self.threads = threads
         self._model: Any | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def dim(self) -> int:
@@ -67,16 +71,37 @@ class LocalFastembedEmbedder:
         values = list(texts)
         if not values:
             return np.zeros((0, self._dim), dtype=np.float32)
-        output = np.asarray(
-            list(self._model_instance().embed(values, batch_size=self.batch_size)),
-            dtype=np.float32,
+        # Retrieval embeds one query; document batches can be large and must
+        # not evict the small process-wide query working set.
+        cache_key = (
+            (self.model, self.cache_dir, self.threads, values[0])
+            if len(values) == 1
+            else None
         )
-        if output.shape[0] != len(values):
-            raise RuntimeError(
-                f"fastembed 返回行数不匹配：期望 {len(values)}，实际 {output.shape[0]}"
+        with self._lock:
+            if cache_key is not None:
+                with _QUERY_CACHE_LOCK:
+                    cached = _QUERY_CACHE.get(cache_key)
+                    if cached is not None:
+                        _QUERY_CACHE.move_to_end(cache_key)
+                        return cached.copy()
+            output = np.asarray(
+                list(self._model_instance().embed(values, batch_size=self.batch_size)),
+                dtype=np.float32,
             )
-        if output.shape[1] != self._dim:
-            raise RuntimeError(
-                f"fastembed 返回维度不匹配：期望 {self._dim}，实际 {output.shape[1]}"
-            )
-        return l2_normalize(output)
+            if output.shape[0] != len(values):
+                raise RuntimeError(
+                    f"fastembed 返回行数不匹配：期望 {len(values)}，实际 {output.shape[0]}"
+                )
+            if output.shape[1] != self._dim:
+                raise RuntimeError(
+                    f"fastembed 返回维度不匹配：期望 {self._dim}，实际 {output.shape[1]}"
+                )
+            output = l2_normalize(output)
+            if cache_key is not None:
+                with _QUERY_CACHE_LOCK:
+                    _QUERY_CACHE[cache_key] = output.copy()
+                    _QUERY_CACHE.move_to_end(cache_key)
+                    while len(_QUERY_CACHE) > _QUERY_CACHE_MAX:
+                        _QUERY_CACHE.popitem(last=False)
+            return output
