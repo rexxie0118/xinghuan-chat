@@ -128,7 +128,17 @@ DOC_VERSION_SUFFIX_RE = re.compile(
     re.I,
 )
 HISTORY_QUERY_RE = re.compile(r"历史|旧版|之前|以前|对比|变化|旧制度|上一版|20\d{2}\s*年")
-POLICY_TITLE_RE = re.compile(r"制度|政策|规定|办法|规范")
+POLICY_TITLE_RE = re.compile(r"(?:制度|政策|规定|办法|规范)$")
+DEGENERATE_FAMILY_RE = re.compile(r"[-—=*_#.]{2,}")
+
+
+def _is_policy_title(title: str) -> bool:
+    """政策文档判定：doc_family（去版本后缀）以政策词结尾。
+
+    "考勤制度"、"报销规定" 是政策；"…商鞅变法：制度与纪年"、"春秋战国史话·制度志"
+    这类正文标题只是恰好含有政策词，不能触发政策压制。"""
+    return bool(POLICY_TITLE_RE.search((doc_family(title) or "").strip()))
+
 
 
 def effective_date(title: str, text: str, source_uri: str = "", meta_json: str = "") -> str:
@@ -191,6 +201,10 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
     family_titles: dict[str, set[str]] = {}
     for hit in hits:
         key = _version_key(hit)
+        # 退化标题（frontmatter 解析残留的 "---" 等）共享同一 doc_family，
+        # 会把几十篇无关文档合成一个假版本家族，版本压制时随机清空候选。
+        if not (hit.doc_family or "").strip() or DEGENERATE_FAMILY_RE.fullmatch(hit.doc_family):
+            continue
         if key[0] or key[1]:
             family_versions.setdefault(hit.doc_family, {})[hit.doc_id] = key
             family_titles.setdefault(hit.doc_family, set()).add(hit.doc_title or "")
@@ -202,7 +216,7 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
         family
         for family, versions in family_versions.items()
         if len(versions) > 1
-        and any(POLICY_TITLE_RE.search(title) for title in family_titles.get(family, ()))
+        and any(_is_policy_title(title) for title in family_titles.get(family, ()))
     }
     for family, versions in family_versions.items():
         if len(versions) > 1:
@@ -218,7 +232,7 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
     terms = [term for term in keyword_terms(query, min_len=2, limit=8) if len(term) >= 2]
     policy_docs = [
         hit for hit in hits
-        if hit.effective_date and POLICY_TITLE_RE.search(hit.doc_title)
+        if hit.effective_date and _is_policy_title(hit.doc_title)
     ]
     matching_policy = [
         hit for hit in policy_docs
