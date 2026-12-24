@@ -242,7 +242,7 @@ def run_track(
     repo_root: Path = REPO_ROOT,
     workroot: Path | None = None,
     keep: bool = False,
-    test_timeout: float = 900.0,
+    test_timeout: float = 2400.0,
     base: str = "HEAD",
     reflect_llm: Any = None,
 ) -> TrackResult:
@@ -445,7 +445,7 @@ def main() -> None:
         default=float(os.getenv("WEBCHAT_DEEPSEEK_MIN_BALANCE_CNY", "2.0")),
         help="DeepSeek 自主任务最低余额；低于该值直接拒绝启动",
     )
-    run_p.add_argument("--total-timeout", type=float, default=900.0)
+    run_p.add_argument("--total-timeout", type=float, default=2400.0)
     run_p.add_argument("--keep", action="store_true", help="失败/成功后都保留 worktree 目录供检查")
     run_p.add_argument("--base", default="HEAD", help="分支基点（默认当前 HEAD）")
     run_p.add_argument("--dir", default="", help="workroot 覆盖")
@@ -689,7 +689,7 @@ class PiImplementerBackend:
         sleep=time.sleep,
         user_id: str = "selfiter",
         max_total_tokens: int = 120000,
-        total_timeout: float = 900.0,
+        total_timeout: float = 2400.0,
         output_reserve_tokens: int = 4000,
         restart_attempts: int = 3,
         restart_backoff_seconds: float = 0.5,
