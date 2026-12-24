@@ -25,7 +25,7 @@ from .graph_summary import load_community_summaries
 from .ontology import Ontology
 from .rag import judge_and_score, labels_for, rewrite_query, rerank_scores
 from .terms import TermsStore
-from .textutil import content_units, embed_tokens, keyword_terms
+from .textutil import content_units, keyword_terms
 from .util import truncate
 from .vectors import KIND_CHUNK, load_matrix
 
@@ -91,6 +91,8 @@ class RetrievalResult:
     coverage: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
+    vector_top_score: float = 0.0
+    fts_top_score: float = 0.0
     corrective: dict[str, Any] = field(default_factory=dict)
     web_evidence: list[dict[str, Any]] = field(default_factory=list)
     community_summaries: list[dict[str, Any]] = field(default_factory=list)
@@ -236,11 +238,30 @@ class Retriever:
         self.ontology = Ontology(conn)
         self.memory = MemoryStore(conn, config, provider)
         self.terms = TermsStore(conn, config)
-        self._vocab: set[str] | None = None
+        self._vector_top_score = 0.0
+        self._fts_top_score = 0.0
+        self._vector_model_mismatch = False
+
+    def bind(self, conn) -> None:
+        """Point a cached retriever at the caller's connection.
+
+        The service opens one read-only connection per request.  Rebinding the
+        retriever and its stores keeps their small setup cost cached without
+        sharing a connection across concurrent requests.
+        """
+        self.conn = conn
+        self.ontology.conn = conn
+        self.memory.conn = conn
+        self.terms.conn = conn
+        self._vector_top_score = 0.0
+        self._fts_top_score = 0.0
+        self._vector_model_mismatch = False
 
     # ------------------------------------------------------------ 三路召回
 
     def _vector_search(self, query: str, k: int) -> list[tuple[str, float]]:
+        if self._vector_model_mismatch:
+            return []
         if getattr(self.conn, "is_postgres", False):
             q = self.provider.embedder.embed([query])
             if q.size == 0:
@@ -272,21 +293,28 @@ class Retriever:
     def _fts_search(self, query: str, k: int) -> list[tuple[str, float]]:
         terms = keyword_terms(query, min_len=2, limit=24)
         if getattr(self.conn, "is_postgres", False):
-            seen: set[str] = set()
-            out: list[tuple[str, float]] = []
-            for term in [t for t in terms if len(t) >= 2][:8]:
-                rows = self.conn.execute(
-                    "SELECT id FROM chunks WHERE text ILIKE ? LIMIT ?",
-                    (f"%{term}%", k - len(out)),
-                ).fetchall()
-                for row in rows:
-                    if row["id"] in seen:
-                        continue
-                    seen.add(row["id"])
-                    out.append((row["id"], 1.0))
-                if len(out) >= k:
-                    break
-            return out[:k]
+            patterns = [f"%{term}%" for term in terms if len(term) >= 2][:8]
+            if not patterns:
+                return []
+            # A single batched predicate lets the trigram index stop after the
+            # candidate budget instead of running up to eight serial scans.
+            # Ranking the small candidate set in Python avoids the planner's
+            # expensive full scan for `ORDER BY term_hits`.
+            fetch_limit = max(k, min(8 * k, 240))
+            rows = self.conn.execute(
+                "SELECT id, text FROM chunks WHERE text ILIKE ANY(?) LIMIT ?",
+                (patterns, fetch_limit),
+            ).fetchall()
+            bare_terms = [pattern.strip("%").lower() for pattern in patterns]
+            scored = [
+                (
+                    row["id"],
+                    float(sum(1 for term in bare_terms if term in row["text"].lower())),
+                )
+                for row in rows
+            ]
+            scored.sort(key=lambda item: (-item[1], item[0]))
+            return scored[:k]
         out: list[tuple[str, float]] = []
         seen: set[str] = set()
         fts_terms = [t for t in terms if len(t) >= 3]  # trigram 至少 3 字符
@@ -370,6 +398,10 @@ class Retriever:
         hydrated = self._hydrate([chunk_id for chunk_id, _ in candidates])
         vector_scores = dict(vec_hits)
         fts_scores = dict(fts_hits)
+        result.vector_top_score = max((score for _, score in vec_hits), default=0.0)
+        result.fts_top_score = max((score for _, score in fts_hits), default=0.0)
+        self._vector_top_score = result.vector_top_score
+        self._fts_top_score = result.fts_top_score
         vector_rank = {chunk_id: rank for rank, chunk_id in enumerate(vec_ids, 1)}
         fts_rank = {chunk_id: rank for rank, chunk_id in enumerate(fts_ids, 1)}
         graph_rank = {chunk_id: rank for rank, chunk_id in enumerate(graph_ids, 1)}
@@ -613,33 +645,27 @@ class Retriever:
         ).fetchall()
         return {r["id"]: dict(r) for r in rows}
 
-    def _vocabulary(self) -> set[str]:
-        """语料里出现过的实字 / 英文词（进程内缓存）。
-
-        只用于"问题是否超出知识边界"的判断。语料上到十万分块时应该换成
-        持久化词典表，或直接改用向量相似度阈值。
-        """
-        if self._vocab is None:
-            vocab: set[str] = set()
-            for row in self.conn.execute("SELECT text FROM chunks").fetchall():
-                vocab.update(content_units(row["text"]))
-            self._vocab = vocab
-        return self._vocab
-
     def _unknown_terms(self, query: str) -> list[str]:
-        vocab = self._vocabulary()
-        units = [unit for unit in content_units(query) if unit not in vocab]
-        if units and bool(self.cfg.get("use_terms", False)):
-            # 术语层的同义词算"已知说法"：SSO / MQ 不该被判成超纲词
-            known = self.terms.known_units(units)
-            units = [unit for unit in units if unit not in known]
-        return units
+        """Boundary hint from existing retrieval signals, not a corpus scan.
+
+        ``_recall`` records the best vector/FTS score.  When both signals are
+        below the configured threshold, the query units are treated as outside
+        the knowledge boundary.  A positive retrieval signal means the corpus
+        has enough evidence for the wording and no unknown term is needed.
+        """
+        threshold = float(self.cfg.get("unknown_top_score", 0.01))
+        if max(self._vector_top_score, self._fts_top_score) < threshold:
+            return content_units(query)
+        return []
 
     def _check_vector_model(self, result: RetrievalResult) -> None:
         rows = self.conn.execute(
             "SELECT DISTINCT model FROM vectors WHERE owner_kind=?", (KIND_CHUNK,)
         ).fetchall()
         models = {r["model"] for r in rows}
+        self._vector_model_mismatch = bool(
+            models and self.provider.embedding_model not in models
+        )
         if models and self.provider.embedding_model not in models:
             result.warnings.append(
                 "已存向量模型（%s）与当前 provider（%s）不一致，向量检索会被跳过；"
