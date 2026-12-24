@@ -13,5 +13,8 @@
     "use_rerank": false,
     "use_corrective": false,
     "use_web_fallback": false
+  },
+  "answer": {
+    "extractive_floor_ratio": 0.6
   }
 }

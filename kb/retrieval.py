@@ -129,12 +129,6 @@ DOC_VERSION_SUFFIX_RE = re.compile(
 )
 HISTORY_QUERY_RE = re.compile(r"历史|旧版|之前|以前|对比|变化|旧制度|上一版|20\d{2}\s*年")
 POLICY_TITLE_RE = re.compile(r"制度|政策|规定|办法|规范")
-# 政策压制只在查询本身是政策语用时激活——个人维基/历史语料的《制度志》等标题
-# 会误触 POLICY_TITLE_RE，把语义检索的正确结果整组过滤掉。
-POLICY_QUERY_RE = re.compile(
-    r"最新|现行|有效|哪个版本|目前|现在|政策|制度|规定|办法|规范|流程|标准|通知|公告"
-    r"|报销|考勤|休假|请假|审批|权限|报销标准"
-)
 
 
 def effective_date(title: str, text: str, source_uri: str = "", meta_json: str = "") -> str:
@@ -191,14 +185,25 @@ def _is_history_query(query: str) -> bool:
 
 
 def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit"]:
-    if _is_history_query(query) or not POLICY_QUERY_RE.search(query or ""):
+    if _is_history_query(query):
         return hits
     family_versions: dict[str, dict[str, tuple[str, str]]] = {}
+    family_titles: dict[str, set[str]] = {}
     for hit in hits:
         key = _version_key(hit)
         if key[0] or key[1]:
             family_versions.setdefault(hit.doc_family, {})[hit.doc_id] = key
+            family_titles.setdefault(hit.doc_family, set()).add(hit.doc_title or "")
     latest: dict[str, tuple[str, str]] = {}
+    # 政策压制仅当"同一家族存在多版本且标题确为政策类"时激活——企业制度文档
+    # 必然有多版本共存；个人维基/历史语料的《制度志》等单本文档不应触发，
+    # 否则会把语义检索的非政策命中整组过滤掉。
+    policy_version_families = {
+        family
+        for family, versions in family_versions.items()
+        if len(versions) > 1
+        and any(POLICY_TITLE_RE.search(title) for title in family_titles.get(family, ()))
+    }
     for family, versions in family_versions.items():
         if len(versions) > 1:
             latest[family] = max(versions.values())
@@ -219,7 +224,7 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
         hit for hit in policy_docs
         if any(term in hit.doc_title for term in terms)
     ]
-    if matching_policy:
+    if policy_version_families:
         allowed = {hit.doc_id for hit in matching_policy}
         title_terms = {
             term for term in terms
