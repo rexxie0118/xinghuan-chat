@@ -1,0 +1,82 @@
+"""本地 fastembed 向量后端。
+
+BAAI/bge-small-zh-v1.5 运行在 ONNX Runtime/CPU 上；模型进程内懒加载并按配置缓存，
+因此 ingest 与查询可以各自构造 embedder，但不会重复占用模型内存。
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any, Sequence
+
+import numpy as np
+
+from .base import l2_normalize
+
+DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
+DEFAULT_DIM = 512
+DEFAULT_BATCH_SIZE = 32
+
+_MODEL_CACHE: dict[tuple[str, str | None, int | None], Any] = {}
+_MODEL_LOCK = threading.Lock()
+
+
+def _load_model(model: str, cache_dir: str | None, threads: int | None) -> Any:
+    """Load the ONNX model outside the hot embedding path."""
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(model_name=model, cache_dir=cache_dir, threads=threads)
+
+
+class LocalFastembedEmbedder:
+    """EmbeddingProvider backed by a process-wide fastembed ONNX model."""
+
+    def __init__(
+        self,
+        *,
+        model: str = DEFAULT_MODEL,
+        dim: int = DEFAULT_DIM,
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        cache_dir: str | None = None,
+        threads: int | None = None,
+    ) -> None:
+        self.model = model
+        self._dim = int(dim)
+        self.batch_size = max(1, int(batch_size))
+        self.cache_dir = cache_dir
+        self.threads = threads
+        self._model: Any | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def dim(self) -> int:
+        return self._dim
+
+    def _model_instance(self) -> Any:
+        if self._model is None:
+            key = (self.model, self.cache_dir, self.threads)
+            with self._lock:
+                if self._model is None:
+                    self._model = _MODEL_CACHE.get(key)
+                    if self._model is None:
+                        self._model = _load_model(*key)
+                        _MODEL_CACHE[key] = self._model
+        return self._model
+
+    def embed(self, texts: Sequence[str]) -> np.ndarray:
+        values = list(texts)
+        if not values:
+            return np.zeros((0, self._dim), dtype=np.float32)
+        output = np.asarray(
+            list(self._model_instance().embed(values, batch_size=self.batch_size)),
+            dtype=np.float32,
+        )
+        if output.shape[0] != len(values):
+            raise RuntimeError(
+                f"fastembed 返回行数不匹配：期望 {len(values)}，实际 {output.shape[0]}"
+            )
+        if output.shape[1] != self._dim:
+            raise RuntimeError(
+                f"fastembed 返回维度不匹配：期望 {self._dim}，实际 {output.shape[1]}"
+            )
+        return l2_normalize(output)

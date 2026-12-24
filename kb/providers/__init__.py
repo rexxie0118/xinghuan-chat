@@ -10,6 +10,7 @@ import numpy as np
 from ..config import api_key
 from .base import ChatProvider, EmbeddingProvider, ProviderError
 from .mock import MockChat, MockEmbedder
+from .local_fastembed import LocalFastembedEmbedder
 from .openai_compat import OpenAICompatProvider
 
 
@@ -35,9 +36,24 @@ class Provider:
 def build_provider(config: Mapping[str, Any]) -> Provider:
     prov = dict(config.get("provider") or {})
     kind = str(prov.get("kind") or "mock").lower()
+    embedding_kind = str(prov.get("embedding_kind") or "").lower()
+
+    def local_embedder() -> LocalFastembedEmbedder:
+        return LocalFastembedEmbedder(
+            model=str(prov.get("embedding_model") or "BAAI/bge-small-zh-v1.5"),
+            dim=int(prov.get("embedding_dim") or 512),
+            batch_size=int(prov.get("batch_size") or 32),
+            cache_dir=prov.get("cache_dir"),
+            threads=prov.get("threads"),
+        )
 
     if kind == "mock":
+        if embedding_kind == "local-fastembed":
+            return Provider("mock", local_embedder(), MockChat())
         return Provider("mock", MockEmbedder(), MockChat())
+
+    if kind == "local-fastembed":
+        return Provider("local-fastembed", local_embedder(), MockChat())
 
     if kind in {"ark", "openai", "openai-compatible"}:
         key = api_key(config)
@@ -58,14 +74,16 @@ def build_provider(config: Mapping[str, Any]) -> Provider:
             embedding_dim=prov.get("embedding_dim"),
             chat_extra=prov.get("chat_extra") or None,
         )
-        # embedding_kind 覆盖：embedding 无配额时可用 mock 向量降级，
-        # 保留真实 chat（mini agent / 工具循环依赖它）。向量质量由 FTS + 图谱兜底。
-        embedding_kind = str(prov.get("embedding_kind") or kind).lower()
         if embedding_kind == "mock":
             return Provider(kind, MockEmbedder(), impl)
+        if embedding_kind == "local-fastembed":
+            return Provider(kind, local_embedder(), impl)
         return Provider(kind, impl, impl)
 
-    raise ProviderError(f"未知 provider.kind={kind}（支持 mock / ark / openai / openai-compatible）")
+    raise ProviderError(
+        f"未知 provider.kind={kind}"
+        "（支持 mock / ark / openai / openai-compatible / local-fastembed）"
+    )
 
 
 def embed_vectors(provider: Provider, texts: list[str]) -> np.ndarray:
