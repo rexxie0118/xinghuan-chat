@@ -15,6 +15,7 @@
     "use_web_fallback": false
   },
   "answer": {
-    "extractive_floor_ratio": 0.6
+    "extractive_floor_ratio": 0.6,
+    "grounding_threshold": 0.45
   }
 }

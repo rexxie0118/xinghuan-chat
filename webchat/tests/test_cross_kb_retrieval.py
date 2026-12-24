@@ -219,7 +219,7 @@ class CrossKBFusionTest(unittest.TestCase):
                     dict(row)
                     for row in conn.execute(
                         "SELECT kb_id, answer FROM query_cache WHERE query_norm=? ORDER BY kb_id",
-                        (sc.normalize_query("同一问题"),),
+                        (sc.cache_query("同一问题"),),
                     ).fetchall()
                 ]
             finally:

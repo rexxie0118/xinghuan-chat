@@ -26,6 +26,7 @@
     "rrf_k": 60,
     "min_graph_weight": 0.35,
     "use_rerank": false,
+    "use_corrective": false,
     "use_web_fallback": false
   },
   "answer": {
