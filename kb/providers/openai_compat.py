@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 import time
 import urllib.error
 import urllib.request
@@ -157,6 +158,88 @@ class OpenAICompatProvider:
                 part.get("text", "") for part in content if isinstance(part, dict)
             )
         return (content or "").strip()
+
+    def stream_complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        json_mode: bool = False,
+        max_tokens: int = 1200,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> str:
+        """Stream one OpenAI-compatible completion and return the full text.
+
+        The callback observes each non-empty content delta as soon as the wire
+        provides it.  Compatibility remains with providers that only return a
+        single final chunk.
+        """
+        payload: dict[str, Any] = {
+            "model": self.chat_model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "stream": True,
+            # RAG composition is a constrained generation task; avoid spending
+            # the latency budget (and max_tokens) on a separate reasoning pass.
+            "thinking": {"type": "disabled"},
+            **self.chat_extra,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        payload.pop("stream_options", None)
+        url = f"{self.base_url}/chat/completions"
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {self._api_key}",
+        }
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        pieces: list[str] = []
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    body = line[5:].strip()
+                    if not body or body == "[DONE]":
+                        continue
+                    event = json.loads(body)
+                    if isinstance(event.get("error"), dict):
+                        error = event["error"]
+                        raise ProviderError(str(error.get("message") or error))
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or choices[0].get("message") or {}
+                    content = delta.get("content")
+                    if isinstance(content, list):
+                        content = "".join(
+                            part.get("text", "")
+                            for part in content
+                            if isinstance(part, dict)
+                        )
+                    if content:
+                        pieces.append(content)
+                        if on_delta is not None:
+                            on_delta(content)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:400]
+            except Exception:  # noqa: BLE001 - preserve the original HTTP error
+                pass
+            raise ProviderError(
+                f"HTTP {exc.code} {url}: {detail}", status_code=exc.code
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise ProviderError(f"流式请求失败 {url}: {exc}") from exc
+        return "".join(pieces).strip()
 
     @staticmethod
     def _normal_usage(raw: Any) -> dict[str, int] | None:

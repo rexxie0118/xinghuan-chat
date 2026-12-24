@@ -17,7 +17,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import Settings, WORKSPACE
 from .semantic_cache import semantic_cache_invalidate
@@ -253,6 +253,9 @@ class KnowledgeService:
         history: list[dict[str, str]] | None = None,
         memories: list[dict[str, Any]] | None = None,
         session_evidence: list[dict[str, Any]] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        on_status: Callable[[str, str], None] | None = None,
+        on_final: Callable[[str], None] | None = None,
     ):
         """Build the grounded answer. ``result`` is already a JSON-safe dict."""
         conn = self._connection()
@@ -282,6 +285,9 @@ class KnowledgeService:
             return synthesize(
                 question, rr, self.provider, self.cfg, history=history,
                 session_evidence=session_evidence,
+                on_delta=on_delta,
+                on_status=on_status,
+                on_final=on_final,
             )
         finally:
             conn.close()

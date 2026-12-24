@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
+import inspect
 import json
 import logging
 import re
@@ -450,7 +451,7 @@ class AgentRunner:
             return smalltalk
 
         # 语义缓存（RAG P6）：命中则跳过检索与生成，直接返回缓存答案
-        if mode == "rag" and imported_agent is None and not live:
+        if mode == "rag" and imported_agent is None:
             cached = semantic_cache_lookup(
                 self.settings, question=question, kb=kb,
                 user=user, conversation=conversation, audit=self.audit,
@@ -758,6 +759,23 @@ class AgentRunner:
         self._check_cancel(cancel_token)
         status("生成回答", "基于证据生成引用式回答")
         started = time.perf_counter()
+
+        def stream_answer_delta(delta: str) -> None:
+            if delta:
+                if on_event is not None:
+                    on_event("answer_delta", {"text": delta})
+                else:
+                    self._emit("answer_delta", {"text": delta})
+
+        def stream_answer_status(title: str, detail: str) -> None:
+            status(title, detail)
+
+        def stream_answer_final(text: str) -> None:
+            if on_event is not None:
+                on_event("answer_final", {"text": text})
+            else:
+                self._emit("answer_final", {"text": text})
+
         try:
             rag_engine = self._capability("rag", "answer")
             if rag_engine is not None:
@@ -769,10 +787,24 @@ class AgentRunner:
                         "history": history,
                         "memories": memories,
                         "session_evidence": result.get("history_evidence", []),
+                        "on_delta": stream_answer_delta,
+                        "on_status": stream_answer_status,
+                        "on_final": stream_answer_final,
                     }
                 )
             else:
-                answer = kb.answer(question, result, memories=memories)
+                try:
+                    accepts_stream = "on_delta" in inspect.signature(kb.answer).parameters
+                except (TypeError, ValueError):
+                    accepts_stream = False
+                answer_kwargs: dict[str, Any] = {"memories": memories}
+                if accepts_stream:
+                    answer_kwargs.update(
+                        on_delta=stream_answer_delta,
+                        on_status=stream_answer_status,
+                        on_final=stream_answer_final,
+                    )
+                answer = kb.answer(question, result, **answer_kwargs)
             answer_dict = answer.to_dict()
             answer_dict["answer"] = _clean_extractive(answer_dict.get("answer", ""))
         except Exception as exc:  # noqa: BLE001

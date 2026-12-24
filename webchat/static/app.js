@@ -1754,6 +1754,7 @@
       }
 
       let buffer = "";
+      let answerStreamed = false;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       while (true) {
@@ -1780,8 +1781,22 @@
           } else if (name === "status") {
             setLiveStatus(streamEl, data.title, data.detail);
           } else if (name === "delta") {
+            if (answerStreamed) continue;
             assistant.content += data.text || "";
             updateStreamingContent(streamEl, assistant.content);
+            const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+            if (near) scroller.scrollTop = scroller.scrollHeight;
+          } else if (name === "answer_delta") {
+            answerStreamed = true;
+            assistant.content += data.text || "";
+            updateStreamingContent(streamEl, assistant.content);
+            const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+            if (near) scroller.scrollTop = scroller.scrollHeight;
+          } else if (name === "answer_final") {
+            answerStreamed = true;
+            assistant.content = data.text || data.content || "";
+            updateStreamingContent(streamEl, assistant.content);
+            setLiveStatus(streamEl, "完成校验", "已替换为接地标记后的最终回答");
             const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
             if (near) scroller.scrollTop = scroller.scrollHeight;
           } else if (name === "done") {

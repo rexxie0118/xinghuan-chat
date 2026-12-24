@@ -12,7 +12,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .context_budget import ContextBudget, estimate_tokens
 from .retrieval import ChunkHit, RetrievalResult
@@ -253,29 +253,41 @@ def synthesize(
     *,
     history: Sequence[dict[str, str]] | None = None,
     session_evidence: Sequence[dict[str, Any]] | None = None,
+    on_delta: Callable[[str], None] | None = None,
+    on_status: Callable[[str, str], None] | None = None,
+    on_final: Callable[[str], None] | None = None,
 ) -> Answer:
     cfg = config.get("answer", {}) or {}
     min_score = float(cfg.get("min_score", 0.005))
     hits = [h for h in result.hits if h.score >= min_score][: int(cfg.get("max_hits", 8))]
     history_hits = session_hits(session_evidence)
     if not hits and not history_hits:
-        return Answer(
+        answer = Answer(
             text="知识库里没有检索到与这个问题相关的内容。可以换个说法，或先摄取相关文档。",
             mode="no-answer",
             warnings=result.warnings,
         )
+        if on_final is not None:
+            on_final(answer.text)
+        return answer
     if not history_hits and should_abstain(question, result, cfg):
-        return Answer(
+        answer = Answer(
             text="知识库里没有找到能回答这个问题的证据（问题中的关键对象不在已有知识里）。"
             "可以先摄取相关文档，或换一种指代已知实体的问法。",
             mode="no-answer",
             warnings=result.warnings,
         )
+        if on_final is not None:
+            on_final(answer.text)
+        return answer
     if provider is None or provider.is_mock:
-        return _extractive(question, hits + history_hits, result, cfg)
+        answer = _extractive(question, hits + history_hits, result, cfg)
+        if on_final is not None:
+            on_final(answer.text)
+        return answer
 
     if not _grounding_enabled():
-        return _llm_answer(
+        answer = _llm_answer(
             question,
             result,
             provider,
@@ -284,7 +296,11 @@ def synthesize(
             session_evidence=session_evidence,
             hits=hits,
             history_hits=history_hits,
+            on_delta=on_delta,
         )
+        if on_final is not None:
+            on_final(answer.text)
+        return answer
 
     started = time.perf_counter()
     answer = _llm_answer(
@@ -296,6 +312,7 @@ def synthesize(
         session_evidence=session_evidence,
         hits=hits,
         history_hits=history_hits,
+        on_delta=on_delta,
     )
     from webchat.grounding import (  # imported lazily: kb remains web-runtime independent
         audit_db_path,
@@ -307,6 +324,8 @@ def synthesize(
 
     evidence = [hit.text for hit in hits + history_hits]
     threshold = grounding_threshold(cfg)
+    if on_status is not None:
+        on_status("接地校验", "逐句核对生成内容与知识库证据")
     try:
         supported = judge_grounding(
             provider,
@@ -336,6 +355,8 @@ def synthesize(
             fallback = _extractive(question, hits + history_hits, result, cfg)
             fallback.warnings.append("生成回答没有证据支撑，已降级为抽取式回答")
             fallback.context["grounding"] = report
+            if on_final is not None:
+                on_final(fallback.text)
             record_grounding_check(
                 audit_db_path(config),
                 report,
@@ -343,6 +364,8 @@ def synthesize(
             )
             return fallback
 
+    if on_final is not None:
+        on_final(answer.text)
     answer.context["grounding"] = report
     record_grounding_check(
         audit_db_path(config),
@@ -378,6 +401,7 @@ def _llm_answer(
     session_evidence: Sequence[dict[str, Any]] | None = None,
     hits: Sequence[ChunkHit] | None = None,
     history_hits: Sequence[ChunkHit] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> Answer:
     min_score = float(cfg.get("min_score", 0.005))
     max_context_tokens = int(cfg.get("max_context_tokens", 7000))
@@ -399,11 +423,20 @@ def _llm_answer(
     if history_hits is None:
         history_hits = []
     try:
-        text = provider.chat.complete(
-            SYSTEM_PROMPT,
-            prompt,
-            max_tokens=int(cfg.get("max_tokens", 900)),
-        )
+        max_tokens = int(cfg.get("max_tokens", 900))
+        if hasattr(provider.chat, "stream_complete"):
+            text = provider.chat.stream_complete(
+                SYSTEM_PROMPT,
+                prompt,
+                max_tokens=max_tokens,
+                on_delta=on_delta,
+            )
+        else:
+            text = provider.chat.complete(
+                SYSTEM_PROMPT,
+                prompt,
+                max_tokens=max_tokens,
+            )
     except Exception as exc:  # noqa: BLE001 - 模型失败降级为抽取式
         fallback = _extractive(question, hits + history_hits, result, cfg)
         fallback.warnings.append(f"LLM 调用失败，已降级为抽取式摘要：{type(exc).__name__}: {exc}")
