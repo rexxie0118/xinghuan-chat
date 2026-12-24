@@ -3,17 +3,17 @@
   "metrics": {
     "cases": 126,
     "retrieval_cases": 120,
-    "hit_rate": 0.9333,
-    "mrr": 0.8903,
+    "hit_rate": 0.9167,
+    "mrr": 0.9111,
     "abstention_cases": 6,
     "abstention_accuracy": 1.0
   },
   "totals": {
     "cases": 126,
     "retrieval_cases": 120,
-    "hits": 112,
-    "hit_rate": 0.9333,
-    "mrr": 0.8903,
+    "hits": 110,
+    "hit_rate": 0.9167,
+    "mrr": 0.9111,
     "abstention_cases": 6,
     "abstention_correct": 6,
     "abstention_accuracy": 1.0
@@ -44,7 +44,7 @@
       "retrieval_cases": 10,
       "hits": 10,
       "hit_rate": 1.0,
-      "mrr": 0.95,
+      "mrr": 0.9333,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -52,9 +52,9 @@
     "personal": {
       "cases": 86,
       "retrieval_cases": 80,
-      "hits": 73,
-      "hit_rate": 0.9125,
-      "mrr": 0.8604,
+      "hits": 71,
+      "hit_rate": 0.8875,
+      "mrr": 0.8875,
       "abstention_cases": 6,
       "abstention_correct": 6,
       "abstention_accuracy": 1.0
@@ -64,7 +64,7 @@
       "retrieval_cases": 13,
       "hits": 13,
       "hit_rate": 1.0,
-      "mrr": 0.9615,
+      "mrr": 1.0,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -86,7 +86,7 @@
       "retrieval_cases": 22,
       "hits": 22,
       "hit_rate": 1.0,
-      "mrr": 0.9318,
+      "mrr": 1.0,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -96,7 +96,7 @@
       "retrieval_cases": 6,
       "hits": 5,
       "hit_rate": 0.8333,
-      "mrr": 0.75,
+      "mrr": 0.7222,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -104,9 +104,9 @@
     "fact-multi": {
       "cases": 23,
       "retrieval_cases": 23,
-      "hits": 22,
-      "hit_rate": 0.9565,
-      "mrr": 0.8986,
+      "hits": 21,
+      "hit_rate": 0.913,
+      "mrr": 0.913,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -116,7 +116,7 @@
       "retrieval_cases": 24,
       "hits": 24,
       "hit_rate": 1.0,
-      "mrr": 0.9583,
+      "mrr": 1.0,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -134,9 +134,9 @@
     "temporal": {
       "cases": 22,
       "retrieval_cases": 22,
-      "hits": 20,
-      "hit_rate": 0.9091,
-      "mrr": 0.8712,
+      "hits": 19,
+      "hit_rate": 0.8636,
+      "mrr": 0.8636,
       "abstention_cases": 0,
       "abstention_correct": 0,
       "abstention_accuracy": 0.0
@@ -273,7 +273,7 @@
         "retrieval_cases": 2,
         "hits": 2,
         "hit_rate": 1.0,
-        "mrr": 0.75,
+        "mrr": 0.6667,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -335,7 +335,7 @@
         "retrieval_cases": 16,
         "hits": 16,
         "hit_rate": 1.0,
-        "mrr": 0.9062,
+        "mrr": 1.0,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -343,9 +343,9 @@
       "fact-multi": {
         "cases": 16,
         "retrieval_cases": 16,
-        "hits": 15,
-        "hit_rate": 0.9375,
-        "mrr": 0.8542,
+        "hits": 14,
+        "hit_rate": 0.875,
+        "mrr": 0.875,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -355,7 +355,7 @@
         "retrieval_cases": 16,
         "hits": 16,
         "hit_rate": 1.0,
-        "mrr": 0.9688,
+        "mrr": 1.0,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -373,9 +373,9 @@
       "temporal": {
         "cases": 16,
         "retrieval_cases": 16,
-        "hits": 14,
-        "hit_rate": 0.875,
-        "mrr": 0.8229,
+        "hits": 13,
+        "hit_rate": 0.8125,
+        "mrr": 0.8125,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -417,7 +417,7 @@
         "retrieval_cases": 2,
         "hits": 2,
         "hit_rate": 1.0,
-        "mrr": 0.75,
+        "mrr": 1.0,
         "abstention_cases": 0,
         "abstention_correct": 0,
         "abstention_accuracy": 0.0
@@ -452,7 +452,7 @@
       "query": "星图科技的核心产品是什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.0308,
+      "top_score": 0.03016,
       "match": "document",
       "retrieval_count": 6
     },
@@ -463,7 +463,7 @@
       "query": "星图科技成立于哪一年？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02939,
+      "top_score": 0.02899,
       "match": "document",
       "retrieval_count": 6
     },
@@ -474,7 +474,7 @@
       "query": "公司对数据分级、账号密码和数据传输分别有哪些要求？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03105,
+      "top_score": 0.03041,
       "match": "document",
       "retrieval_count": 6
     },
@@ -485,7 +485,7 @@
       "query": "发现数据泄露、钓鱼邮件或账号异常时，员工应在多长时间内上报，且不能做什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03227,
+      "top_score": 0.03252,
       "match": "document",
       "retrieval_count": 6
     },
@@ -496,7 +496,7 @@
       "query": "RAG 模式、Agent 模式以及知识库分别由哪些要素组成？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03227,
+      "top_score": 0.03252,
       "match": "document",
       "retrieval_count": 6
     },
@@ -507,7 +507,7 @@
       "query": "Agent 服务依赖哪个服务，又使用哪个服务？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03279,
+      "top_score": 0.03202,
       "match": "document",
       "retrieval_count": 6
     },
@@ -518,7 +518,7 @@
       "query": "订单中心从 MySQL 迁移到 TiDB 是在什么时候完成的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04005,
+      "top_score": 0.04063,
       "match": "document",
       "retrieval_count": 6
     },
@@ -529,7 +529,7 @@
       "query": "平台四个核心服务分别依赖哪些存储或中间件？请归纳说明。",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04318,
+      "top_score": 0.04395,
       "match": "document",
       "retrieval_count": 6
     },
@@ -551,7 +551,7 @@
       "query": "回滚后需要观察核心接口错误率和 P99 延迟多久？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04338,
+      "top_score": 0.04289,
       "match": "document",
       "retrieval_count": 6
     },
@@ -562,7 +562,7 @@
       "query": "收到 P1 告警后，值班同学需要在多长时间内响应？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03227,
+      "top_score": 0.03202,
       "match": "document",
       "retrieval_count": 6
     },
@@ -573,7 +573,7 @@
       "query": "值班安排以什么周期轮换，每周什么时候交接？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03089,
+      "top_score": 0.03078,
       "match": "document",
       "retrieval_count": 6
     },
@@ -584,7 +584,7 @@
       "query": "研发团队的后端、前端和数据层分别使用哪些主要技术？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04133,
+      "top_score": 0.04035,
       "match": "document",
       "retrieval_count": 6
     },
@@ -595,7 +595,7 @@
       "query": "代码合并前需要满足哪些测试和检查要求？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03154,
+      "top_score": 0.03227,
       "match": "document",
       "retrieval_count": 6
     },
@@ -617,7 +617,7 @@
       "query": "连续病假超过3天需要通知谁？请假超过3天又需要谁审批？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03128,
+      "top_score": 0.0315,
       "match": "document",
       "retrieval_count": 6
     },
@@ -639,7 +639,7 @@
       "query": "新员工试用期目标、转正评审和导师制度分别有哪些安排？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03102,
+      "top_score": 0.03175,
       "match": "document",
       "retrieval_count": 6
     },
@@ -661,7 +661,7 @@
       "query": "员工提交报销单后，财务通常多久打款？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.032,
+      "top_score": 0.03227,
       "match": "document",
       "retrieval_count": 6
     },
@@ -672,7 +672,7 @@
       "query": "员工每周最多可以申请几天远程办公？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.0303,
+      "top_score": 0.03008,
       "match": "document",
       "retrieval_count": 6
     },
@@ -692,10 +692,10 @@
       "kb_id": "personal",
       "type": "fact-multi",
       "query": "LLM WIKI 的导航首页提供了哪些主题直达入口？",
-      "hit": true,
-      "rank": 6,
+      "hit": false,
+      "rank": 0,
       "top_score": 0.01613,
-      "match": "document",
+      "match": "",
       "retrieval_count": 6
     },
     {
@@ -716,7 +716,7 @@
       "query": "预训练、监督微调（SFT）和强化学习对齐（RLHF/RL）三个阶段在数据量、算力开销和类比上分别有什么特点？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02655,
+      "top_score": 0.02629,
       "match": "document",
       "retrieval_count": 6
     },
@@ -727,7 +727,7 @@
       "query": "预训练阶段的目标和产物是什么，而 SFT 阶段又用什么数据让模型学会对话格式？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02604,
+      "top_score": 0.02582,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -738,7 +738,7 @@
       "query": "模型中心文档中，规划条目的先后顺序是怎样的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02406,
+      "top_score": 0.02358,
       "match": "document",
       "retrieval_count": 6
     },
@@ -749,7 +749,7 @@
       "query": "模型中心文档对模型笔记的编写和对比类笔记的放置分别有什么建议？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02736,
+      "top_score": 0.02711,
       "match": "document",
       "retrieval_count": 6
     },
@@ -771,9 +771,9 @@
       "query": "nanochat 的 SFT 在预训练之后处于什么阶段，之后还可以接什么训练？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.0224,
+      "top_score": 0.02269,
       "match": "document",
-      "retrieval_count": 4
+      "retrieval_count": 5
     },
     {
       "id": "personal-04-应用实践-007-fact-single",
@@ -792,7 +792,7 @@
       "type": "fact-single",
       "query": "每个案例建议记录哪些内容？",
       "hit": true,
-      "rank": 2,
+      "rank": 1,
       "top_score": 0.01639,
       "match": "keyword",
       "retrieval_count": 6
@@ -804,8 +804,8 @@
       "query": "Karpathy 工具链中，micrograd、minGPT 和 nanochat 各自的一句话定位是什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02332,
-      "match": "document",
+      "top_score": 0.01639,
+      "match": "keyword",
       "retrieval_count": 6
     },
     {
@@ -815,7 +815,7 @@
       "query": "nanochat 用哪个单一参数控制模型规模，并据此自动推算其余超参数？",
       "hit": false,
       "rank": 0,
-      "top_score": 0.02121,
+      "top_score": 0.02063,
       "match": "",
       "retrieval_count": 6
     },
@@ -837,7 +837,7 @@
       "query": "学习路线文档对路线图和资源条目分别给出了什么使用建议？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02773,
+      "top_score": 0.02729,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -848,7 +848,7 @@
       "query": "在项目实践规划中，哪个项目已经完成，并且是在其他待办项目之后列出的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -858,7 +858,7 @@
       "type": "aggregate",
       "query": "项目实践规划中，待办项目有哪些，已完成项目是哪一个？",
       "hit": true,
-      "rank": 2,
+      "rank": 1,
       "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
@@ -925,7 +925,7 @@
       "query": "RAG 中融合、重排和引用各自主要解决什么问题？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02462,
+      "top_score": 0.02427,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -958,7 +958,7 @@
       "query": "在裁判与验证的三角色结构中，评估方在生成之后应该做什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -969,7 +969,7 @@
       "query": "裁判与验证中，证据强弱如何排序，以及为什么不能让同一个 agent 既干活又打分？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -991,7 +991,7 @@
       "query": "钩子是在固定时机自动执行，还是需要手动触发？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02658,
+      "top_score": 0.0262,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1002,7 +1002,7 @@
       "query": "“洋务运动”这一名称最早见于哪一年、哪部著作？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02905,
+      "top_score": 0.02879,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1024,8 +1024,8 @@
       "query": "元代帝师制度与两宋理学正统化在时间节点上有何不同？请分别说明元代帝师封授的关键年份和理学成为科场定本的年份。",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02083,
-      "match": "keyword",
+      "top_score": 0.01639,
+      "match": "document",
       "retrieval_count": 6
     },
     {
@@ -1057,7 +1057,7 @@
       "query": "采石之战中虞允文奏札、赵甡之《中兴遗史》与《金史·乌延蒲卢浑传》对歼敌数字的记载分别是什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.0409,
+      "top_score": 0.04067,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1068,7 +1068,7 @@
       "query": "宋蒙襄阳围城战发生在哪几年？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1078,7 +1078,7 @@
       "type": "aggregate",
       "query": "两湖的襄阳、江陵、武昌三个支点分别承担什么战略角色？",
       "hit": true,
-      "rank": 2,
+      "rank": 1,
       "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
@@ -1090,7 +1090,7 @@
       "query": "辽东郡最初是由哪个政权设立的，秦朝后来如何处理？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02804,
+      "top_score": 0.02782,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1101,7 +1101,7 @@
       "query": "从燕置辽东郡到后金并入，辽东经历了哪些主要政权或建置阶段？请按时间先后概括。",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03715,
+      "top_score": 0.0368,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1133,7 +1133,7 @@
       "type": "fact-multi",
       "query": "都江堰和灵渠分别由谁主持修建，各自位于今天的什么地方？",
       "hit": true,
-      "rank": 2,
+      "rank": 1,
       "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
@@ -1176,10 +1176,10 @@
       "kb_id": "personal",
       "type": "temporal",
       "query": "敦煌莫高窟是在哪个朝代、哪一年开始开凿的？",
-      "hit": true,
-      "rank": 6,
-      "top_score": 0.01613,
-      "match": "keyword",
+      "hit": false,
+      "rank": 0,
+      "top_score": 0.01639,
+      "match": "",
       "retrieval_count": 6
     },
     {
@@ -1189,7 +1189,7 @@
       "query": "从先秦到明清，中国绘画在哪些时期出现了帛画、山水画和文人画？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1233,9 +1233,9 @@
       "query": "泓水之战发生在哪一年？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02844,
+      "top_score": 0.02818,
       "match": "keyword",
-      "retrieval_count": 5
+      "retrieval_count": 6
     },
     {
       "id": "personal-思维模型-WIKI-015-fact-multi",
@@ -1266,7 +1266,7 @@
       "query": "看板方法的核心要点有哪些？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02725,
+      "top_score": 0.02701,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1277,7 +1277,7 @@
       "query": "看板方法的使用步骤中，建立看板列之后要做什么，以及如何设定在制品上限？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02765,
+      "top_score": 0.02743,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1288,7 +1288,7 @@
       "query": "沟通协作模型文档中，哪些条目是后来补充的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1298,7 +1298,7 @@
       "type": "aggregate",
       "query": "根据文档的使用建议，写报告或汇报、开会发散、协作分工不清、沟通不畅分别该用什么模型？",
       "hit": true,
-      "rank": 2,
+      "rank": 1,
       "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
@@ -1310,7 +1310,7 @@
       "query": "这篇维度索引页面依赖哪个插件才能正常渲染查询块？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1321,7 +1321,7 @@
       "query": "新增模型笔记时，按文档说明应先做什么，再填写哪些元数据？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02663,
+      "top_score": 0.0274,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1332,7 +1332,7 @@
       "query": "待办清单中，哪个工具配置项已经完成？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02235,
+      "top_score": 0.02176,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1354,7 +1354,7 @@
       "query": "LLM WIKI 摄入流程的七步管道依次包括哪些步骤？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02528,
+      "top_score": 0.02833,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1475,7 +1475,7 @@
       "query": "视频号内容等级新规何时生效，直播内容质量与带货星级是什么关系？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02314,
+      "top_score": 0.0226,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1486,8 +1486,8 @@
       "query": "疗愈行业赛道一的内容方向、平台偏好、变现方式和合规红线分别有哪些？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02415,
-      "match": "document",
+      "top_score": 0.02372,
+      "match": "keyword",
       "retrieval_count": 6
     },
     {
@@ -1497,7 +1497,7 @@
       "query": "疗愈行业赛道一的人设类型有哪些，同时合规红线要求避免什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02516,
+      "top_score": 0.02471,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1519,7 +1519,7 @@
       "query": "微信小店“好内容”标准生效后首次披露的对照数据中，达标直播间与未达标直播间在 GMV、GPM、观看量和 NPS 上分别是多少倍？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02762,
+      "top_score": 0.0274,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1530,7 +1530,7 @@
       "query": "这篇文档按什么维度来筛选和展示自媒体 WIKI 中的内容？",
       "hit": false,
       "rank": 0,
-      "top_score": 0.01587,
+      "top_score": 0.01639,
       "match": "",
       "retrieval_count": 6
     },
@@ -1574,7 +1574,7 @@
       "query": "星环 Chat 的演示账号有哪些，密码分别是什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03009,
+      "top_score": 0.03202,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1585,7 +1585,7 @@
       "query": "星环 Chat 的 Agent 模式在作答前会做哪些步骤？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02991,
+      "top_score": 0.03101,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1596,7 +1596,7 @@
       "query": "北极星项目的负责人和产品负责人分别是谁？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04065,
+      "top_score": 0.03976,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1607,7 +1607,7 @@
       "query": "北极星项目的核心指标目标是多少，它依赖哪个服务完成账号体系对接？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04393,
+      "top_score": 0.04491,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1618,7 +1618,7 @@
       "query": "林晓和周楠在北极星项目中分别负责什么？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04221,
+      "top_score": 0.04262,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1629,7 +1629,7 @@
       "query": "文档中哪些成员参与了订单中心或评测体系的工作？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03976,
+      "top_score": 0.04042,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1640,7 +1640,7 @@
       "query": "订单中心为什么把 MySQL 换成了 TiDB？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04522,
+      "top_score": 0.04402,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1662,7 +1662,7 @@
       "query": "星环 Chat 通过什么方式接入外部 Agent？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02703,
+      "top_score": 0.02831,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1672,8 +1672,8 @@
       "type": "fact-single",
       "query": "Agent 服务超时或返回非 200 时，星环 Chat 会怎么处理？",
       "hit": true,
-      "rank": 2,
-      "top_score": 0.02788,
+      "rank": 1,
+      "top_score": 0.02924,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1684,7 +1684,7 @@
       "query": "星环 Chat 如何隔离会话和消息数据，知识库又按什么范围授权？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.03054,
+      "top_score": 0.03202,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1695,7 +1695,7 @@
       "query": "用户能否看到别人的会话？系统靠什么保证只能访问自己的会话？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02964,
+      "top_score": 0.03178,
       "match": "document",
       "retrieval_count": 6
     },
@@ -1754,7 +1754,7 @@
       "query": "猫最近总在半夜叫，是不是发情了？需要做绝育吗？",
       "hit": false,
       "rank": 0,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "",
       "abstention_correct": true,
       "retrieval_count": 6
@@ -1766,7 +1766,7 @@
       "query": "小区物业费按建筑面积收还是按套内面积收，有相关规定吗？",
       "hit": false,
       "rank": 0,
-      "top_score": 0.01613,
+      "top_score": 0.01639,
       "match": "",
       "abstention_correct": true,
       "retrieval_count": 6
@@ -1778,7 +1778,7 @@
       "query": "星环 Chat 的 Agent 接入需要走哪些产品决策流程？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02914,
+      "top_score": 0.03178,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1789,7 +1789,7 @@
       "query": "北极星项目的系统架构和技术栈是怎么选型的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02859,
+      "top_score": 0.02853,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1811,7 +1811,7 @@
       "query": "员工入职后的试用期考核和年假考勤规则是怎样的？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.02939,
+      "top_score": 0.02964,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1821,8 +1821,8 @@
       "type": "cross-KB",
       "query": "差旅报销和远程办公申请分别需要满足哪些人事规定？",
       "hit": true,
-      "rank": 2,
-      "top_score": 0.03227,
+      "rank": 3,
+      "top_score": 0.03126,
       "match": "keyword",
       "retrieval_count": 6
     },
@@ -1833,7 +1833,7 @@
       "query": "公司信息安全规范对数据分级和外部传输有什么要求？",
       "hit": true,
       "rank": 1,
-      "top_score": 0.04522,
+      "top_score": 0.04375,
       "match": "keyword",
       "retrieval_count": 6
     }
@@ -2324,8 +2324,8 @@
       "metrics": {
         "cases": 126,
         "retrieval_cases": 120,
-        "hit_rate": 0.9333,
-        "mrr": 0.8903,
+        "hit_rate": 0.9167,
+        "mrr": 0.9111,
         "abstention_cases": 6,
         "abstention_accuracy": 1.0
       },
@@ -2355,7 +2355,7 @@
           "retrieval_cases": 10,
           "hits": 10,
           "hit_rate": 1.0,
-          "mrr": 0.95,
+          "mrr": 0.9333,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2363,9 +2363,9 @@
         "personal": {
           "cases": 86,
           "retrieval_cases": 80,
-          "hits": 73,
-          "hit_rate": 0.9125,
-          "mrr": 0.8604,
+          "hits": 71,
+          "hit_rate": 0.8875,
+          "mrr": 0.8875,
           "abstention_cases": 6,
           "abstention_correct": 6,
           "abstention_accuracy": 1.0
@@ -2375,7 +2375,7 @@
           "retrieval_cases": 13,
           "hits": 13,
           "hit_rate": 1.0,
-          "mrr": 0.9615,
+          "mrr": 1.0,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2397,7 +2397,7 @@
           "retrieval_cases": 22,
           "hits": 22,
           "hit_rate": 1.0,
-          "mrr": 0.9318,
+          "mrr": 1.0,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2407,7 +2407,7 @@
           "retrieval_cases": 6,
           "hits": 5,
           "hit_rate": 0.8333,
-          "mrr": 0.75,
+          "mrr": 0.7222,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2415,9 +2415,9 @@
         "fact-multi": {
           "cases": 23,
           "retrieval_cases": 23,
-          "hits": 22,
-          "hit_rate": 0.9565,
-          "mrr": 0.8986,
+          "hits": 21,
+          "hit_rate": 0.913,
+          "mrr": 0.913,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2427,7 +2427,7 @@
           "retrieval_cases": 24,
           "hits": 24,
           "hit_rate": 1.0,
-          "mrr": 0.9583,
+          "mrr": 1.0,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2445,9 +2445,9 @@
         "temporal": {
           "cases": 22,
           "retrieval_cases": 22,
-          "hits": 20,
-          "hit_rate": 0.9091,
-          "mrr": 0.8712,
+          "hits": 19,
+          "hit_rate": 0.8636,
+          "mrr": 0.8636,
           "abstention_cases": 0,
           "abstention_correct": 0,
           "abstention_accuracy": 0.0
@@ -2584,7 +2584,7 @@
             "retrieval_cases": 2,
             "hits": 2,
             "hit_rate": 1.0,
-            "mrr": 0.75,
+            "mrr": 0.6667,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2646,7 +2646,7 @@
             "retrieval_cases": 16,
             "hits": 16,
             "hit_rate": 1.0,
-            "mrr": 0.9062,
+            "mrr": 1.0,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2654,9 +2654,9 @@
           "fact-multi": {
             "cases": 16,
             "retrieval_cases": 16,
-            "hits": 15,
-            "hit_rate": 0.9375,
-            "mrr": 0.8542,
+            "hits": 14,
+            "hit_rate": 0.875,
+            "mrr": 0.875,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2666,7 +2666,7 @@
             "retrieval_cases": 16,
             "hits": 16,
             "hit_rate": 1.0,
-            "mrr": 0.9688,
+            "mrr": 1.0,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2684,9 +2684,9 @@
           "temporal": {
             "cases": 16,
             "retrieval_cases": 16,
-            "hits": 14,
-            "hit_rate": 0.875,
-            "mrr": 0.8229,
+            "hits": 13,
+            "hit_rate": 0.8125,
+            "mrr": 0.8125,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2728,7 +2728,7 @@
             "retrieval_cases": 2,
             "hits": 2,
             "hit_rate": 1.0,
-            "mrr": 0.75,
+            "mrr": 1.0,
             "abstention_cases": 0,
             "abstention_correct": 0,
             "abstention_accuracy": 0.0
@@ -2760,12 +2760,12 @@
       "metrics": {
         "cases": 0,
         "retrieval_cases": 0,
-        "hit_rate": 0.2416,
-        "mrr": 0.2653,
+        "hit_rate": 0.225,
+        "mrr": 0.2861,
         "abstention_cases": 0,
         "abstention_accuracy": 0.1667
       },
-      "personal_hit_rate": 0.3625,
+      "personal_hit_rate": 0.3375,
       "paraphrase_hit_rate": 0.1739
     },
     "owner_ddl": [
@@ -2775,13 +2775,14 @@
       "CREATE INDEX IF NOT EXISTS idx_vectors_vec_hnsw ON vectors USING hnsw (vec vector_cosine_ops);"
     ],
     "backfill": {
-      "chunk_count": 35233,
-      "vector_count": 35233,
-      "full_run_backfilled": 35201,
-      "trial_backfilled": 32,
-      "batches": 1102,
+      "chunk_count": 40289,
+      "vector_count": 40289,
+      "initial_full_backfilled": 35201,
+      "initial_trial_backfilled": 32,
+      "incremental_backfilled": 5056,
+      "batches_total": 1263,
       "batch_size": 32,
-      "elapsed_seconds": 847.794,
+      "elapsed_seconds_total": 986.071,
       "resumable_rerun_backfilled": 0
     }
   }
