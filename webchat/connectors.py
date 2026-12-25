@@ -422,9 +422,10 @@ KNOWN_CONNECTORS: list[dict[str, Any]] = [
 
 
 def known_for(query: str) -> list[dict[str, Any]]:
-    text = (query or "").lower()
-    if any(word in text for word in ("天气", "weather", "气温", "温度")):
-        return [dict(item) for item in KNOWN_CONNECTORS]
+    """已废弃关键词特例路由：一律走通用 propose_with_llm 生成连接器。
+
+    KNOWN_CONNECTORS 保留在 /api/connectors/catalog 作为示例展示。
+    """
     return []
 
 

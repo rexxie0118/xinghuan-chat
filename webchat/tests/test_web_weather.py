@@ -11,16 +11,10 @@ from kb.context_assembler import WEB_LOOKUP_TEXT, ContextAssembler
 
 
 EXPECTED_WEB_LOOKUP_TEXT = (
-    "当用户询问天气/时效性事实时，容器内可直接访问外网。"
-    "天气：先 curl "
-    "'https://geocoding-api.open-meteo.com/v1/search?name=<城市>&language=zh' "
-    "取 latitude/longitude，再 curl "
-    "'https://api.open-meteo.com/v1/forecast?"
-    "latitude=<lat>&longitude=<lon>&current=temperature_2m,weather_code,"
-    "wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code"
-    "&timezone=auto'。"
-    "当前事件：curl 'https://api.duckduckgo.com/?q=<问题>&format=json'。"
+    "如需联网（天气/新闻/时效性事实），走 Agent 层调用 scripts/xh-web"
+    "（weather|search|fetch 子命令）；RAG 直答不带联网能力。"
 )
+
 from webchat.tools import ToolRegistry
 from webchat.websearch import (
     OpenMeteoService,

@@ -93,8 +93,7 @@ class ConnectorTest(unittest.TestCase):
             service = ConnectorService(SimpleNamespace(db_path=db), tools)
             service.register(spec)
             self.assertIn("connector.demo_weather", [t.name for t in tools.list_tools()])
-            self.assertEqual(known_for("天气")[0]["name"], "weather_geocode")
-            self.assertEqual(known_for("天气")[0]["params"]["city"]["key"], "name")
+            self.assertEqual(known_for("天气"), [])  # 关键词特例已废弃，一律走通用 propose
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
