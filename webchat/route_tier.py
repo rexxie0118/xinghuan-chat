@@ -151,6 +151,7 @@ def route_tier(
     assembled_report: Any,
     complexity: Any,
     mode: str = "",
+    skill_match: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate the four routing signals and apply the mode override.
 
@@ -189,6 +190,8 @@ def route_tier(
             "execution_verb": execution_verb,
             "execution_verbs": verb_hits,
             "rule_tier": rule_tier,
+            "skill_match": dict(skill_match) if isinstance(skill_match, Mapping) else None,
         },
+        "skill_match": dict(skill_match) if isinstance(skill_match, Mapping) else None,
         "override": normalized_mode != "auto",
     }

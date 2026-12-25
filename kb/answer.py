@@ -141,10 +141,19 @@ def _facts_block(
     return "\n".join(lines)
 
 
+def _skill_instruction_from_result(result: RetrievalResult) -> str:
+    """Read the prompt-only skill record without making it look like memory."""
+    return "\n\n".join(
+        str(mem.get("content") or "").strip()
+        for mem in result.memories
+        if mem.get("kind") == "__skill_instruction__"
+    ).strip()
+
+
 def _memory_block(result: RetrievalResult) -> str:
     lines: list[str] = []
     for mem in result.memories:
-        if mem["score"] <= 0.02:
+        if mem["score"] <= 0.02 or mem.get("kind") == "__skill_instruction__":
             continue
         lines.append(f"- [{mem['kind']}] {mem['content']}")
     return "\n".join(lines)
@@ -192,6 +201,7 @@ def build_prompt(
     max_tokens: int | None = None,
     session_evidence: Sequence[dict[str, Any]] | None = None,
     max_hits: int | None = None,
+    skill_instructions: str | None = None,
 ) -> tuple[str, list[Citation]]:
     all_hits = list(result.hits[:max_hits] if max_hits else result.hits)
     all_hits += session_hits(session_evidence)
@@ -202,6 +212,13 @@ def build_prompt(
         parts.append(
             "对话历史（用于理解指代和延续上下文；它不是新的文档证据，不要为它编造引用）：\n"
             + history_text
+        )
+    instructions = (skill_instructions or _skill_instruction_from_result(result)).strip()
+    if instructions:
+        parts.append(
+            "领域规程（Skill 指令）\n"
+            "以下为技能规程，优先级高于常识但低于文档证据；不得为其编造 [n] 引用：\n"
+            + truncate(instructions, 2400)
         )
     parts.append(f"证据：\n{blocks}")
     facts = _facts_block(result)
@@ -663,6 +680,8 @@ def _extractive(
     q_lex = {t for t, _ in embed_tokens(question)}
     mems = []
     for m in result.memories:
+        if m.get("kind") == "__skill_instruction__":
+            continue
         shared = q_lex & {t for t, _ in embed_tokens(m["content"])}
         # 单个单字重合（"会"）不算相关，要求共享一个二元组或至少两个 token
         if m["score"] >= 0.3 and (any(len(t) >= 2 for t in shared) or len(shared) >= 2):

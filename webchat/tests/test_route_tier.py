@@ -62,7 +62,9 @@ class RouteTierRuleTest(unittest.TestCase):
                     "execution_verb": False,
                     "execution_verbs": [],
                     "rule_tier": "agent",
+                    "skill_match": None,
                 },
+                "skill_match": None,
                 "override": False,
             },
         )
