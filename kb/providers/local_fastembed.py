@@ -78,30 +78,32 @@ class LocalFastembedEmbedder:
             if len(values) == 1
             else None
         )
-        with self._lock:
+        with _QUERY_CACHE_LOCK:
             if cache_key is not None:
-                with _QUERY_CACHE_LOCK:
-                    cached = _QUERY_CACHE.get(cache_key)
-                    if cached is not None:
-                        _QUERY_CACHE.move_to_end(cache_key)
-                        return cached.copy()
-            output = np.asarray(
-                list(self._model_instance().embed(values, batch_size=self.batch_size)),
-                dtype=np.float32,
-            )
-            if output.shape[0] != len(values):
-                raise RuntimeError(
-                    f"fastembed 返回行数不匹配：期望 {len(values)}，实际 {output.shape[0]}"
-                )
-            if output.shape[1] != self._dim:
-                raise RuntimeError(
-                    f"fastembed 返回维度不匹配：期望 {self._dim}，实际 {output.shape[1]}"
-                )
-            output = l2_normalize(output)
-            if cache_key is not None:
-                with _QUERY_CACHE_LOCK:
-                    _QUERY_CACHE[cache_key] = output.copy()
+                cached = _QUERY_CACHE.get(cache_key)
+                if cached is not None:
                     _QUERY_CACHE.move_to_end(cache_key)
-                    while len(_QUERY_CACHE) > _QUERY_CACHE_MAX:
-                        _QUERY_CACHE.popitem(last=False)
-            return output
+                    return cached.copy()
+        # 注意：这里不持 self._lock —— onnxruntime InferenceSession.Run 线程安全，
+        # 并发查询/接地判定的编码必须能并行；_model_instance 内部有双重检查锁
+        # 保证模型只加载一次。8 并发压测曾因全锁串行 ~48 次嵌入拖到 20s+ 首字。
+        output = np.asarray(
+            list(self._model_instance().embed(values, batch_size=self.batch_size)),
+            dtype=np.float32,
+        )
+        if output.shape[0] != len(values):
+            raise RuntimeError(
+                f"fastembed 返回行数不匹配：期望 {len(values)}，实际 {output.shape[0]}"
+            )
+        if output.shape[1] != self._dim:
+            raise RuntimeError(
+                f"fastembed 返回维度不匹配：期望 {self._dim}，实际 {output.shape[1]}"
+            )
+        output = l2_normalize(output)
+        if cache_key is not None:
+            with _QUERY_CACHE_LOCK:
+                _QUERY_CACHE[cache_key] = output.copy()
+                _QUERY_CACHE.move_to_end(cache_key)
+                while len(_QUERY_CACHE) > _QUERY_CACHE_MAX:
+                    _QUERY_CACHE.popitem(last=False)
+        return output
