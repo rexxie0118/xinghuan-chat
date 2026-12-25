@@ -29,6 +29,7 @@ from .agent import AgentRunner
 from .artifacts import owns_run, record_run
 from .object_store import build_artifact_store
 from .agent_defs import (
+    ImportedAgent,
     agent_detail,
     build_agent,
     delete_agent,
@@ -61,6 +62,7 @@ from .oidc import (
 from .knowledge import KnowledgeRegistry, KnowledgeService, MultiKnowledgeService
 from kb.ingest import SUPPORTED_SUFFIXES
 from .sandbox import build_sandbox_runner
+from .skill_router import SkillRouter, load_skill_candidates
 from .sandbox.apple_runtime import AppleContainerRuntime, ContainerRuntimeError
 from .sandbox.apple_pool import AppleContainerPool
 from .sandbox.apple_network import network_policy
@@ -202,6 +204,7 @@ class AgentConfigIn(BaseModel):
     entrypoint: str | None = Field(default=None, max_length=200)
     runtime: Literal["python", "bash", "node"] | None = None
     timeout: float | None = Field(default=None, ge=1, le=15)
+    enabled: bool | None = None
 
 
 class GitHubImportIn(BaseModel):
@@ -484,6 +487,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         usage_store=pi_usage_store,
         audit=audit,
     )
+    skill_router = SkillRouter(settings)
+    try:
+        kb_infos = registry.infos
+        warm_service = registry.get(kb_infos[0].id) if kb_infos else None
+        warm_embedder = getattr(getattr(warm_service, "provider", None), "embedder", None)
+        if warm_embedder is not None:
+            warm_db = connect(settings.db_path)
+            try:
+                warm_candidates = load_skill_candidates(
+                    warm_db,
+                    None,
+                    registry_db_path=settings.db_path,
+                )
+            finally:
+                warm_db.close()
+            warmed = skill_router.warm(warm_candidates, warm_embedder)
+            LOG.info("Skill router warmed %d description vectors", warmed)
+    except Exception as exc:  # noqa: BLE001 - vector warming is optional
+        LOG.warning("Skill router warming skipped: %s", type(exc).__name__)
     runner = AgentRunner(
         settings,
         sandbox,
@@ -491,6 +513,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         memory_store=memory_store,
         pi_agent_manager=pi_agent_manager,
         audit=audit,
+        skill_router=skill_router,
     )
     kernel = AgentKernel(settings, runner)
     plugin_host = load_plugin_host(
@@ -1725,9 +1748,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         db = connect(settings.db_path)
         try:
-            agent = get_agent(db, agent_id, user)
+            dept_row = db.execute(
+                "SELECT * FROM department_agents WHERE id=?", (agent_id,)
+            ).fetchone()
+            if dept_row is not None and (
+                user.get("role") == "admin"
+                or dept_row["department"] == user.get("department")
+            ):
+                agent = ImportedAgent(
+                    id=dept_row["id"],
+                    user_id=f"department:{dept_row['department']}",
+                    name=dept_row["name"],
+                    description=dept_row["description"],
+                    markdown=dept_row["markdown"],
+                    entrypoint=dept_row["entrypoint"],
+                    runtime=dept_row["runtime"],
+                    timeout=float(dept_row["timeout"]),
+                    files=[],
+                    created_at=dept_row["created_at"],
+                    kind=dept_row["kind"],
+                )
+            else:
+                agent = get_agent(db, agent_id, user)
             if agent is None:
                 raise HTTPException(status_code=404, detail="Agent 不存在")
+            if payload.enabled is not None:
+                if not agent.user_id.startswith("department:"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="个人 Agent 没有 enabled 状态；可删除或改用部门 Skill",
+                    )
+                if user.get("role") != "admin":
+                    raise HTTPException(status_code=403, detail="部门 Skill 启停仅限管理员")
+                department = agent.user_id.split(":", 1)[1]
+                with db:
+                    db.execute(
+                        "UPDATE department_agents SET enabled=? WHERE id=? AND department=?",
+                        (1 if payload.enabled else 0, agent_id, department),
+                    )
+                row = db.execute(
+                    "SELECT * FROM department_agents WHERE id=?", (agent_id,)
+                ).fetchone()
+                item = {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "description": row["description"],
+                    "entrypoint": row["entrypoint"],
+                    "runtime": row["runtime"],
+                    "timeout": float(row["timeout"]),
+                    "files": [],
+                    "created_at": row["created_at"],
+                    "kind": row["kind"],
+                    "pipeline": False,
+                    "enabled": bool(row["enabled"]),
+                    "scope": "department",
+                    "department": row["department"],
+                }
+                return {"agent": item}
             if payload.entrypoint is None:
                 entrypoint = agent.entrypoint
             else:

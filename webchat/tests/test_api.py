@@ -102,6 +102,28 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(deleted.status_code, 200, deleted.text)
             self.assertFalse(any(item["id"] == row["id"] for item in deleted.json()["documents"]))
 
+    def test_department_skill_enabled_toggle(self):
+        with TestClient(self.app) as client:
+            self.login(client, "admin", "admin1234")
+            resp = client.patch(
+                "/api/agents/dept_hr",
+                json={"enabled": False},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            agent = resp.json()["agent"]
+            self.assertEqual(agent["id"], "dept_hr")
+            self.assertFalse(agent["enabled"])
+            self.assertEqual(agent["scope"], "department")
+            listed = {item["id"] for item in client.get("/api/agents").json()["agents"]}
+            self.assertNotIn("dept_hr", listed)
+            self.login(client, "bob", "bob1234")
+            denied = client.patch("/api/agents/dept_hr", json={"enabled": True})
+            self.assertEqual(denied.status_code, 403)
+            self.login(client, "admin", "admin1234")
+            restored = client.patch("/api/agents/dept_hr", json={"enabled": True})
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertTrue(restored.json()["agent"]["enabled"])
+
     def test_admin_users_endpoint_requires_admin(self):
         with TestClient(self.app) as client:
             self.login(client)

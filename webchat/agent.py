@@ -41,6 +41,7 @@ from .observability import AuditLog
 from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
 from .pi_handoff import build_handoff_brief
 from .route_tier import route_tier
+from .skill_router import SkillMatch, SkillRouter, load_skill_candidates, skill_instruction_memories
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -130,6 +131,7 @@ class AgentRunner:
         pi_agent_manager: Any | None = None,
         audit: AuditLog | None = None,
         complexity_classifier: ComplexityClassifier | None = None,
+        skill_router: SkillRouter | None = None,
     ) -> None:
         self.settings = settings
         self.sandbox = sandbox
@@ -138,6 +140,7 @@ class AgentRunner:
         self.pi_agent_manager = pi_agent_manager
         self.audit = audit
         self.complexity_classifier = complexity_classifier or ComplexityClassifier(settings)
+        self.skill_router = skill_router or SkillRouter(settings)
         self.plugin_host = None
         self.hooks: HookBus | None = None
         self.hook_context: HookContext | None = None
@@ -212,11 +215,12 @@ class AgentRunner:
         mode: str,
         user: dict[str, Any] | None,
         conversation: dict[str, Any] | None,
+        skill_match: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Evaluate the routing rule after assembly and persist its signals."""
         if not getattr(self.settings, "signal_routing_enabled", True):
             return None
-        decision = route_tier(question, assembled_report, complexity, mode)
+        decision = route_tier(question, assembled_report, complexity, mode, skill_match)
         if self.audit is not None:
             self.audit.record(
                 event_type="tier_route",
@@ -234,6 +238,40 @@ class AgentRunner:
                 conversation_id=str((conversation or {}).get("id") or ""),
             )
         return decision
+
+    def _match_skill(
+        self,
+        *,
+        question: str,
+        user: dict[str, Any] | None,
+        kb: KnowledgeService,
+    ) -> tuple[SkillMatch | None, int, int]:
+        """Match enabled existing skills; any failure is equivalent to no match."""
+        if not getattr(self.settings, "skill_router_enabled", True):
+            return None, 0, 0
+        db_path = getattr(self.settings, "db_path", None)
+        if db_path is None:
+            return None, 0, 0
+        started = time.perf_counter()
+        try:
+            db = connect(db_path)
+            try:
+                candidates = load_skill_candidates(
+                    db,
+                    user,
+                    registry_db_path=db_path,
+                )
+            finally:
+                db.close()
+            match, _inner_ms, count = self.skill_router.match(
+                question, candidates, getattr(getattr(kb, "provider", None), "embedder", None)
+            )
+            # Trace and acceptance timing includes storage load, cache lookup and
+            # the single question embedding, not just the final cosine loop.
+            return match, int((time.perf_counter() - started) * 1000), count
+        except Exception as exc:  # noqa: BLE001 - optional router must not break chat
+            LOG.debug("skill router unavailable: %s", type(exc).__name__, exc_info=exc)
+            return None, 0, 0
 
     @staticmethod
     def _apply_rag_override(
@@ -522,6 +560,24 @@ class AgentRunner:
         memories = context.source_items.get("user_memory", [])
         self._audit_context(context, user=user, conversation=conversation)
         context_meta = context.public()
+        skill_match = None
+        skill_match_ms = 0
+        skill_candidates = 0
+        if imported_agent is None:
+            routing_question = question
+            last_user = next(
+                (item.get("content", "") for item in reversed(history)
+                 if item.get("role") == "user"),
+                "",
+            )
+            if last_user and last_user not in question:
+                routing_question = f"{last_user}\n{question}"[:1200]
+            skill_match, skill_match_ms, skill_candidates = self._match_skill(
+                question=routing_question,
+                user=user,
+                kb=kb,
+            )
+        skill_match_public = skill_match.public() if skill_match is not None else None
         tier_route = self._route_tier(
             question=question,
             assembled_report=context,
@@ -529,7 +585,12 @@ class AgentRunner:
             mode=mode,
             user=user,
             conversation=conversation,
+            skill_match=skill_match_public,
         )
+        if skill_match is not None:
+            status("技能匹配", f"命中 {skill_match.name} · score={skill_match.score:.3f}")
+        elif skill_match_ms:
+            status("技能匹配", "无匹配技能")
         if tier_route is not None:
             status(
                 "路由判定",
@@ -590,6 +651,27 @@ class AgentRunner:
                 ),
             ),
         ]
+        base_trace.append(
+            _step(
+                "技能匹配",
+                (
+                    f"命中 {skill_match.name} · score={skill_match.score:.3f}"
+                    if skill_match is not None
+                    else "无匹配技能"
+                ),
+                kind="think",
+                duration_ms=skill_match_ms,
+                data={
+                    "match": skill_match_public,
+                    "candidate_count": skill_candidates,
+                    "threshold": getattr(self.skill_router, "threshold", 0.45),
+                },
+                logic=(
+                    "先做名称/触发词包含并快速短路；否则复用启动时预编码的技能描述向量，"
+                    "只对当前问题编码一次。技能只增强回答方式，不改变 direct/agent tier。"
+                ),
+            )
+        )
         if classification is not None:
             base_trace.append(
                 _step(
@@ -672,18 +754,39 @@ class AgentRunner:
                 )
             )
 
-        if imported_agent is not None:
-            status("运行导入 Agent", f"执行 {imported_agent.entrypoint or '知识库回答'}")
+        # Agent mode keeps the existing imported-skill executor; RAG stays on
+        # the direct streaming path and only decorates its prompt.
+        prompt_memories = memories + skill_instruction_memories(skill_match)
+        if imported_agent is not None or (skill_match is not None and mode == "agent"):
+            execution_agent = imported_agent
+            if execution_agent is None:
+                execution_agent = ImportedAgent(
+                    id=skill_match.id,
+                    user_id=f"auto:{skill_match.source}",
+                    name=skill_match.name,
+                    description="",
+                    markdown=skill_match.markdown,
+                    entrypoint="",
+                    runtime="python",
+                    timeout=10.0,
+                    files=[],
+                    created_at="",
+                    kind="skill",
+                )
+            status("运行 Skill", f"执行 {execution_agent.entrypoint or '知识库回答'}")
             imported_result = self._run_imported(
-                agent=imported_agent,
+                agent=execution_agent,
                 question=question,
                 result=result,
                 base_trace=base_trace,
                 kb=kb,
                 history=history,
-                memories=memories,
+                memories=prompt_memories,
                 cancel_token=cancel_token,
             )
+            if skill_match is not None:
+                imported_result.meta["skill_match"] = skill_match_public
+                imported_result.meta["auto_skill"] = imported_agent is None
             return self._label_complexity(imported_result, classification)
 
         if self.settings.agent_enabled:
@@ -785,7 +888,7 @@ class AgentRunner:
                         "result": result,
                         "kb": kb,
                         "history": history,
-                        "memories": memories,
+                        "memories": prompt_memories,
                         "session_evidence": result.get("history_evidence", []),
                         "on_delta": stream_answer_delta,
                         "on_status": stream_answer_status,
@@ -797,7 +900,7 @@ class AgentRunner:
                     accepts_stream = "on_delta" in inspect.signature(kb.answer).parameters
                 except (TypeError, ValueError):
                     accepts_stream = False
-                answer_kwargs: dict[str, Any] = {"memories": memories}
+                answer_kwargs: dict[str, Any] = {"memories": prompt_memories}
                 if accepts_stream:
                     answer_kwargs.update(
                         on_delta=stream_answer_delta,
@@ -1819,6 +1922,7 @@ class AgentRunner:
                     result=result,
                     kb=kb,
                     history=history,
+                    memories=[m for m in (memories or []) if m.get("kind") != "__skill_instruction__"],
                 )
                 if skill_answer:
                     trace.append(
@@ -1855,7 +1959,7 @@ class AgentRunner:
 
         # Fallback: use the same grounded answer path as Chat mode.
         try:
-            fallback = kb.answer(question, result, history=history)
+            fallback = kb.answer(question, result, history=history, memories=memories or [])
             answer_dict = fallback.to_dict()
             answer_dict["answer"] = _clean_extractive(answer_dict.get("answer", ""))
         except Exception as exc:  # noqa: BLE001
@@ -1926,6 +2030,7 @@ class AgentRunner:
         kb: KnowledgeService,
         history: list[dict[str, str]],
         force_html: bool = False,
+        memories: list[dict[str, Any]] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         hits = result.get("hits", [])[:6]
         if not hits:
