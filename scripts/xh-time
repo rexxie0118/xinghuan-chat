@@ -1,0 +1,107 @@
+#!/Users/mac/code/xinghuan-chat/.venv/bin/python
+"""Deterministic date/time helper for agents. Timezone is Asia/Shanghai."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+TZ = ZoneInfo("Asia/Shanghai")
+WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+DURATION_RE = re.compile(r"^([1-9]\d*)([dwm])$", re.I)
+
+
+def _today() -> date:
+    return datetime.now(TZ).date()
+
+
+def _weekday(value: date) -> str:
+    return WEEKDAYS[value.weekday()]
+
+
+def plus_duration(value: date, duration: str) -> date:
+    match = DURATION_RE.fullmatch(duration)
+    if not match:
+        raise ValueError("时长格式必须是 Nd / Nw / Nm，例如 3d、2w、1m")
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    if unit == "d":
+        return value + timedelta(days=amount)
+    if unit == "w":
+        return value + timedelta(weeks=amount)
+    # Preserve the input day across the whole duration and clamp only when the
+    # target month lacks it. Thus 2024-01-31 + 2m is 2024-03-31, while +1m is
+    # 2024-02-29 on a leap year and 2024-04-30 + 1m remains 2024-05-30.
+    return _add_months_keep_day(value, amount)
+
+
+def _days_in_month(year: int, month: int) -> int:
+    if month == 12:
+        return (date(year + 1, 1, 1) - timedelta(days=1)).day
+    return (date(year, month + 1, 1) - timedelta(days=1)).day
+
+
+def _add_months_keep_day(value: date, months: int) -> date:
+    month_index = value.year * 12 + value.month - 1 + months
+    year = month_index // 12
+    month = month_index % 12 + 1
+    return date(year, month, min(value.day, _days_in_month(year, month)))
+
+
+def _parse_date(value: str) -> date:
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("日期格式必须是 YYYY-MM-DD") from exc
+    if parsed.isoformat() != value:
+        raise ValueError("日期格式必须是 YYYY-MM-DD")
+    return parsed
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="xh-time", description="星环 Chat 时间工具（Asia/Shanghai）"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("now", help="显示当前 ISO 时间和中文星期")
+    plus = commands.add_parser("plus", help="计算 N 天/周/月后的日期")
+    plus.add_argument("duration", help="时长，例如 3d、2w、1m")
+    weekday = commands.add_parser("weekday", help="显示日期是星期几")
+    weekday.add_argument("date", help="日期，YYYY-MM-DD")
+    diff = commands.add_parser("diff", help="显示目标日期距今天数")
+    diff.add_argument("date", help="日期，YYYY-MM-DD")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "now":
+            current = datetime.now(TZ)
+            print(f"{current.isoformat(timespec='seconds')} {_weekday(current.date())}")
+            return 0
+        if args.command == "plus":
+            result = plus_duration(_today(), args.duration)
+        else:
+            parsed = _parse_date(args.date)
+            if args.command == "weekday":
+                result = parsed
+                print(f"{result.isoformat()} {_weekday(result)}")
+                return 0
+            days = (parsed - _today()).days
+            print(f"{days}")
+            return 0
+        print(f"{result.isoformat()} {_weekday(result)}")
+        return 0
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
