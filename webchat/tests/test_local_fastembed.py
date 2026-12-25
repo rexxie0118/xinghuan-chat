@@ -77,6 +77,48 @@ class LocalFastembedProviderTest(unittest.TestCase):
             _MODEL_CACHE.clear()
             _MODEL_CACHE.update(saved_cache)
 
+    def test_concurrent_first_embed_loads_model_once_across_instances(self):
+        import threading
+        import time
+
+        saved_cache = dict(_MODEL_CACHE)
+        _MODEL_CACHE.clear()
+        n = 8
+        load_lock = threading.Lock()
+        calls: list[str] = []
+
+        def loader(model, cache_dir, threads):
+            time.sleep(0.02)  # 若锁回归，这里会放大竞态窗口便于发现重复加载
+            with load_lock:
+                calls.append(model)
+            return FakeEmbedder()
+
+        try:
+            with patch("kb.providers.local_fastembed._load_model", loader):
+                embedders = [LocalFastembedEmbedder(dim=8) for _ in range(n)]
+                errors: list[Exception] = []
+
+                def run(idx: int) -> None:
+                    try:
+                        embedders[idx].embed([f"q{idx}"])
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+
+            self.assertEqual(errors, [])
+            self.assertEqual(calls, ["BAAI/bge-small-zh-v1.5"])
+            self.assertIsNotNone(embedders[0]._model)
+            for embedder in embedders[1:]:
+                self.assertIs(embedder._model, embedders[0]._model)
+        finally:
+            _MODEL_CACHE.clear()
+            _MODEL_CACHE.update(saved_cache)
+
     def test_factory_accepts_embedding_override_and_stays_lazy(self):
         config = {
             "provider": {

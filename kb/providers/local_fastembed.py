@@ -50,7 +50,6 @@ class LocalFastembedEmbedder:
         self.cache_dir = cache_dir
         self.threads = threads
         self._model: Any | None = None
-        self._lock = threading.RLock()
 
     @property
     def dim(self) -> int:
@@ -59,7 +58,7 @@ class LocalFastembedEmbedder:
     def _model_instance(self) -> Any:
         if self._model is None:
             key = (self.model, self.cache_dir, self.threads)
-            with self._lock:
+            with _MODEL_LOCK:
                 if self._model is None:
                     self._model = _MODEL_CACHE.get(key)
                     if self._model is None:
@@ -84,9 +83,11 @@ class LocalFastembedEmbedder:
                 if cached is not None:
                     _QUERY_CACHE.move_to_end(cache_key)
                     return cached.copy()
-        # 注意：这里不持 self._lock —— onnxruntime InferenceSession.Run 线程安全，
-        # 并发查询/接地判定的编码必须能并行；_model_instance 内部有双重检查锁
-        # 保证模型只加载一次。8 并发压测曾因全锁串行 ~48 次嵌入拖到 20s+ 首字。
+        # 注意：这里不持模型锁 —— onnxruntime InferenceSession.Run 线程安全，
+        # fastembed 的 HF tokenizers 内部有锁，tokenize 亦安全；并发查询/接地
+        # 判定的编码必须能并行。_model_instance 内部用模块级 _MODEL_LOCK 双重
+        # 检查，保证模型只加载一次（跨实例也安全）。
+        # 8 并发压测曾因全锁串行 ~48 次嵌入拖到 20s+ 首字。
         output = np.asarray(
             list(self._model_instance().embed(values, batch_size=self.batch_size)),
             dtype=np.float32,

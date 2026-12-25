@@ -39,7 +39,7 @@ class VaultCliTest(unittest.TestCase):
     def test_search_prefers_ripgrep_and_limits_relative_matches(self):
         code, text = self.run_cli(["search", "商鞅", "--limit", "1"])
         self.assertEqual(code, 0)
-        self.assertEqual(text.splitlines()[0], f"vault root: {self.root}")
+        self.assertNotIn("vault root:", text)
         self.assertIn("笔记.md:5: ## 商鞅", text)
         self.assertNotIn("笔记.md:19", text)
 
@@ -48,6 +48,17 @@ class VaultCliTest(unittest.TestCase):
             code, text = self.run_cli(["search", "变法内容"])
         self.assertEqual(code, 0)
         self.assertIn("笔记.md:7: 变法内容。", text)
+
+    def test_search_python_fallback_skips_symlinked_markdown_outside_vault(self):
+        with tempfile.TemporaryDirectory() as outside_dir:
+            outside = Path(outside_dir) / "outside.md"
+            outside.write_text("机密内容\n", encoding="utf-8")
+            (self.root / "escape.md").symlink_to(outside)
+            with mock.patch("webchat.vaultcli.shutil.which", return_value=None):
+                code, text = self.run_cli(["search", "变法内容"])
+        self.assertEqual(code, 0)
+        self.assertIn("笔记.md:7: 变法内容。", text)
+        self.assertNotIn("机密内容", text)
 
     def test_read_whole_note_and_heading_section(self):
         code, whole = self.run_cli(["read", "笔记.md"])

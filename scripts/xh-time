@@ -1,4 +1,4 @@
-#!/Users/mac/code/xinghuan-chat/.venv/bin/python
+#!/usr/bin/env python3
 """Deterministic date/time helper for agents. Timezone is Asia/Shanghai."""
 
 from __future__ import annotations

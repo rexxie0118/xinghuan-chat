@@ -95,7 +95,11 @@ def _iter_markdown_files(vault_root: Path) -> Iterable[Path]:
             current_path = Path(current)
             relative = current_path.relative_to(vault_root)
             relative_file = relative / file_name if relative.parts else Path(file_name)
-            path = _safe_path(vault_root, relative_file)
+            try:
+                path = _safe_path(vault_root, relative_file)
+            except VaultError:
+                # 符号链接指向 vault 外时跳过，而不是让整个搜索失败。
+                continue
             if path.is_file():
                 yield path
 
@@ -460,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         vault_root = _resolve_vault_root()
-        print(f"vault root: {vault_root}")
+        print(f"vault root: {vault_root}", file=sys.stderr)
 
         if args.command == "search":
             query = args.query.strip()

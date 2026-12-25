@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import unittest
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 
 from webchat import ghcli
@@ -77,6 +78,26 @@ class GhCliTest(unittest.TestCase):
             ghcli._contents_url = original_url
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, "pdf/\nSKILL.md\n")
+
+    def test_redirect_handler_rejects_non_allowlisted_targets(self):
+        handler = ghcli._SafeRedirects()
+        req = urllib.request.Request(
+            "https://raw.githubusercontent.com/o/r/main/README.md"
+        )
+        with self.assertRaisesRegex(ghcli.CliError, "重定向目标不在允许域内"):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example.com/x")
+        with self.assertRaisesRegex(ghcli.CliError, "重定向目标不在允许域内"):
+            handler.redirect_request(
+                req, None, 302, "Found", {},
+                "http://raw.githubusercontent.com/o/r/main/README.md",
+            )
+        new = handler.redirect_request(
+            req, None, 302, "Found", {},
+            "https://github.com/o/r/main/README.md",
+        )
+        self.assertEqual(
+            new.get_full_url(), "https://github.com/o/r/main/README.md"
+        )
 
     def test_tree_rate_limit_has_clear_token_hint(self):
         original_get = ghcli._http_get
