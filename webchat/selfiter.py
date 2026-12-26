@@ -505,6 +505,9 @@ def main() -> None:
                     total_timeout=args.total_timeout,
                     max_consecutive_errors=3,
                     max_total_tokens=args.max_total_tokens,
+                    # selfiter 没有后续 agent 可升级；关闭 mini 的升级阈值，
+                    # 否则 20k tokens 时会被 TokenThresholdReached 提前终止。
+                    escalate_total_tokens=0,
                 )
                 return MiniAgentImplementer(
                     chat,
@@ -535,6 +538,7 @@ def main() -> None:
                 total_timeout=args.total_timeout,
                 max_consecutive_errors=3,
                 max_total_tokens=args.max_total_tokens,
+                escalate_total_tokens=0,
             )
             balance_gate = None
             startup_warning = ""
