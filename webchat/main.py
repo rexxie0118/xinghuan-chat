@@ -2460,7 +2460,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             disconnected = False
             while True:
-                event, data = await queue.get()
+                try:
+                    event, data = await asyncio.wait_for(queue.get(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    # 长工具调用/长生成期间保持 SSE 活跃，避免移动端/代理
+                    # 因长时间无数据而断流（会显示 Load failed）。
+                    yield ": keep-alive\n\n"
+                    continue
                 if event == "__end__":
                     break
                 if event == "result":
