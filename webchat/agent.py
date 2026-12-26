@@ -120,6 +120,11 @@ SMALLTALK = re.compile(
     re.IGNORECASE,
 )
 
+# Questions carrying an external URL (GitHub repo, webpage…) belong to the
+# agent chain (mini/pi have xh-web / xh-gh web access); auto skill matching
+# must not hijack them into the KB-only Prompt Skill path.
+EXTERNAL_URL_RE = re.compile(r"https?://", re.IGNORECASE)
+
 
 class AgentRunner:
     def __init__(
@@ -258,6 +263,8 @@ class AgentRunner:
     ) -> tuple[SkillMatch | None, int, int]:
         """Match enabled existing skills; any failure is equivalent to no match."""
         if not getattr(self.settings, "skill_router_enabled", True):
+            return None, 0, 0
+        if EXTERNAL_URL_RE.search(question or ""):
             return None, 0, 0
         db_path = getattr(self.settings, "db_path", None)
         if db_path is None:

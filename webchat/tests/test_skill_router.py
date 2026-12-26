@@ -166,6 +166,15 @@ class SkillRunnerWiringTest(unittest.TestCase):
         self.assertLessEqual(elapsed, 50)
         self.assertEqual(count, 1)
 
+    def test_external_url_question_skips_skill_match(self):
+        match, elapsed, count = self.runner._match_skill(
+            question="访问这个 GitHub 仓库看看内容：https://github.com/mssteuer/lossless-hermes-py",
+            user={"id": "u1", "role": "member", "department": "人事部"},
+            kb=self.kb,
+        )
+        self.assertIsNone(match)
+        self.assertEqual((elapsed, count), (0, 0))
+
     def test_disabled_department_skill_has_zero_regression_match(self):
         db = connect(self.db_path)
         try:
