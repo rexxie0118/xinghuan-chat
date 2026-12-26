@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import unittest
 from importlib.machinery import SourceFileLoader
 from datetime import date
@@ -53,6 +55,35 @@ class XhTimeTest(unittest.TestCase):
             xh_time.plus_duration(date(2024, 1, 1), "1x")
         with self.assertRaises(ValueError):
             xh_time._parse_date("2023-02-29")
+
+
+    def _run_weekday(self, value: str) -> str:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = xh_time.main(["weekday", value])
+        self.assertEqual(code, 0)
+        return buffer.getvalue().strip()
+
+    def test_weekday_cli_leap_year_boundary(self):
+        self.assertEqual(self._run_weekday("2024-02-29"), "2024-02-29 星期四")
+        self.assertEqual(self._run_weekday("2023-02-28"), "2023-02-28 星期二")
+        self.assertEqual(self._run_weekday("2024-03-01"), "2024-03-01 星期五")
+
+    def test_weekday_cli_month_end_boundary(self):
+        self.assertEqual(self._run_weekday("2026-01-31"), "2026-01-31 星期六")
+        self.assertEqual(self._run_weekday("2026-02-28"), "2026-02-28 星期六")
+        self.assertEqual(self._run_weekday("2026-03-01"), "2026-03-01 星期日")
+
+    def test_weekday_cli_year_boundary(self):
+        self.assertEqual(self._run_weekday("2025-12-31"), "2025-12-31 星期三")
+        self.assertEqual(self._run_weekday("2026-01-01"), "2026-01-01 星期四")
+
+    def test_weekday_cli_rejects_invalid_date(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer):
+            code = xh_time.main(["weekday", "2023-02-29"])
+        self.assertEqual(code, 2)
+        self.assertIn("错误：", buffer.getvalue())
 
 
 if __name__ == "__main__":
