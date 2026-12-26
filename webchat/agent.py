@@ -254,6 +254,85 @@ class AgentRunner:
             )
         return decision
 
+    def _maybe_selfiter_command(
+        self,
+        question: str,
+        *,
+        user: dict[str, Any] | None,
+        conversation: dict[str, Any] | None,
+        mode: str,
+    ) -> AgentResult | None:
+        """Handle chat-triggered selfiter commands (/selfiter …) by enqueueing a job.
+
+        The chat request runs on the host, but selfiter needs the repo + full
+        test gate (~20 min), so the service only writes a queue file and the
+        host-side worker (webchat.selfiter_worker) executes it.
+        """
+        from .selfiter_queue import enqueue, parse_selfiter_command, queue_root
+
+        instructions = parse_selfiter_command(question)
+        if instructions is None:
+            return None
+        if str((user or {}).get("role") or "") != "admin":
+            return AgentResult(
+                answer="仅管理员可以在聊天里触发自我迭代。",
+                trace=[_step("自我迭代", "非管理员，拒绝入队", kind="error", status="error")],
+                engine="local",
+                mode=mode,
+                warnings=["仅管理员可触发自我迭代"],
+                meta={"answer_mode": "selfiter_denied"},
+            )
+        if not instructions:
+            return AgentResult(
+                answer=(
+                    "请在命令后附上任务说明，例如：\n"
+                    "/selfiter 任务：……\n范围：……\n验收：……\n纪律：……"
+                ),
+                trace=[_step("自我迭代", "缺少任务说明", kind="check")],
+                engine="local",
+                mode=mode,
+                meta={"answer_mode": "selfiter_missing_instructions"},
+            )
+        backend = str(getattr(self.settings, "selfiter_backend", "mini") or "mini")
+        try:
+            job = enqueue(
+                queue_root(self.settings),
+                title="",
+                instructions=instructions,
+                created_by=str((user or {}).get("id") or ""),
+                conversation_id=str((conversation or {}).get("id") or ""),
+                backend=backend,
+            )
+        except Exception as exc:  # noqa: BLE001 - queue failure must not crash chat
+            LOG.warning("selfiter enqueue failed: %s", exc)
+            return AgentResult(
+                answer=f"自我迭代任务入队失败：{type(exc).__name__}: {exc}",
+                trace=[_step("自我迭代", "入队失败", kind="error", status="error")],
+                engine="local",
+                mode=mode,
+                warnings=["自我迭代入队失败"],
+                meta={"answer_mode": "selfiter_enqueue_failed"},
+            )
+        return AgentResult(
+            answer=(
+                f"已入队自我迭代任务 `{job['id']}`：**{job['title']}**\n\n"
+                "宿主机 worker 将按顺序执行：隔离 worktree → 自主实现 → 全量测试门控 → "
+                "通过后保留分支 `selfiter/{job_id}` 等待审查合并（不会自动合并 main）。\n"
+                "完成后会自动在本会话回帖结果。"
+            ),
+            trace=[
+                _step(
+                    "自我迭代入队",
+                    f"{job['id']} · {job['title']} · backend={backend}",
+                    kind="check",
+                    data={"job_id": job["id"], "backend": backend},
+                )
+            ],
+            engine="local",
+            mode=mode,
+            meta={"answer_mode": "selfiter_submitted", "selfiter_job": job},
+        )
+
     def _match_skill(
         self,
         *,
@@ -499,6 +578,13 @@ class AgentRunner:
         mode = "rag" if mode == "rag" else "agent"
         self._check_cancel(cancel_token)
         status = on_status or (lambda _title, _detail: None)
+
+        selfiter_reply = self._maybe_selfiter_command(
+            question, user=user, conversation=conversation, mode=mode
+        )
+        if selfiter_reply is not None:
+            status("自我迭代", "已提交到宿主机队列")
+            return selfiter_reply
 
         smalltalk = self._smalltalk(kb, question, mode) if imported_agent is None else None
         if smalltalk is not None:

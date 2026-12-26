@@ -39,6 +39,10 @@ from .agent_defs import (
     seed_department_agents,
 )
 from .github_importer import GitHubImportError, import_from_github
+from .selfiter_queue import enqueue as enqueue_selfiter_job
+from .selfiter_queue import get_job as get_selfiter_job
+from .selfiter_queue import list_jobs as list_selfiter_jobs
+from .selfiter_queue import queue_root as selfiter_queue_root
 from .jobs import RedisJobQueue, new_job
 from .concurrency import ConcurrencyGate, QueueFullError, QueueTimeoutError
 from .connectors import ConnectorError, ConnectorService, known_for, parse_spec, propose_with_llm
@@ -205,6 +209,13 @@ class AgentConfigIn(BaseModel):
     runtime: Literal["python", "bash", "node"] | None = None
     timeout: float | None = Field(default=None, ge=1, le=15)
     enabled: bool | None = None
+
+
+class SelfiterJobIn(BaseModel):
+    title: str = Field(default="", max_length=80)
+    instructions: str = Field(min_length=1, max_length=20000)
+    backend: str = Field(default="", max_length=20)
+    conversation_id: str = Field(default="", max_length=80)
 
 
 class GitHubImportIn(BaseModel):
@@ -1544,6 +1555,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "recent": pi_usage_store.recent(user["id"], limit=50),
         }
+
+    @app.post("/api/selfiter/jobs")
+    def selfiter_create_job(
+        payload: SelfiterJobIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        require_admin(user)
+        job = enqueue_selfiter_job(
+            selfiter_queue_root(settings),
+            title=payload.title,
+            instructions=payload.instructions,
+            created_by=str(user.get("id") or ""),
+            conversation_id=payload.conversation_id,
+            backend=payload.backend
+            or str(getattr(settings, "selfiter_backend", "mini") or "mini"),
+        )
+        return {"job": job}
+
+    @app.get("/api/selfiter/jobs")
+    def selfiter_list_jobs(
+        limit: int = Query(default=30, ge=1, le=200), user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        require_admin(user)
+        return {"jobs": list_selfiter_jobs(selfiter_queue_root(settings), limit=limit)}
+
+    @app.get("/api/selfiter/jobs/{job_id}")
+    def selfiter_get_job(job_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        require_admin(user)
+        job = get_selfiter_job(selfiter_queue_root(settings), job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="自我迭代任务不存在")
+        return {"job": job}
 
     @app.patch("/api/admin/users/{user_id}")
     def admin_patch_user(
