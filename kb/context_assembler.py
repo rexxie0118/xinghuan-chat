@@ -721,6 +721,7 @@ class ContextAssembler:
         result: dict[str, Any] | None = None,
         agent_id: str = "",
         memory_items: list[dict[str, Any]] | None = None,
+        include_history: bool = True,
     ) -> AssembledContext:
         history = [dict(item) for item in (history or [])]
         self._begin_tool_cycle()
@@ -733,7 +734,9 @@ class ContextAssembler:
             "user_id": str((user or {}).get("id") or ""),
             "conversation": conversation or {},
             "conversation_id": str((conversation or {}).get("id") or ""),
-            "history": history,
+            # pi（带持久会话树）自己在 session 里维护对话历史与压缩；
+            # 传给 pi 的 prompt 不再重复注入星环的 history_recent。
+            "history": history if include_history else [],
             "result": result or {},
             "agent_id": agent_id,
             "memory_items": memory_items,

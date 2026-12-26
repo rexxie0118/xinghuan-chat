@@ -1357,6 +1357,8 @@ class AgentRunner:
             context_assembler = ContextAssembler(self.settings)
             context_assembler.start_session(user, conversation, history)
         context_assembler.observe_question(question, conversation=conversation)
+        # pi 拥有自己的持久会话树与压缩（JSONL tree + compaction）：历史由
+        # pi session 负责，这里不再注入 history_recent，避免双重摘要/重复 token。
         context = context_assembler.assemble(
             question,
             mode="agent",
@@ -1365,6 +1367,7 @@ class AgentRunner:
             conversation=conversation,
             result=result,
             memory_items=memories,
+            include_history=False,
         )
         prompt = context_assembler.format_pi_prompt(context, handoff_brief=handoff_brief)
 

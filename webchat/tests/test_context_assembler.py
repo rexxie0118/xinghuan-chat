@@ -83,6 +83,19 @@ class ContextAssemblerTest(unittest.TestCase):
                 self.assertIn("memory_l1", context.sources_hit)
                 self.assertIn(anchor, context.text)
 
+    def test_include_history_false_omits_history_recent(self):
+        assembler = ContextAssembler(FakeSettings())
+        context = assembler.assemble(
+            "继续",
+            mode="agent",
+            user={"id": "u"},
+            history=[{"role": "user", "content": "上一句"}],
+            result={"hits": [], "graph": {}},
+            include_history=False,
+        )
+        self.assertNotIn("history_recent", context.sources_hit)
+        self.assertNotIn("上一句", context.text)
+
     def test_followup_boosts_recent_history(self):
         assembler = ContextAssembler(FakeSettings())
         context = assembler.assemble(

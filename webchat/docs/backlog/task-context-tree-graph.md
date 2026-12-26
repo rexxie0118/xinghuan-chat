@@ -60,6 +60,19 @@
    - 幂等：水位线（covered_until_message_id）确保同批消息不重复压缩；新消息增量压缩
 6. **脱敏**：摘要输入前剥离疑似密钥（`sk-…`/`password=` 等正则），避免摘要泄漏
 
+## 与 pi 会话树的边界（重要）
+
+pi 自己有持久会话树：session JSONL 用 id/parentId 组成可分支树；auto-compaction
+（contextWindow - reserveTokens 触发，保留 keepRecentTokens 原文，追加 CompactionEntry）
++ 分支摘要（BranchSummaryEntry）。**禁止对 pi 会话二次压缩**：
+
+- agent/pi 路径：pi session 拥有对话历史与压缩；星环给 pi 的 prompt 不带
+  `history_recent`（已由 `include_history=False` 落实），只带 question / KB 证据 /
+  图谱 / user_memory / 快照 / skill 规程
+- 星环的树+图压缩只作用于 PG `messages` → RAG 直答 / mini / 审计（这些路径无状态）
+- 分支语义：pi 的树是会话分支日志；星环 v2 的树是摘要层级 DAG + 话题支线图——
+  两层各自演进，不互相改写；平台级 conversation L1 摘要保持引擎无关
+
 ## 边界
 
 - 不动检索/融合/接地/答案生成；不改 kb/ 检索层；v1 的触发器与配置键升级复用

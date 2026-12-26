@@ -100,7 +100,9 @@ class PiRoutingTest(unittest.TestCase):
         )
         call = manager.calls[0]
         self.assertTrue(call["prompt"].startswith("用户核心记忆快照"))
-        self.assertIn("对话历史", call["prompt"])
+        # pi 拥有自己的会话树/session 上下文：星环不再重复注入 history_recent
+        self.assertNotIn("近期对话历史", call["prompt"])
+        self.assertNotIn("上一句", call["prompt"])
         self.assertEqual(call["user_id"], "u1")
         self.assertEqual(call["conversation_id"], "c1")
         self.assertIn("用户问题：解释年假", call["prompt"])
