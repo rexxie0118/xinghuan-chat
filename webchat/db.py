@@ -270,6 +270,17 @@ SCHEMA = [
     "CREATE INDEX IF NOT EXISTS idx_conversation_summaries_stale"
     " ON conversation_summaries(stale, created_at DESC)",
     """
+    CREATE TABLE IF NOT EXISTS conversation_compacts (
+        conversation_id   TEXT PRIMARY KEY,
+        summary           TEXT NOT NULL DEFAULT '',
+        covered_until     TEXT NOT NULL DEFAULT '',
+        model             TEXT NOT NULL DEFAULT '',
+        tokens_before     INTEGER NOT NULL DEFAULT 0,
+        tokens_after      INTEGER NOT NULL DEFAULT 0,
+        updated_at        TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS skills_registry (
         name          TEXT PRIMARY KEY UNIQUE,
         git_version   TEXT NOT NULL DEFAULT '',

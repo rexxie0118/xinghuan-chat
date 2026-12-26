@@ -166,7 +166,7 @@ class AgentRunner:
         getter = getattr(host, "get_capability", None)
         return getter(kind, name) if getter else None
 
-    def _context_assembler(self) -> ContextAssembler:
+    def _context_assembler(self, kb: KnowledgeService | None = None) -> ContextAssembler:
         """Create a request-scoped assembler from already-owned dependencies."""
         def summary_loader(conversation_id: str) -> dict[str, Any] | None:
             if not conversation_id:
@@ -179,11 +179,17 @@ class AgentRunner:
 
         return ContextAssembler(
             self.settings,
+            kb=kb,
             memory_store=self.memory_store,
             db_connector=connect,
             history_search=search_messages,
             summary_loader=summary_loader,
             candidate_extractor=extract_candidates,
+            chat_provider=(
+                (lambda: getattr(getattr(kb, "provider", None), "chat", None))
+                if kb is not None
+                else None
+            ),
         )
 
     def _audit_context(
@@ -201,7 +207,11 @@ class AgentRunner:
             component="context_assembler",
             action=str(getattr(context, "settings", {}).get("mode") or "rag"),
             status="ok",
-            metadata={"report": context.report.public(), "sources": context.sources_hit},
+            metadata={
+                "report": context.report.public(),
+                "sources": context.sources_hit,
+                "history_compact": (context.settings or {}).get("history_compact"),
+            },
             user_id=str((user or {}).get("id") or ""),
             conversation_id=str((conversation or {}).get("id") or ""),
         )
@@ -544,7 +554,7 @@ class AgentRunner:
                 ),
             )
         self._check_cancel(cancel_token)
-        assembler = self._context_assembler()
+        assembler = self._context_assembler(kb=kb)
         assembler.start_session(user, conversation, history)
         assembler.observe_question(question, conversation=conversation)
         context = assembler.assemble(
@@ -1150,7 +1160,7 @@ class AgentRunner:
                 cancel_token=cancel_token,
             )
         if context_assembler is None:
-            context_assembler = self._context_assembler()
+            context_assembler = self._context_assembler(kb=kb)
             context_assembler.start_session(user, conversation, history)
             context_assembler.observe_question(question, conversation=conversation)
         runner = MiniAgentRunner(

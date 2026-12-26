@@ -150,6 +150,7 @@ class ContextAssembler:
         summary_loader: Callable[[str], dict[str, Any] | None] | None = None,
         db_connector: Callable[[Any], Any] | None = None,
         candidate_extractor: Callable[[str], list[dict[str, Any]]] | None = None,
+        chat_provider: Any | None = None,
     ) -> None:
         self.settings = settings
         self.kb = kb
@@ -158,6 +159,8 @@ class ContextAssembler:
         self.summary_loader = summary_loader
         self.db_connector = db_connector
         self.candidate_extractor = candidate_extractor
+        self.chat_provider = chat_provider
+        self._history_compact_meta: dict[str, Any] | None = None
         self.session_state = SessionState()
         self.snapshot = FrozenMemorySnapshot(self.session_state)
         self._sources: dict[str, SourceSpec] = {}
@@ -425,8 +428,109 @@ class ContextAssembler:
             output.append(item)
         return output[:8]
 
+    def _history_compact_config(self) -> dict[str, Any]:
+        conf: dict[str, Any] = {"enabled": True, "threshold": 1200, "keep_turns": 6}
+        kb = getattr(self, "kb", None)
+        cfg = getattr(kb, "cfg", None) if kb is not None else None
+        if isinstance(cfg, dict):
+            section = cfg.get("history_compact")
+            if isinstance(section, dict):
+                for key in ("enabled", "threshold", "keep_turns"):
+                    if key in section:
+                        conf[key] = section[key]
+        for attr, key in (
+            ("history_compact_enabled", "enabled"),
+            ("history_compact_threshold", "threshold"),
+            ("history_compact_keep_turns", "keep_turns"),
+        ):
+            value = getattr(self.settings, attr, None)
+            if value is not None:
+                conf[key] = value
+        try:
+            conf["threshold"] = max(50, int(conf["threshold"]))
+            conf["keep_turns"] = max(1, int(conf["keep_turns"]))
+        except (TypeError, ValueError):
+            conf["threshold"], conf["keep_turns"] = 1200, 6
+        conf["enabled"] = bool(conf["enabled"])
+        return conf
+
+    def _history_chat(self) -> Any | None:
+        provider = self.chat_provider
+        if callable(provider):
+            try:
+                provider = provider()
+            except Exception:  # noqa: BLE001
+                provider = None
+        if provider is not None and hasattr(provider, "complete"):
+            return provider
+        kb = getattr(self, "kb", None)
+        return getattr(getattr(kb, "provider", None), "chat", None)
+
     def _fetch_recent_history(self, request: dict[str, Any]) -> list[dict[str, str]]:
-        return [dict(item) for item in (request.get("history") or [])[-8:] if item.get("content")]
+        history = [
+            dict(item) for item in (request.get("history") or []) if item.get("content")
+        ]
+        if not history:
+            self._history_compact_meta = {
+                "enabled": True, "compacted": False,
+                "tokens_before": 0, "tokens_after": 0,
+            }
+            return []
+        conf = self._history_compact_config()
+        if not conf["enabled"]:
+            self._history_compact_meta = {"enabled": False, "compacted": False}
+            return history[-8:]
+
+        from webchat.conversation_compact import compact_history
+
+        conn = None
+        if self.db_connector is not None:
+            try:
+                conn = self.db_connector(self.settings.db_path)
+            except Exception:  # noqa: BLE001
+                conn = None
+        try:
+            outcome = compact_history(
+                conn,
+                str(request.get("conversation_id") or ""),
+                history,
+                chat=self._history_chat(),
+                threshold=conf["threshold"],
+                keep_turns=conf["keep_turns"],
+            )
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._history_compact_meta = {
+            "enabled": True,
+            "compacted": bool(outcome.get("compacted")),
+            "tokens_before": int(outcome.get("tokens_before") or 0),
+            "tokens_after": int(outcome.get("tokens_after") or 0),
+            "threshold": conf["threshold"],
+            "keep_turns": conf["keep_turns"],
+            "degraded": bool(outcome.get("degraded")),
+            "llm_called": bool(outcome.get("llm_called")),
+        }
+        if not outcome.get("compacted"):
+            return history[-8:]
+        items: list[dict[str, str]] = []
+        summary = str(outcome.get("summary") or "").strip()
+        if summary:
+            items.append({"role": "summary", "content": summary})
+        tail = [dict(item) for item in (outcome.get("tail") or []) if item.get("content")]
+        # Budget guard: if summary + fresh tail still exceed the threshold,
+        # drop the oldest tail messages (never the summary).
+        while (
+            tail
+            and len(tail) > 2
+            and estimate_tokens(self._history_text(items + tail)) > conf["threshold"] * 1.1
+        ):
+            tail = tail[1:]
+        items.extend(tail)
+        return items
 
     def _fetch_graph(self, request: dict[str, Any]) -> dict[str, Any]:
         return dict((request.get("result") or {}).get("graph") or {})
@@ -512,12 +616,26 @@ class ContextAssembler:
 
     @staticmethod
     def _history_text(items: list[dict[str, str]]) -> str:
+        summary = ""
+        messages: list[dict[str, str]] = []
+        for item in items:
+            if str(item.get("role") or "") == "summary":
+                summary = str(item.get("content") or "")
+            else:
+                messages.append(item)
+        if not summary:
+            messages = messages[-8:]
         lines = [
             f"{'用户' if item.get('role') == 'user' else '助手'}："
             + " ".join(str(item.get("content") or "").split())[:700]
-            for item in items[-8:]
+            for item in messages
         ]
-        return "近期对话历史：\n" + "\n".join(lines)
+        parts: list[str] = []
+        if summary:
+            parts.append("早期对话摘要：" + summary)
+        if lines:
+            parts.append("近期对话历史：\n" + "\n".join(lines))
+        return "\n".join(parts)
 
     @staticmethod
     def _graph_text(graph: dict[str, Any]) -> str:
@@ -704,7 +822,11 @@ class ContextAssembler:
             source_items=source_items,
             session_state=self.session_state,
             snapshot=self.snapshot,
-            settings={"mode": mode},
+            settings=(
+                {"mode": mode, "history_compact": dict(self._history_compact_meta)}
+                if self._history_compact_meta is not None
+                else {"mode": mode}
+            ),
         )
 
     def format_pi_prompt(

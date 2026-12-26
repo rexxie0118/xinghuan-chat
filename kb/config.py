@@ -64,6 +64,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "abstain_min_unknown": 2,
         "extractive_floor_ratio": 0.85,
     },
+    "history_compact": {
+        "enabled": True,
+        "threshold": 1200,
+        "keep_turns": 6,
+    },
 }
 
 # 各后端的最小可用预设；配置里显式给出的字段仍然优先。

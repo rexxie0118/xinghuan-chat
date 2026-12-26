@@ -83,7 +83,7 @@ class Worker:
                     self.queue.fail(job, "Agent 不存在")
                     return
             history = repo.conversation_context(
-                db, conversation_id=job.conversation_id, user_id=job.user_id, limit=8
+                db, conversation_id=job.conversation_id, user_id=job.user_id, limit=40
             )
             question = str(job.payload.get("content") or "").strip()
             if not question:

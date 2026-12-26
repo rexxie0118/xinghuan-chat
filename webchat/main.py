@@ -2206,8 +2206,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         workspace_service.ensure_workspace(user["id"], conversation_id)
                     except Exception as exc:  # noqa: BLE001 - runtime is optional
                         LOG.warning("container workspace ensure failed: %s", exc)
+                # 40 messages = 20 turns; assembler auto-compacts older turns into a summary
                 history = repo.conversation_context(
-                    db, conversation_id=conversation_id, user_id=user["id"], limit=8
+                    db, conversation_id=conversation_id, user_id=user["id"], limit=40
                 )
                 user_message = repo.add_message(
                     db,

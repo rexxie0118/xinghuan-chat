@@ -13,5 +13,10 @@
   },
   "extraction": {
     "enabled": true
+  },
+  "history_compact": {
+    "enabled": true,
+    "threshold": 1200,
+    "keep_turns": 6
   }
 }

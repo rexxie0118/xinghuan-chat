@@ -36,5 +36,10 @@
     "language": "zh",
     "extractive_floor_ratio": 0.6,
     "abstain_on_unknown_terms": false
+  },
+  "history_compact": {
+    "enabled": true,
+    "threshold": 1200,
+    "keep_turns": 6
   }
 }
