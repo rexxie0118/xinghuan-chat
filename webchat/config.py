@@ -144,6 +144,7 @@ class Settings:
     pi_agent_restart_attempts: int = 3
     pi_agent_restart_backoff_seconds: float = 0.5
     pi_agent_tools: str = "read,edit,write,bash"
+    pi_agent_extensions: str = "1"
     pi_agent_quota_window_seconds: int = 86400
     pi_agent_max_total_tokens_per_window: int = 500000
     pi_agent_max_cost_per_window_cny: float = 1.0
@@ -310,6 +311,7 @@ class Settings:
                 0.0, float(os.getenv("WEBCHAT_PI_AGENT_RESTART_BACKOFF_SECONDS", "0.5"))
             ),
             pi_agent_tools=(os.getenv("WEBCHAT_PI_AGENT_TOOLS") or "read,edit,write,bash").strip(),
+            pi_agent_extensions=(os.getenv("WEBCHAT_PI_EXTENSIONS") or "1").strip(),
             pi_agent_quota_window_seconds=max(
                 60, int(os.getenv("WEBCHAT_PI_AGENT_QUOTA_WINDOW_SECONDS", "86400"))
             ),

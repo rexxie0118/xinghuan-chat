@@ -327,6 +327,8 @@ class PiAgentConfig:
     env_keys: tuple[str, ...] = ()
     start_timeout: float = 15.0
     run_timeout: float = 45.0
+    extensions: tuple[str, ...] = ()
+    extra_env: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -395,6 +397,7 @@ class PiRpcClient:
         *,
         process_factory: Callable[[list[str], str, dict[str, str]], PiProcess] | None = None,
         id_factory: Callable[[], str] | None = None,
+        event_log_reader: Callable[[], str] | None = None,
     ) -> None:
         self.config = config
         self._factory = process_factory or self._default_factory
@@ -402,6 +405,7 @@ class PiRpcClient:
         self.process: PiProcess | None = None
         self.state: dict[str, Any] = {}
         self.session_id: str = config.session_id
+        self.event_log_reader = event_log_reader
 
     @staticmethod
     def _default_factory(argv: list[str], cwd: str, env: dict[str, str]) -> PiProcess:
@@ -431,6 +435,8 @@ class PiRpcClient:
             "--no-context-files",
             "--thinking", "off",
         ]
+        for extension_path in config.extensions:
+            argv.extend(["-e", str(extension_path)])
         tools = config.tools.strip()
         if tools:
             argv.extend(["--tools", tools])
@@ -465,6 +471,8 @@ class PiRpcClient:
                 env[name] = value
         if self.config.agent_dir:
             env["PI_CODING_AGENT_DIR"] = str(Path(self.config.agent_dir).expanduser())
+        for name, value in self.config.extra_env:
+            env[str(name)] = str(value)
         self.process = self._factory(argv, str(Path(self.config.cwd).expanduser()), env)
         self.state = self._request({"type": "get_state"})
         self.session_id = str(self.state.get("sessionId") or self.config.session_id)
@@ -553,6 +561,15 @@ class PiRpcClient:
             session_file=str(self.state.get("sessionFile") or ""),
             aborted=aborted,
         )
+
+    def read_event_log(self) -> str:
+        """Return the raw extension event log text (empty when unavailable)."""
+        if self.event_log_reader is None:
+            return ""
+        try:
+            return self.event_log_reader() or ""
+        except Exception:  # noqa: BLE001 - event log is best effort
+            return ""
 
     def _request(self, command: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         if self.process is None:
@@ -701,6 +718,7 @@ class PiAgentManager:
         self._sessions: dict[tuple[str, str], ManagedPiSession] = {}
         self._locks: dict[tuple[str, str], threading.RLock] = {}
         self._guard = threading.RLock()
+        self._event_offsets: dict[tuple[str, str], int] = {}
         self._escalations: dict[tuple[str, str], int] = {}
         self._gate = threading.Condition(threading.RLock())
         self._active_runs = 0
@@ -734,9 +752,20 @@ class PiAgentManager:
                 raise PiAgentError("pi 容器模式缺少 workspace/runtime 适配器")
             mapping = self.workspace_service.ensure_workspace(user_id, conversation_id)
             key = str(mapping.get("runtime_key") or f"user:{user_id}")
+            from .pi_extensions import (
+                container_event_log,
+                extensions_enabled,
+                sync_container_extensions,
+            )
+
+            extensions: tuple[str, ...] = ()
+            if extensions_enabled(self.settings):
+                extensions = tuple(sync_container_extensions(self.runtime, key))
+            workspace_path = str(mapping.get("workspace_path") or "/workspace/sessions/default")
+            event_log = container_event_log(workspace_path)
             config = PiAgentConfig(
                 command=str(self.settings.pi_container_command),
-                cwd=str(mapping.get("workspace_path") or "/workspace/sessions/default"),
+                cwd=workspace_path,
                 session_dir="/workspace/pi-sessions",
                 session_id=self.session_id(user_id, conversation_id),
                 provider=str(self.settings.pi_provider),
@@ -747,6 +776,11 @@ class PiAgentManager:
                 run_timeout=float(self.settings.pi_run_timeout),
                 inherit_env=False,
                 env_keys=("DEEPSEEK_API_KEY",),
+                extensions=extensions,
+                extra_env=(
+                    ("XH_PI_EVENT_LOG", event_log),
+                    ("XH_PI_PERMISSION_GATE", "on"),
+                ),
             )
             binary = (
                 str(self.settings.pi_container_cli)
@@ -757,13 +791,42 @@ class PiAgentManager:
             factory = ContainerPiProcessFactory(
                 self.runtime, key, binary=binary, user=user
             )
-            return PiRpcClient(config, process_factory=factory)
+
+            def read_container_event_log(runtime=self.runtime, key=key, path=event_log) -> str:
+                try:
+                    result = runtime.exec(key, ["cat", path], timeout=10)
+                    return result.stdout or ""
+                except Exception:  # noqa: BLE001 - best effort
+                    return ""
+
+            return PiRpcClient(
+                config,
+                process_factory=factory,
+                event_log_reader=read_container_event_log,
+            )
 
         root = Path(self.settings.data_dir).expanduser() / "runs" / "pi"
         user_segment = self._safe_segment(user_id)
         conversation_segment = self._safe_segment(conversation_id)
         session_dir = root / user_segment / conversation_segment
         session_dir.mkdir(parents=True, exist_ok=True)
+
+        from .pi_extensions import (
+            EVENT_LOG_FILENAME,
+            REPO_ROOT,
+            TOOL_BRIDGE_TOOLS,
+            local_extension_paths,
+        )
+
+        extensions = tuple(local_extension_paths(self.settings))
+        tools = str(getattr(self.settings, "pi_agent_tools", "") or "")
+        if extensions and tools:
+            parts = [part.strip() for part in tools.split(",") if part.strip()]
+            for name in TOOL_BRIDGE_TOOLS:
+                if name not in parts:
+                    parts.append(name)
+            tools = ",".join(parts)
+        event_log = session_dir / EVENT_LOG_FILENAME
         config = PiAgentConfig(
             command=str(self.settings.pi_command),
             cwd=str(session_dir),
@@ -771,12 +834,26 @@ class PiAgentManager:
             session_id=self.session_id(user_id, conversation_id),
             provider=str(self.settings.pi_provider),
             model=str(self.settings.pi_model),
-            tools=str(getattr(self.settings, "pi_agent_tools", "")),
+            tools=tools,
             agent_dir=str(root / "agent-dir"),
             start_timeout=float(self.settings.pi_start_timeout),
             run_timeout=float(self.settings.pi_run_timeout),
+            extensions=extensions,
+            extra_env=(
+                ("XH_REPO_ROOT", str(REPO_ROOT)),
+                ("XH_PI_EVENT_LOG", str(event_log)),
+                ("XH_PI_PERMISSION_GATE", "on"),
+            ),
         )
-        return PiRpcClient(config)
+
+        def read_local_event_log(path=event_log) -> str:
+            try:
+                target = Path(path)
+                return target.read_text(encoding="utf-8") if target.exists() else ""
+            except Exception:  # noqa: BLE001 - best effort
+                return ""
+
+        return PiRpcClient(config, event_log_reader=read_local_event_log)
 
     def _lock_for(self, key: tuple[str, str]) -> threading.RLock:
         with self._guard:
@@ -831,6 +908,29 @@ class PiAgentManager:
             user_id=user_id,
             conversation_id=conversation_id,
         )
+
+    def _ingest_extension_events(
+        self, key: tuple[str, str], user_id: str, conversation_id: str, client: Any
+    ) -> None:
+        """Read pi extension events incrementally and record them in audit_events."""
+        try:
+            from .pi_extensions import parse_event_lines, record_events
+
+            text = client.read_event_log() if hasattr(client, "read_event_log") else ""
+            if not text:
+                return
+            start = self._event_offsets.get(key, 0)
+            events, next_line = parse_event_lines(text, start)
+            self._event_offsets[key] = next_line
+            if events:
+                record_events(
+                    self.audit,
+                    events,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - audit is best effort
+            LOG.warning("pi extension event ingestion failed: %s", exc)
 
     def _observe_events(
         self,
@@ -1227,6 +1327,7 @@ class PiAgentManager:
                         user_id=user_id,
                         conversation_id=conversation_id,
                     )
+                    self._ingest_extension_events(key, user_id, conversation_id, entry.client)
                     return result
                 except PiProcessError as exc:
                     last_error = exc
