@@ -63,6 +63,7 @@ class Settings:
     kb_db_url: str = ""
     allow_script_exec: bool = True
     sandbox: str = "local"
+    bot_scripts_dir: Path = Path("")
     mcp_config: Path | None = None
     tools_enabled: bool = True
     apple_container_bin: str = "container"
@@ -197,6 +198,9 @@ class Settings:
             ),
             allow_script_exec=_env_bool("WEBCHAT_ALLOW_SCRIPT_EXEC", True),
             sandbox=(os.getenv("WEBCHAT_SANDBOX") or "local").strip(),
+            bot_scripts_dir=Path(
+                os.getenv("WEBCHAT_BOT_SCRIPTS_DIR", data_dir / "bot_scripts")
+            ).expanduser(),
             mcp_config=Path(
                 os.getenv("WEBCHAT_MCP_CONFIG", ROOT / "mcp.json")
             ).expanduser(),

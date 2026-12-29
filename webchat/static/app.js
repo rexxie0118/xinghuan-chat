@@ -15,6 +15,8 @@
     defaultKb: null,
     agents: [],
     agentId: null,
+    bots: [],
+    botId: null,
     messages: [],
     mode: "agent",
     live: false,
@@ -260,6 +262,21 @@
   }
 
   /* --------------------------------------------------------------- auth */
+  const FONT_ZOOM_STEPS = [0.9, 1.0, 1.1, 1.2];
+  const FONT_ZOOM_DEFAULT = 1.1; // 默认比现在大一号
+
+  function applyFontZoom(zoom) {
+    const value = Number(zoom);
+    const safe = FONT_ZOOM_STEPS.includes(value) ? value : FONT_ZOOM_DEFAULT;
+    document.documentElement.style.zoom = String(safe);
+    try {
+      localStorage.setItem("webchat-font-zoom", String(safe));
+    } catch (e) {}
+    $$(".font-scale-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.zoom) === safe);
+    });
+  }
+
   function applyTheme(theme) {
     // HSBC 主题为浅色设计：强制 light，忽略历史 localStorage 的 dark
     const next = "light";
@@ -360,6 +377,8 @@
     state.kbId = null;
     state.agents = [];
     state.agentId = null;
+    state.bots = [];
+    state.botId = null;
     state.overview = null;
     state.graph = null;
     state.globalGraph = null;
@@ -379,6 +398,14 @@
       savedTheme = "dark";
     }
     applyTheme(savedTheme);
+    let savedZoom = FONT_ZOOM_DEFAULT;
+    try {
+      savedZoom = parseFloat(localStorage.getItem("webchat-font-zoom"));
+      if (!FONT_ZOOM_STEPS.includes(savedZoom)) savedZoom = FONT_ZOOM_DEFAULT;
+    } catch {
+      savedZoom = FONT_ZOOM_DEFAULT;
+    }
+    applyFontZoom(savedZoom);
     bindEvents();
     await loadMeta();
     try {
@@ -823,6 +850,132 @@
     $("#agent-picker").setAttribute("aria-expanded", String(open));
   }
 
+  /* ------------------------------------------------------------- bots */
+  async function loadBots() {
+    try {
+      const data = await api("/api/bots");
+      state.bots = data.bots || [];
+    } catch (err) {
+      state.bots = [];
+      if (err.status !== 401) toast("Bot 列表加载失败：" + err.message, "error");
+    }
+    let saved = null;
+    try {
+      saved = localStorage.getItem("webchat-bot");
+    } catch {
+      saved = null;
+    }
+    state.botId = state.bots.some((bot) => bot.id === saved && bot.status === "active") ? saved : null;
+    updateBotPicker();
+  }
+
+  function currentBot() {
+    return state.bots.find((bot) => bot.id === state.botId) || null;
+  }
+
+  function botScopeLabel(scope) {
+    return { personal: "个人", department: "部门", org: "全公司" }[scope] || scope;
+  }
+
+  function updateBotPicker() {
+    const picker = $("#bot-picker");
+    if (!picker) return;
+    const bot = currentBot();
+    $("#bot-picker-label").textContent = bot ? bot.name : "无 Bot";
+    picker.classList.toggle("has-agent", Boolean(bot));
+    renderBotMenu();
+  }
+
+  function renderBotMenu() {
+    const menu = $("#bot-menu");
+    if (!menu) return;
+    menu.innerHTML = "";
+    const label = document.createElement("div");
+    label.className = "agent-menu-label";
+    label.textContent = "选择 Bot（常驻人设助手）";
+    menu.append(label);
+
+    const none = document.createElement("button");
+    none.type = "button";
+    none.className = "agent-menu-item" + (!state.botId ? " active" : "");
+    none.innerHTML = `
+      <span class="agent-menu-icon"><svg class="icon"><use href="#i-sparkle"/></svg></span>
+      <span class="agent-menu-meta">
+        <span class="agent-menu-name">无 Bot</span>
+        <span class="agent-menu-desc">默认助手（无额外人设）</span>
+      </span>
+      ${!state.botId ? '<span class="agent-menu-check"><svg class="icon"><use href="#i-check"/></svg></span>' : ""}
+    `;
+    none.addEventListener("click", () => selectBot(null));
+    menu.append(none);
+
+    for (const bot of state.bots) {
+      const disabled = bot.status !== "active";
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "agent-menu-item" + (bot.id === state.botId ? " active" : "");
+      item.disabled = disabled;
+      item.innerHTML = `
+        <span class="agent-menu-icon"><svg class="icon"><use href="#i-user"/></svg></span>
+        <span class="agent-menu-meta">
+          <span class="agent-menu-name"></span>
+          <span class="agent-menu-desc"></span>
+        </span>
+        ${bot.id === state.botId ? '<span class="agent-menu-check"><svg class="icon"><use href="#i-check"/></svg></span>' : ""}
+      `;
+      item.querySelector(".agent-menu-name").textContent = bot.name;
+      item.querySelector(".agent-menu-desc").textContent =
+        `${botScopeLabel(bot.scope)} · ${bot.script_path ? (bot.script_status === "approved" ? "脚本已批准" : "脚本待批准") : "纯对话"}`
+        + (disabled ? " · 待批准" : "");
+      item.addEventListener("click", () => selectBot(bot.id));
+      menu.append(item);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "agent-menu-foot";
+    const manageBtn = document.createElement("button");
+    manageBtn.type = "button";
+    manageBtn.className = "agent-menu-action";
+    manageBtn.innerHTML = `<svg class="icon"><use href="#i-panel"/></svg><span>管理 Bot</span>`;
+    manageBtn.addEventListener("click", () => { closeBotMenu(); openBotManager(); });
+    foot.append(manageBtn);
+    menu.append(foot);
+  }
+
+  function selectBot(botId, opts = {}) {
+    if (botId && !state.bots.some((bot) => bot.id === botId)) return;
+    const bot = state.bots.find((b) => b.id === botId) || null;
+    if (bot && bot.status !== "active") {
+      if (!opts.silent) toast("该 Bot 尚未被批准，暂不可用", "error");
+      return;
+    }
+    state.botId = botId;
+    try {
+      if (botId) localStorage.setItem("webchat-bot", botId);
+      else localStorage.removeItem("webchat-bot");
+    } catch {
+      /* storage may be blocked */
+    }
+    updateBotPicker();
+    closeBotMenu();
+    if (!opts.silent) toast(bot ? `已选择 Bot「${bot.name}」` : "已切换为无 Bot");
+  }
+
+  function closeBotMenu() {
+    const menu = $("#bot-menu");
+    if (!menu) return;
+    menu.hidden = true;
+    $("#bot-picker").setAttribute("aria-expanded", "false");
+  }
+
+  function toggleBotMenu() {
+    const menu = $("#bot-menu");
+    const open = menu.hidden;
+    renderBotMenu();
+    menu.hidden = !open;
+    $("#bot-picker").setAttribute("aria-expanded", String(open));
+  }
+
   async function enterApp(user) {
     state.user = user;
     state.activeId = null;
@@ -832,6 +985,8 @@
     state.kbId = null;
     state.agents = [];
     state.agentId = null;
+    state.bots = [];
+    state.botId = null;
     state.graph = null;
     state.globalGraph = null;
     state.overview = null;
@@ -846,7 +1001,7 @@
     $("#user-avatar").textContent = (user.display_name || user.username).slice(0, 1).toUpperCase();
     document.title = "星环 Chat";
     try {
-      await Promise.all([loadKbCatalog(), loadAgents()]);
+      await Promise.all([loadKbCatalog(), loadAgents(), loadBots()]);
     } catch (err) {
       toast("知识库目录加载失败：" + err.message, "error");
       return;
@@ -1734,6 +1889,7 @@
             content: text,
             mode: state.mode,
             agent_id: state.mode === "agent" ? state.agentId : null,
+            bot_id: state.botId,
             live: state.live,
           }),
         }
@@ -3896,6 +4052,355 @@
     entryInput.focus();
   }
 
+  function openBotManager() {
+    closeBotMenu();
+    const root = modalShell();
+    root.onclick = (event) => {
+      if (event.target === root) root.hidden = true;
+    };
+    const card = document.createElement("div");
+    card.className = "modal-card agent-modal bot-modal";
+    card.innerHTML = `
+      <div class="bot-modal-head">
+        <div>
+          <p class="eyebrow">RESIDENT BOTS</p>
+          <h3>Bot 管理</h3>
+          <p>常驻人设助手：有 persona、跨会话现场记忆、持续学习；脚本从服务器脚本目录选择，批准后才会执行。</p>
+        </div>
+      </div>
+    `;
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "bot-list";
+    card.append(listWrap);
+
+    async function refreshList() {
+      const data = await api("/api/bots");
+      state.bots = data.bots || [];
+      updateBotPicker();
+      listWrap.innerHTML = "";
+      if (!state.bots.length) {
+        const empty = document.createElement("div");
+        empty.className = "agent-submenu-empty";
+        empty.textContent = "还没有 Bot。用下面的表单创建第一个。";
+        listWrap.append(empty);
+        return;
+      }
+      for (const bot of state.bots) {
+        const row = document.createElement("div");
+        row.className = "bot-row";
+        const statusText = bot.status === "active" ? "已批准" : bot.status === "pending" ? "待批准" : "已拒绝";
+        const scriptText = bot.script_path
+          ? (bot.script_status === "approved" ? "脚本已批准" : bot.script_status === "pending" ? "脚本待批准" : "脚本已拒绝")
+          : "纯对话";
+        row.innerHTML = `
+          <div class="bot-row-main">
+            <span class="agent-submenu-name"></span>
+            <span class="agent-submenu-desc"></span>
+            <span class="bot-badges">
+              <span class="bot-badge scope"></span>
+              <span class="bot-badge status"></span>
+              <span class="bot-badge script"></span>
+            </span>
+          </div>
+          <div class="bot-row-actions"></div>
+        `;
+        row.querySelector(".agent-submenu-name").textContent = bot.name;
+        row.querySelector(".agent-submenu-desc").textContent = truncate(bot.persona || "", 80);
+        row.querySelector(".bot-badge.scope").textContent = botScopeLabel(bot.scope);
+        row.querySelector(".bot-badge.status").textContent = statusText;
+        row.querySelector(".bot-badge.script").textContent = scriptText;
+        const actions = row.querySelector(".bot-row-actions");
+
+        if (bot.status !== "active") {
+          const approve = document.createElement("button");
+          approve.type = "button";
+          approve.className = "btn ghost small";
+          approve.textContent = "批准";
+          approve.addEventListener("click", async () => {
+            try {
+              await api(`/api/bots/${encodeURIComponent(bot.id)}/approve`, { method: "POST" });
+              toast(`已批准「${bot.name}」`, "success");
+            } catch (err) {
+              toast(err.message, "error");
+            }
+            await refreshList();
+          });
+          actions.append(approve);
+        }
+        if (bot.script_path && bot.script_status !== "approved") {
+          const approveScripts = document.createElement("button");
+          approveScripts.type = "button";
+          approveScripts.className = "btn ghost small";
+          approveScripts.textContent = "批准脚本";
+          approveScripts.addEventListener("click", async () => {
+            try {
+              await api(`/api/bots/${encodeURIComponent(bot.id)}/scripts/approve`, { method: "POST" });
+              toast(`已批准「${bot.name}」的脚本`, "success");
+            } catch (err) {
+              toast(err.message, "error");
+            }
+            await refreshList();
+          });
+          actions.append(approveScripts);
+        }
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn ghost small danger";
+        del.textContent = "删除";
+        del.addEventListener("click", async () => {
+          try {
+            await api(`/api/bots/${encodeURIComponent(bot.id)}`, { method: "DELETE" });
+            if (state.botId === bot.id) selectBot(null, { silent: true });
+            toast("已删除", "success");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+          await refreshList();
+        });
+        actions.append(del);
+        listWrap.append(row);
+      }
+    }
+
+    const form = document.createElement("form");
+    form.className = "agent-form";
+    const title = document.createElement("h4");
+    title.textContent = "新建 Bot";
+    title.style.margin = "16px 0 4px";
+    const nameField = document.createElement("label");
+    nameField.innerHTML = "<span>名称</span>";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "如 研发助理小星";
+    nameInput.maxLength = 120;
+    nameInput.required = true;
+    nameField.append(nameInput);
+
+    const personaField = document.createElement("label");
+    personaField.innerHTML = "<span>人设（persona）</span>";
+    const personaInput = document.createElement("textarea");
+    personaInput.rows = 3;
+    personaInput.placeholder = "你是一个温柔的研发助理，说话简洁，擅长把复杂问题拆解成可执行步骤。";
+    personaInput.maxLength = 8000;
+    personaInput.required = true;
+    personaField.append(personaInput);
+
+    const row = document.createElement("div");
+    row.className = "agent-form-row";
+    const scopeField = document.createElement("label");
+    scopeField.innerHTML = "<span>归属</span>";
+    const scopeSelect = document.createElement("select");
+    scopeSelect.innerHTML = '<option value="personal">个人</option><option value="department">部门</option>'
+      + (state.user?.role === "admin" ? '<option value="org">全公司</option>' : "");
+    scopeField.append(scopeSelect);
+    const greetingField = document.createElement("label");
+    greetingField.innerHTML = "<span>开场白（可选）</span>";
+    const greetingInput = document.createElement("input");
+    greetingInput.type = "text";
+    greetingInput.placeholder = "你好，我可以帮你…";
+    greetingInput.maxLength = 2000;
+    greetingField.append(greetingInput);
+    row.append(scopeField, greetingField);
+
+    // Script selection from the server directory (filtered by scope).
+    let scripts = [];
+    const scriptField = document.createElement("label");
+    scriptField.innerHTML = "<span>脚本（可选，从服务器脚本目录选择）</span>";
+    const scriptRow = document.createElement("div");
+    scriptRow.className = "bot-script-row";
+    const scriptSelect = document.createElement("select");
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "btn ghost small";
+    testBtn.textContent = "测试";
+    scriptRow.append(scriptSelect, testBtn);
+    scriptField.append(scriptRow);
+
+    const uploadField = document.createElement("label");
+    uploadField.innerHTML = "<span>上传脚本到目录</span>";
+    const uploadRow = document.createElement("div");
+    uploadRow.className = "bot-script-row";
+    const uploadInput = document.createElement("input");
+    uploadInput.type = "file";
+    uploadInput.accept = ".py,.sh,.js,.mjs";
+    const uploadBtn = document.createElement("button");
+    uploadBtn.type = "button";
+    uploadBtn.className = "btn ghost small";
+    uploadBtn.textContent = "上传";
+    uploadRow.append(uploadInput, uploadBtn);
+    uploadField.append(uploadRow);
+
+    const testResult = document.createElement("div");
+    testResult.className = "bot-test-result";
+    testResult.hidden = true;
+
+    async function loadScripts() {
+      try {
+        const data = await api("/api/bot-scripts");
+        scripts = data.scripts || [];
+      } catch (err) {
+        scripts = [];
+        toast("脚本列表加载失败：" + err.message, "error");
+      }
+      renderScriptOptions();
+    }
+
+    function renderScriptOptions() {
+      const scope = scopeSelect.value;
+      const scoped = scripts.filter((s) => s.scope === scope);
+      scriptSelect.innerHTML = '<option value="">无脚本（纯对话）</option>';
+      for (const s of scoped) {
+        const opt = document.createElement("option");
+        opt.value = s.path;
+        opt.textContent = `${s.name}（${Math.max(1, Math.round(s.size / 1024))}KB）`;
+        scriptSelect.append(opt);
+      }
+    }
+
+    scopeSelect.addEventListener("change", renderScriptOptions);
+    testBtn.addEventListener("click", async () => {
+      const path = scriptSelect.value;
+      if (!path) { toast("请先选择一个脚本", "error"); return; }
+      testBtn.disabled = true;
+      testBtn.textContent = "测试中…";
+      testResult.hidden = false;
+      testResult.textContent = "正在运行脚本…";
+      try {
+        const data = await api("/api/bot-scripts/test", {
+          method: "POST",
+          body: { path, question: "测试输入" },
+        });
+        const t = data.test || {};
+        const parts = [];
+        if (!t.ran) parts.push(`未执行：${t.reason || "未知原因"}`);
+        else parts.push(`exit=${t.exit_code ?? "-"} · ${t.duration_ms ?? 0}ms${t.timed_out ? " · 超时" : ""}`);
+        if (t.stdout) parts.push("stdout:\n" + t.stdout);
+        if (t.stderr) parts.push("stderr:\n" + t.stderr);
+        testResult.textContent = parts.join("\n\n");
+      } catch (err) {
+        testResult.textContent = "测试失败：" + err.message;
+      } finally {
+        testBtn.disabled = false;
+        testBtn.textContent = "测试";
+      }
+    });
+
+    uploadBtn.addEventListener("click", async () => {
+      const file = uploadInput.files?.[0];
+      if (!file) { toast("请选择脚本文件", "error"); return; }
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "上传中…";
+      try {
+        const content = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error(`读取 ${file.name} 失败`));
+          reader.readAsText(file);
+        });
+        await api("/api/bot-scripts", {
+          method: "POST",
+          body: { scope: scopeSelect.value, filename: file.name, content },
+        });
+        toast(`已上传「${file.name}」到${botScopeLabel(scopeSelect.value)}目录`, "success");
+        uploadInput.value = "";
+        await loadScripts();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = "上传";
+      }
+    });
+
+    const error = document.createElement("div");
+    error.className = "agent-form-error";
+    error.hidden = true;
+    const note = document.createElement("div");
+    note.className = "agent-note";
+    note.textContent = "脚本按 个人/部门/公司 分目录保存；个人只能看自己的，部门/公司分别可见。脚本批准后才会执行。";
+    const actions = document.createElement("div");
+    actions.className = "agent-modal-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn ghost";
+    cancel.textContent = "关闭";
+    cancel.addEventListener("click", () => (root.hidden = true));
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn primary";
+    submit.textContent = "创建";
+    actions.append(cancel, submit);
+
+    form.append(title, nameField, personaField, row, scriptField, uploadField, testResult, error, note, actions);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.hidden = true;
+      try {
+        const data = await api("/api/bots", {
+          method: "POST",
+          body: {
+            name: nameInput.value.trim(),
+            persona: personaInput.value.trim(),
+            greeting: greetingInput.value.trim(),
+            scope: scopeSelect.value,
+            script_path: scriptSelect.value,
+          },
+        });
+        toast(`已创建 Bot「${data.bot.name}」` + (data.bot.status === "active" ? "" : "，待批准"), "success");
+        nameInput.value = "";
+        personaInput.value = "";
+        greetingInput.value = "";
+        await refreshList();
+      } catch (err) {
+        showError(error, err.message);
+      }
+    });
+
+    card.append(form);
+    if (state.user?.role === "admin") {
+      const adminBox = document.createElement("div");
+      adminBox.className = "bot-scripts-dir";
+      adminBox.innerHTML = `
+        <h4>脚本目录（admin）</h4>
+        <div class="bot-scripts-dir-head">
+          <span class="bot-scripts-dir-state">…</span>
+        </div>
+        <div class="bot-script-row">
+          <input type="text" placeholder="/absolute/path 或受控 repo 路径" />
+          <button type="button" class="btn ghost small bot-scripts-dir-save">保存</button>
+        </div>
+        <div class="bot-scripts-dir-note">本机测试用本地目录；生产指向受控 repo（目录含 .git 时为只读，禁止页面上传，脚本经 repo 提交）。</div>
+      `;
+      const dirInput = adminBox.querySelector("input");
+      const dirState = adminBox.querySelector(".bot-scripts-dir-state");
+      const saveBtn = adminBox.querySelector(".bot-scripts-dir-save");
+      async function refreshDir() {
+        const data = await api("/api/admin/bot-scripts-dir");
+        dirInput.value = data.dir || "";
+        dirState.textContent = data.readonly ? "受控 repo · 只读" : "可写（本机测试）";
+        dirState.className = "bot-scripts-dir-state" + (data.readonly ? " readonly" : "");
+        uploadField.hidden = !!data.readonly;
+        return data;
+      }
+      saveBtn.addEventListener("click", async () => {
+        try {
+          await api("/api/admin/bot-scripts-dir", { method: "PATCH", body: { path: dirInput.value.trim() } });
+          toast("脚本目录已更新", "success");
+          await refreshDir();
+          await loadScripts();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+      card.append(adminBox);
+      refreshDir().catch((err) => toast(err.message, "error"));
+    }
+    root.append(card);
+    refreshList().catch((err) => toast(err.message, "error"));
+    loadScripts();
+  }
+
   function openAgentManager(options = {}) {
     closeAgentMenu();
     closeAgentNav();
@@ -4203,6 +4708,9 @@
       const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
       applyTheme(next);
     });
+    $$(".font-scale-btn").forEach((btn) =>
+      btn.addEventListener("click", () => applyFontZoom(Number(btn.dataset.zoom)))
+    );
     $("#logout-btn").addEventListener("click", logout);
 
     $("#sidebar-open").addEventListener("click", openMobileSidebar);
@@ -4221,6 +4729,10 @@
     $("#agent-picker").addEventListener("click", (event) => {
       event.stopPropagation();
       toggleAgentMenu();
+    });
+    $("#bot-picker").addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleBotMenu();
     });
     $("#live-toggle").addEventListener("click", () => {
       if (state.mode !== "rag") return;
@@ -4330,6 +4842,7 @@
         closeKbMenu();
         closeAgentMenu();
         closeAgentNav();
+        closeBotMenu();
       }
     });
 
@@ -4364,6 +4877,11 @@
     if (event.target.closest("#connector-btn")) {
       event.preventDefault();
       openConnectorManager();
+      return;
+    }
+    if (event.target.closest("#bot-manager-btn")) {
+      event.preventDefault();
+      openBotManager();
       return;
     }
     if (event.target.closest("#profile-btn")) {

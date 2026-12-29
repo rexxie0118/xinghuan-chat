@@ -68,6 +68,7 @@ python3 -m venv .venv
 - Apple Container 预热池：warm/lease/quota
 - 页面内 Docs：迭代记录、Todo、历史架构图
 - Agent 模式执行脚本，展示 stdout / stderr / exit code / 工具轨迹
+- 常驻 Bot：persona 人设 + 跨会话现场记忆 + 持续学习 + 脚本目录（个人/部门/公司，admin 可配路径：本地/受控 repo）+ 审批门禁 + 创建时测试
 - RAG 混合检索 + 本体图谱 + 引用回查
 - 多用户、HttpOnly Session、SQLite 持久化
 - OIDC SSO 登录（authorization code + PKCE + RS256），附带本地测试 IdP

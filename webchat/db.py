@@ -290,6 +290,40 @@ SCHEMA = [
         created_at    TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS bots (
+        id                 TEXT PRIMARY KEY,
+        name               TEXT NOT NULL,
+        description        TEXT NOT NULL DEFAULT '',
+        persona            TEXT NOT NULL DEFAULT '',
+        greeting           TEXT NOT NULL DEFAULT '',
+        scope              TEXT NOT NULL DEFAULT 'personal',
+        scope_id           TEXT NOT NULL DEFAULT '',
+        owner_id           TEXT NOT NULL DEFAULT '',
+        state_json         TEXT NOT NULL DEFAULT '{}',
+        script_path        TEXT NOT NULL DEFAULT '',
+        runtime            TEXT NOT NULL DEFAULT 'python',
+        timeout            REAL NOT NULL DEFAULT 10,
+        status             TEXT NOT NULL DEFAULT 'active',
+        approved_by        TEXT NOT NULL DEFAULT '',
+        approved_at        TEXT NOT NULL DEFAULT '',
+        script_status      TEXT NOT NULL DEFAULT 'none',
+        script_approved_by TEXT NOT NULL DEFAULT '',
+        script_approved_at TEXT NOT NULL DEFAULT '',
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        enabled            INTEGER NOT NULL DEFAULT 1
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_bots_scope ON bots(scope, scope_id, enabled)",
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key        TEXT PRIMARY KEY,
+        value      TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT ''
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_skills_registry_enabled"
     " ON skills_registry(enabled, scope)",
     # Keep one active write for each retry key before creating the constraint.

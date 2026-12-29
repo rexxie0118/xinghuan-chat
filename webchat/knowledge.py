@@ -256,6 +256,7 @@ class KnowledgeService:
         on_delta: Callable[[str], None] | None = None,
         on_status: Callable[[str, str], None] | None = None,
         on_final: Callable[[str], None] | None = None,
+        persona: str = "",
     ):
         """Build the grounded answer. ``result`` is already a JSON-safe dict."""
         conn = self._connection()
@@ -288,6 +289,7 @@ class KnowledgeService:
                 on_delta=on_delta,
                 on_status=on_status,
                 on_final=on_final,
+                persona=persona,
             )
         finally:
             conn.close()
@@ -799,13 +801,29 @@ class MultiKnowledgeService:
     def retrieve(self, question: str, *, k: int | None = None) -> dict[str, Any]:
         return retrieve_multi(self.services, question, k=k)
 
-    def answer(self, question: str, result: dict[str, Any], **kwargs):
+    def answer(
+        self,
+        question: str,
+        result: dict[str, Any],
+        *,
+        history: list[dict[str, str]] | None = None,
+        memories: list[dict[str, Any]] | None = None,
+        session_evidence: list[dict[str, Any]] | None = None,
+        on_delta: Callable[[str], None] | None = None,
+        on_status: Callable[[str, str], None] | None = None,
+        on_final: Callable[[str], None] | None = None,
+        persona: str = "",
+    ):
         labels = {
             str(hit.get("chunk_id")): str(hit.get("kb_name") or "")
             for hit in (result.get("hits") or [])
             if hit.get("kb_name")
         }
-        answer = self.services[0].answer(question, result, **kwargs)
+        answer = self.services[0].answer(
+            question, result, history=history, memories=memories,
+            session_evidence=session_evidence, on_delta=on_delta,
+            on_status=on_status, on_final=on_final, persona=persona,
+        )
         for citation in answer.citations:
             kb_name = labels.get(str(citation.chunk_id))
             if kb_name and not citation.label_prefix:

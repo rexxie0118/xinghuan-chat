@@ -570,6 +570,9 @@ class AgentRunner:
         history: list[dict[str, str]],
         kb: KnowledgeService,
         imported_agent: ImportedAgent | None = None,
+        persona: str = "",
+        bot_id: str = "",
+        bot_state: dict[str, Any] | None = None,
         on_status: StatusFn | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         live: bool = False,
@@ -578,6 +581,7 @@ class AgentRunner:
         mode = "rag" if mode == "rag" else "agent"
         self._check_cancel(cancel_token)
         status = on_status or (lambda _title, _detail: None)
+        persona = _persona_prompt(persona, bot_state)
 
         selfiter_reply = self._maybe_selfiter_command(
             question, user=user, conversation=conversation, mode=mode
@@ -657,7 +661,7 @@ class AgentRunner:
             history=history,
             conversation=conversation,
             result=result,
-            agent_id=str(getattr(imported_agent, "id", "") or "") if imported_agent is not None else "",
+            agent_id=bot_id or (str(getattr(imported_agent, "id", "") or "") if imported_agent is not None else ""),
         )
         result["history_evidence"] = context.source_items.get("history_l2", [])
         memories = context.source_items.get("user_memory", [])
@@ -1004,6 +1008,8 @@ class AgentRunner:
                 except (TypeError, ValueError):
                     accepts_stream = False
                 answer_kwargs: dict[str, Any] = {"memories": prompt_memories}
+                if persona:
+                    answer_kwargs["persona"] = persona
                 if accepts_stream:
                     answer_kwargs.update(
                         on_delta=stream_answer_delta,
@@ -1055,7 +1061,7 @@ class AgentRunner:
         ):
             status("切换通用回答", "知识库证据不足，使用模型通用知识")
             general_started = time.perf_counter()
-            general = self._general_answer(question, history, kb, memories=memories)
+            general = self._general_answer(question, history, kb, memories=memories, persona=persona)
             if general:
                 general_ms = int((time.perf_counter() - general_started) * 1000)
                 trace = list(base_trace)
@@ -1186,6 +1192,7 @@ class AgentRunner:
         history: list[dict[str, str]],
         kb: KnowledgeService,
         memories: list[dict[str, Any]] | None = None,
+        persona: str = "",
     ) -> str:
         history_text = ""
         for message in history[-8:]:
@@ -1199,6 +1206,8 @@ class AgentRunner:
             "2) 不要编造知识库引用；3) 涉及公司内部、实时数据或不确定的事实时，"
             "明确说明无法确认；4) 用中文简洁回答。"
         )
+        if persona:
+            system = persona + "\n\n---\n\n" + system
         memory_text = ""
         if memories:
             memory_text = "用户长期记忆：\n" + "\n".join(
@@ -2450,3 +2459,21 @@ def _dedupe(items: list[str]) -> list[str]:
             seen.add(item)
             out.append(item)
     return out
+
+
+def _persona_prompt(persona: str, bot_state: dict[str, Any] | None) -> str:
+    """Combine a bot's persona and its persistent 现场 state into one block."""
+    blocks: list[str] = []
+    persona = (persona or "").strip()
+    if persona:
+        blocks.append(persona)
+    state = bot_state or {}
+    if state:
+        try:
+            state_text = json.dumps(state, ensure_ascii=False)
+        except (TypeError, ValueError):
+            state_text = str(state)
+        blocks.append(
+            "你维护的当前现场（跨会话工作记忆，可在对话中更新）：\n" + state_text
+        )
+    return "\n\n".join(blocks)

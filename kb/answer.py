@@ -262,6 +262,12 @@ def should_abstain(question: str, result: RetrievalResult, cfg: dict) -> bool:
     return len(unknown) >= int(cfg.get("abstain_min_unknown", 2))
 
 
+def _system_prompt(persona: str = "") -> str:
+    if not (persona or "").strip():
+        return SYSTEM_PROMPT
+    return f"{persona.strip()}\n\n---\n\n{SYSTEM_PROMPT}"
+
+
 def synthesize(
     question: str,
     result: RetrievalResult,
@@ -273,6 +279,7 @@ def synthesize(
     on_delta: Callable[[str], None] | None = None,
     on_status: Callable[[str, str], None] | None = None,
     on_final: Callable[[str], None] | None = None,
+    persona: str = "",
 ) -> Answer:
     cfg = config.get("answer", {}) or {}
     min_score = float(cfg.get("min_score", 0.005))
@@ -314,6 +321,7 @@ def synthesize(
             hits=hits,
             history_hits=history_hits,
             on_delta=on_delta,
+            persona=persona,
         )
         if on_final is not None:
             on_final(answer.text)
@@ -330,6 +338,7 @@ def synthesize(
         hits=hits,
         history_hits=history_hits,
         on_delta=on_delta,
+        persona=persona,
     )
     from webchat.grounding import (  # imported lazily: kb remains web-runtime independent
         audit_db_path,
@@ -419,6 +428,7 @@ def _llm_answer(
     hits: Sequence[ChunkHit] | None = None,
     history_hits: Sequence[ChunkHit] | None = None,
     on_delta: Callable[[str], None] | None = None,
+    persona: str = "",
 ) -> Answer:
     min_score = float(cfg.get("min_score", 0.005))
     max_context_tokens = int(cfg.get("max_context_tokens", 7000))
@@ -441,16 +451,17 @@ def _llm_answer(
         history_hits = []
     try:
         max_tokens = int(cfg.get("max_tokens", 900))
+        system = _system_prompt(persona)
         if hasattr(provider.chat, "stream_complete"):
             text = provider.chat.stream_complete(
-                SYSTEM_PROMPT,
+                system,
                 prompt,
                 max_tokens=max_tokens,
                 on_delta=on_delta,
             )
         else:
             text = provider.chat.complete(
-                SYSTEM_PROMPT,
+                system,
                 prompt,
                 max_tokens=max_tokens,
             )

@@ -255,6 +255,10 @@
               <svg class="icon"><use href="#i-orbit"/></svg>
               <span>连接器</span>
             </button>
+            <button id="bot-manager-btn" class="popover-item" type="button" title="管理常驻 Bot（人设 + 脚本审批）">
+              <svg class="icon"><use href="#i-user"/></svg>
+              <span>Bot</span>
+            </button>
             <button id="team-memory-btn" class="popover-item" type="button" title="管理部门与全公司共享记忆" hidden>
               <svg class="icon"><use href="#i-graph"/></svg>
               <span>团队记忆</span>
@@ -277,6 +281,15 @@
               <svg class="icon theme-icon-sun"><use href="#i-sun"/></svg>
               <span class="theme-label">切换浅色</span>
             </button>
+            <div class="font-scale-row">
+              <span class="font-scale-label">字体大小</span>
+              <div class="font-scale-btns" id="font-scale-btns">
+                <button type="button" class="font-scale-btn" data-zoom="0.9">较小</button>
+                <button type="button" class="font-scale-btn" data-zoom="1.0">标准</button>
+                <button type="button" class="font-scale-btn" data-zoom="1.1">大</button>
+                <button type="button" class="font-scale-btn" data-zoom="1.2">特大</button>
+              </div>
+            </div>
             <button id="logout-btn" class="popover-item danger">
               <svg class="icon"><use href="#i-logout"/></svg>
               <span>退出登录</span>
@@ -357,6 +370,11 @@
                 <span id="agent-picker-label">默认 Agent</span>
                 <svg class="icon"><use href="#i-chevron"/></svg>
               </button>
+              <button id="bot-picker" class="agent-picker" type="button" aria-haspopup="listbox" aria-expanded="false" title="选择 Bot（常驻人设助手）">
+                <span class="agent-picker-dot bot-dot"></span>
+                <span id="bot-picker-label">无 Bot</span>
+                <svg class="icon"><use href="#i-chevron"/></svg>
+              </button>
             </div>
             <span class="composer-hint" id="composer-hint">展示检索与图谱轨迹</span>
             <button id="cancel-btn" class="cancel-btn" type="button" hidden>停止</button>
@@ -366,6 +384,7 @@
           </div>
         </form>
         <div id="agent-menu" class="agent-menu" role="listbox" hidden></div>
+        <div id="bot-menu" class="agent-menu bot-menu" role="listbox" hidden></div>
         <p class="composer-foot">星环 Chat 可能会出错，请核对引用原文。 · <button id="clear-conversation-cta" class="link-btn" type="button">清空当前对话</button></p>
       </div>
     </div>

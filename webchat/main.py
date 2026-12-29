@@ -39,6 +39,9 @@ from .agent_defs import (
     seed_department_agents,
 )
 from .github_importer import GitHubImportError, import_from_github
+from .bots import BotError, BotStore, VALID_SCOPES
+from .bot_scripts import ScriptError, ScriptStore, runtime_for
+from .app_settings import AppSettingsStore
 from .selfiter_queue import enqueue as enqueue_selfiter_job
 from .selfiter_queue import get_job as get_selfiter_job
 from .selfiter_queue import list_jobs as list_selfiter_jobs
@@ -65,7 +68,7 @@ from .oidc import (
 )
 from .knowledge import KnowledgeRegistry, KnowledgeService, MultiKnowledgeService
 from kb.ingest import SUPPORTED_SUFFIXES
-from .sandbox import build_sandbox_runner
+from .sandbox import RunRequest, build_sandbox_runner
 from .skill_router import SkillRouter, load_skill_candidates
 from .sandbox.apple_runtime import AppleContainerRuntime, ContainerRuntimeError
 from .sandbox.apple_pool import AppleContainerPool
@@ -232,7 +235,41 @@ class MessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     mode: Literal["rag", "agent"] = "agent"
     agent_id: str | None = Field(default=None, max_length=40)
+    bot_id: str | None = Field(default=None, max_length=40)
     live: bool = False
+
+
+class BotIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    persona: str = Field(min_length=1, max_length=8000)
+    description: str = Field(default="", max_length=2000)
+    greeting: str = Field(default="", max_length=2000)
+    scope: Literal["personal", "department", "org"] = "personal"
+    script_path: str = Field(default="", max_length=300)
+
+
+class BotPatchIn(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    persona: str | None = Field(default=None, max_length=8000)
+    description: str | None = Field(default=None, max_length=2000)
+    greeting: str | None = Field(default=None, max_length=2000)
+    script_path: str | None = Field(default=None, max_length=300)
+    state: dict[str, Any] | None = None
+
+
+class BotScriptIn(BaseModel):
+    scope: Literal["personal", "department", "org"] = "personal"
+    filename: str = Field(min_length=1, max_length=120)
+    content: str = Field(default="", max_length=600_000)
+
+
+class BotScriptTestIn(BaseModel):
+    path: str = Field(min_length=1, max_length=300)
+    question: str = Field(default="", max_length=2000)
+
+
+class BotScriptsDirIn(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
 
 
 # -------------------------------------------------------------------- utils
@@ -244,6 +281,29 @@ def _sse(event: str, data: Any) -> str:
 
 def _chunks(text: str, size: int = 14) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def _parse_state_json(raw: str) -> dict[str, Any] | None:
+    """Parse an LLM-produced 现场 state JSON, tolerating fences/whitespace."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+            return data if isinstance(data, dict) else None
+        except ValueError:
+            return None
+    return None
 
 
 def _client_ip(request: Request) -> str:
@@ -471,6 +531,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001 - scheduling is optional
             LOG.warning("memory curator schedule failed: %s", exc)
 
+    def refresh_bot_state(
+        service: Any,
+        bot: dict[str, Any],
+        *,
+        question: str,
+        answer: str,
+    ) -> None:
+        """Best-effort: refresh a bot's persistent 现场 state after a turn."""
+        bot_id = str(bot.get("id") or "")
+        if not bot_id:
+            return
+        provider = getattr(service, "provider", None)
+        chat = getattr(provider, "chat", None)
+        if chat is None or getattr(provider, "is_mock", False):
+            return
+        try:
+            current = bot.get("state") or {}
+            system = (
+                "你是「现场维护器」。基于最新一轮对话，更新这个 bot 的跨会话工作状态。"
+                "只保留长期有用的事实、进行中的事项、待办、关键决定与上下文。"
+                "删除已过时或已解决的内容。输出严格的 JSON 对象，不要输出任何其它文字。"
+            )
+            user = (
+                f"当前状态（JSON）：{json.dumps(current, ensure_ascii=False)}\n\n"
+                f"用户：{question}\n\nbot：{answer[:2000]}\n\n"
+                "请输出更新后的状态 JSON（保持简洁，键尽量少）："
+            )
+            raw = chat.complete(system, user, max_tokens=600) or ""
+            parsed = _parse_state_json(raw)
+            if parsed is not None:
+                bot_store.set_state(bot_id, parsed)
+        except Exception as exc:  # noqa: BLE001 - state refresh is optional
+            LOG.warning("bot state refresh failed: %s", exc)
+
     register_web_tools(tools, settings)
     connector_service = ConnectorService(settings, tools)
     try:
@@ -484,6 +578,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             semantic_judge = LLMSemanticJudge(judge_service.provider.chat)
             LOG.info("semantic memory merge enabled (LLM judge)")
     memory_store = UserMemoryService(settings.db_path, semantic_judge=semantic_judge)
+    app_settings = AppSettingsStore(settings.db_path)
+    bot_store = BotStore(settings.db_path)
+    script_store = ScriptStore(
+        settings.bot_scripts_dir or settings.data_dir / "bot_scripts", app_settings
+    )
     user_profiler = UserProfiler(
         settings.db_path,
         memory_service=memory_store,
@@ -671,6 +770,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.active_runs = active_runs
     app.state.gate = gate
     app.state.user_memory = memory_store
+    app.state.bots = bot_store
+    app.state.bot_scripts = script_store
+    app.state.app_settings = app_settings
     app.state.user_profiler = user_profiler
     app.state.pi_usage_store = pi_usage_store
     app.state.runner = runner
@@ -1475,6 +1577,195 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="连接器不存在")
         return {"connector": connector_service.store.reject(connector_id, user["id"])}
 
+    # --------------------------------------------------------------- bots
+
+    @app.get("/api/bots")
+    def list_bots(user: dict[str, Any] = User) -> dict[str, Any]:
+        return {"bots": bot_store.list_for(user)}
+
+    @app.post("/api/bots")
+    def create_bot(payload: BotIn, user: dict[str, Any] = User) -> dict[str, Any]:
+        script_path = payload.script_path.strip()
+        if script_path:
+            try:
+                script_store.resolve(user, script_path)
+            except ScriptError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            bot = bot_store.create(
+                user,
+                name=payload.name,
+                persona=payload.persona,
+                description=payload.description,
+                greeting=payload.greeting,
+                scope=payload.scope,
+                script_path=script_path,
+            )
+        except (BotError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    @app.get("/api/bots/{bot_id}")
+    def get_bot(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        bot = bot_store.get(bot_id)
+        if bot is None:
+            raise HTTPException(status_code=404, detail="bot 不存在")
+        visible = bot_store.list_for(user)
+        if not any(item["id"] == bot_id for item in visible):
+            raise HTTPException(status_code=404, detail="bot 不存在或不属于你")
+        return {"bot": bot}
+
+    @app.patch("/api/bots/{bot_id}")
+    def update_bot(
+        bot_id: str, payload: BotPatchIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        changes = {
+            key: value
+            for key, value in {
+                "name": payload.name,
+                "persona": payload.persona,
+                "description": payload.description,
+                "greeting": payload.greeting,
+                "script_path": payload.script_path.strip() if payload.script_path is not None else None,
+            }.items()
+            if value is not None
+        }
+        if changes.get("script_path"):
+            try:
+                script_store.resolve(user, changes["script_path"])
+            except ScriptError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            bot = bot_store.update(bot_id, user, **changes)
+            if payload.state is not None:
+                bot_store.set_state(bot_id, payload.state)
+                bot = bot_store.get(bot_id) or bot
+        except (BotError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    @app.delete("/api/bots/{bot_id}")
+    def delete_bot(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            deleted = bot_store.delete(bot_id, user)
+        except BotError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="bot 不存在")
+        return {"ok": True}
+
+    @app.post("/api/bots/{bot_id}/approve")
+    def approve_bot(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            bot = bot_store.approve(bot_id, user)
+        except BotError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    @app.post("/api/bots/{bot_id}/reject")
+    def reject_bot(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            bot = bot_store.reject(bot_id, user)
+        except BotError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    @app.post("/api/bots/{bot_id}/scripts/approve")
+    def approve_bot_scripts(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            bot = bot_store.approve_scripts(bot_id, user)
+        except BotError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    @app.post("/api/bots/{bot_id}/scripts/reject")
+    def reject_bot_scripts(bot_id: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            bot = bot_store.reject_scripts(bot_id, user)
+        except BotError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"bot": bot}
+
+    # ------------------------------------------------------- bot scripts
+
+    @app.get("/api/bot-scripts")
+    def list_bot_scripts(user: dict[str, Any] = User) -> dict[str, Any]:
+        return {"scripts": script_store.list_scripts(user)}
+
+    @app.post("/api/bot-scripts")
+    def upload_bot_script(payload: BotScriptIn, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            script = script_store.upload(
+                user, scope=payload.scope, filename=payload.filename, content=payload.content
+            )
+        except ScriptError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"script": script}
+
+    @app.delete("/api/bot-scripts/{path:path}")
+    def delete_bot_script(path: str, user: dict[str, Any] = User) -> dict[str, Any]:
+        try:
+            script_store.delete(user, path)
+        except ScriptError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/bot-scripts/test")
+    def test_bot_script(
+        payload: BotScriptTestIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        try:
+            full = script_store.resolve(user, payload.path)
+            content = full.read_text(encoding="utf-8")
+        except (ScriptError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=f"读取脚本失败：{exc}") from exc
+        name = Path(payload.path).name
+        runtime = runtime_for(name)
+        question = payload.question or "测试输入"
+        try:
+            execution = sandbox.run(
+                RunRequest(
+                    run_id=new_id("test"),
+                    files=[{"name": name, "content": content}],
+                    entrypoint=name,
+                    runtime=runtime,
+                    timeout=10,
+                    question=question,
+                    context={"hits": [], "graph": {}, "query": question},
+                    agent_name=name,
+                    agent_description="脚本测试",
+                    agent_markdown="",
+                    allow_exec=settings.allow_script_exec,
+                )
+            ).to_dict()
+        except Exception as exc:  # noqa: BLE001 - surface a readable test error
+            raise HTTPException(status_code=400, detail=f"脚本执行失败：{exc}") from exc
+        return {"test": execution}
+
+    @app.get("/api/admin/bot-scripts-dir")
+    def get_bot_scripts_dir(user: dict[str, Any] = User) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="需要管理员权限")
+        return {
+            "dir": str(script_store.root()),
+            "readonly": script_store.is_readonly(),
+            "default": str(settings.bot_scripts_dir or settings.data_dir / "bot_scripts"),
+        }
+
+    @app.patch("/api/admin/bot-scripts-dir")
+    def set_bot_scripts_dir(
+        payload: BotScriptsDirIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="需要管理员权限")
+        path = Path(payload.path.strip()).expanduser()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"无法创建目录：{exc}") from exc
+        app_settings.set("bot_scripts_dir", str(path), updated_by=str(user.get("id") or ""))
+        return {"dir": str(path), "readonly": script_store.is_readonly()}
+
     @app.get("/api/audit")
     def audit_events(
         limit: int = Query(default=50, ge=1, le=200),
@@ -2239,6 +2530,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     imported_agent = get_agent(db, payload.agent_id, user)
                     if imported_agent is None:
                         raise HTTPException(status_code=404, detail="Agent 不存在或不属于你")
+
+                # Resident bot: persona + persistent state + approval-gated scripts.
+                bot = None
+                bot_persona = ""
+                bot_state: dict[str, Any] = {}
+                effective_mode = payload.mode
+                if payload.bot_id:
+                    bot = bot_store.get(payload.bot_id)
+                    visible = bot_store.list_for(user) if bot else []
+                    if bot is None or not any(
+                        item["id"] == payload.bot_id for item in visible
+                    ):
+                        raise HTTPException(status_code=404, detail="bot 不存在或不属于你")
+                    if bot["status"] != "active":
+                        raise HTTPException(status_code=403, detail="bot 尚未被批准，暂不可用")
+                    bot_persona = bot["persona"]
+                    bot_state = bot["state"] or {}
+                    if payload.mode == "agent":
+                        if bot.get("script_path") and bot.get("script_status") == "approved":
+                            # Read the approved script from the server directory.
+                            try:
+                                script_content = script_store.read(user, bot["script_path"])
+                            except ScriptError as exc:
+                                raise HTTPException(status_code=404, detail=f"脚本不可用：{exc}") from exc
+                            script_name = Path(bot["script_path"]).name
+                            imported_agent = ImportedAgent(
+                                id=bot["id"],
+                                user_id=user["id"],
+                                name=bot["name"],
+                                description=bot["description"],
+                                markdown=bot["persona"],
+                                entrypoint=script_name,
+                                runtime=runtime_for(script_name),
+                                timeout=float(bot.get("timeout") or 10),
+                                files=[{"name": script_name, "content": script_content}],
+                                created_at=bot["created_at"],
+                                kind="bot",
+                            )
+                        else:
+                            # Script not approved (or none) → fall back to persona chat.
+                            effective_mode = "rag"
                 if (
                     imported_agent is not None
                     and settings.sandbox.startswith("apple")
@@ -2258,7 +2590,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     user_id=user["id"],
                     role="user",
                     content=content,
-                    meta={"mode": payload.mode, "agent_id": payload.agent_id, "live": payload.live},
+                    meta={
+                        "mode": effective_mode,
+                        "agent_id": payload.agent_id,
+                        "bot_id": payload.bot_id,
+                        "live": payload.live,
+                    },
                 )
                 title = repo.auto_title_if_needed(
                     db,
@@ -2272,7 +2609,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         content,
                         conversation_id=conversation_id,
                         message_id=user_message["id"],
-                        agent_id=str(payload.agent_id or ""),
+                        agent_id=str(payload.bot_id or payload.agent_id or ""),
                     )
                     for item in extracted:
                         audit.record(
@@ -2314,12 +2651,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     result = kernel.run(
                         question=content,
-                        mode=payload.mode,
+                        mode=effective_mode,
                         user=user,
                         conversation=conversation,
                         history=history,
                         kb=service,
                         imported_agent=imported_agent,
+                        persona=bot_persona,
+                        bot_id=str(payload.bot_id or ""),
+                        bot_state=bot_state,
                         on_status=status,
                         on_event=emit,
                         live=payload.live,
@@ -2371,6 +2711,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 LOG.warning("checkpoint save failed: %s", exc)
                     finally:
                         wdb.close()
+                    if bot is not None:
+                        refresh_bot_state(
+                            service,
+                            bot,
+                            question=content,
+                            answer=result.answer,
+                        )
                     audit.record(
                         event_type="chat_run",
                         component="agent",
