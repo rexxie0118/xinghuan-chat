@@ -296,6 +296,7 @@ SCHEMA = [
         name               TEXT NOT NULL,
         description        TEXT NOT NULL DEFAULT '',
         persona            TEXT NOT NULL DEFAULT '',
+        skill_md           TEXT NOT NULL DEFAULT '',
         greeting           TEXT NOT NULL DEFAULT '',
         scope              TEXT NOT NULL DEFAULT 'personal',
         scope_id           TEXT NOT NULL DEFAULT '',
@@ -550,6 +551,11 @@ def init_db(path: Path | str) -> None:
                     "source_ref": "TEXT NOT NULL DEFAULT ''",
                     "source_path": "TEXT NOT NULL DEFAULT ''",
                 },
+            )
+            _ensure_columns(
+                conn,
+                "bots",
+                {"skill_md": "TEXT NOT NULL DEFAULT ''"},
             )
             _ensure_columns(
                 conn,

@@ -4186,6 +4186,14 @@
     personaInput.required = true;
     personaField.append(personaInput);
 
+    const skillField = document.createElement("label");
+    skillField.innerHTML = "<span>SKILL.md（可选，markdown 指令，可带 frontmatter 声明 entrypoint/runtime/timeout）</span>";
+    const skillInput = document.createElement("textarea");
+    skillInput.rows = 4;
+    skillInput.placeholder = "---\nentrypoint: run.py\ntimeout: 15\n---\n# 职责\n- 遇到 X 时先做 Y";
+    skillInput.maxLength = 100000;
+    skillField.append(skillInput);
+
     const row = document.createElement("div");
     row.className = "agent-form-row";
     const scopeField = document.createElement("label");
@@ -4332,7 +4340,7 @@
     submit.textContent = "创建";
     actions.append(cancel, submit);
 
-    form.append(title, nameField, personaField, row, scriptField, uploadField, testResult, error, note, actions);
+    form.append(title, nameField, personaField, skillField, row, scriptField, uploadField, testResult, error, note, actions);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       error.hidden = true;
@@ -4345,12 +4353,14 @@
             greeting: greetingInput.value.trim(),
             scope: scopeSelect.value,
             script_path: scriptSelect.value,
+            skill_md: skillInput.value.trim(),
           },
         });
         toast(`已创建 Bot「${data.bot.name}」` + (data.bot.status === "active" ? "" : "，待批准"), "success");
         nameInput.value = "";
         personaInput.value = "";
         greetingInput.value = "";
+        skillInput.value = "";
         await refreshList();
       } catch (err) {
         showError(error, err.message);

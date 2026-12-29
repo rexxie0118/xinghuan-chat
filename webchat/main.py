@@ -39,7 +39,7 @@ from .agent_defs import (
     seed_department_agents,
 )
 from .github_importer import GitHubImportError, import_from_github
-from .bots import BotError, BotStore, VALID_SCOPES
+from .bots import BotError, BotStore, VALID_SCOPES, skill_body, skill_meta
 from .bot_scripts import ScriptError, ScriptStore, runtime_for
 from .app_settings import AppSettingsStore
 from .selfiter_queue import enqueue as enqueue_selfiter_job
@@ -246,6 +246,7 @@ class BotIn(BaseModel):
     greeting: str = Field(default="", max_length=2000)
     scope: Literal["personal", "department", "org"] = "personal"
     script_path: str = Field(default="", max_length=300)
+    skill_md: str = Field(default="", max_length=100_000)
 
 
 class BotPatchIn(BaseModel):
@@ -254,6 +255,7 @@ class BotPatchIn(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     greeting: str | None = Field(default=None, max_length=2000)
     script_path: str | None = Field(default=None, max_length=300)
+    skill_md: str | None = Field(default=None, max_length=100_000)
     state: dict[str, Any] | None = None
 
 
@@ -304,6 +306,39 @@ def _parse_state_json(raw: str) -> dict[str, Any] | None:
         except ValueError:
             return None
     return None
+
+
+def _resolve_script_from_skill(
+    user: dict[str, Any],
+    scope: str,
+    skill_md: str,
+    form_script_path: str = "",
+) -> tuple[str, str, float]:
+    """SKILL.md frontmatter 覆盖脚本配置：entrypoint/runtime/timeout。
+
+    entrypoint 若是裸文件名（无 /），按 scope 目录解析成完整相对路径：
+    personal/<uid>/<名>、department/<部门>/<名>、org/<名>。
+    """
+    meta = skill_meta(skill_md)
+    entrypoint = (meta.get("entrypoint") or "").strip()
+    script_path = (form_script_path or "").strip()
+    if entrypoint:
+        if "/" in entrypoint:
+            script_path = entrypoint
+        else:
+            if scope == "personal":
+                prefix = f"personal/{user.get('id') or 'anonymous'}"
+            elif scope == "department":
+                prefix = f"department/{user.get('department') or '未分组'}"
+            else:
+                prefix = "org"
+            script_path = f"{prefix}/{entrypoint}"
+    runtime = (meta.get("runtime") or "").strip() or "python"
+    try:
+        timeout = float((meta.get("timeout") or "").strip() or 10)
+    except ValueError:
+        timeout = 10.0
+    return script_path, runtime, timeout
 
 
 def _client_ip(request: Request) -> str:
@@ -1585,7 +1620,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/bots")
     def create_bot(payload: BotIn, user: dict[str, Any] = User) -> dict[str, Any]:
-        script_path = payload.script_path.strip()
+        script_path, runtime, timeout = _resolve_script_from_skill(
+            user, payload.scope, payload.skill_md, payload.script_path
+        )
         if script_path:
             try:
                 script_store.resolve(user, script_path)
@@ -1600,6 +1637,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 greeting=payload.greeting,
                 scope=payload.scope,
                 script_path=script_path,
+                runtime=runtime,
+                timeout=timeout,
+                skill_md=payload.skill_md,
             )
         except (BotError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1619,6 +1659,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def update_bot(
         bot_id: str, payload: BotPatchIn, user: dict[str, Any] = User
     ) -> dict[str, Any]:
+        existing = bot_store.get(bot_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="bot 不存在")
         changes = {
             key: value
             for key, value in {
@@ -1627,9 +1670,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "description": payload.description,
                 "greeting": payload.greeting,
                 "script_path": payload.script_path.strip() if payload.script_path is not None else None,
+                "skill_md": payload.skill_md,
             }.items()
             if value is not None
         }
+        if "skill_md" in changes:
+            script_path, runtime, timeout = _resolve_script_from_skill(
+                user, existing["scope"], changes["skill_md"],
+                changes.get("script_path", existing["script_path"]),
+            )
+            changes["script_path"] = script_path
+            changes["runtime"] = runtime
+            changes["timeout"] = timeout
         if changes.get("script_path"):
             try:
                 script_store.resolve(user, changes["script_path"])
@@ -2546,6 +2598,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if bot["status"] != "active":
                         raise HTTPException(status_code=403, detail="bot 尚未被批准，暂不可用")
                     bot_persona = bot["persona"]
+                    body = skill_body(bot.get("skill_md") or "")
+                    if body:
+                        bot_persona = bot_persona + "\n\n" + body
                     bot_state = bot["state"] or {}
                     if payload.mode == "agent":
                         if bot.get("script_path") and bot.get("script_status") == "approved":
@@ -2560,7 +2615,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 user_id=user["id"],
                                 name=bot["name"],
                                 description=bot["description"],
-                                markdown=bot["persona"],
+                                markdown=bot_persona,
                                 entrypoint=script_name,
                                 runtime=runtime_for(script_name),
                                 timeout=float(bot.get("timeout") or 10),

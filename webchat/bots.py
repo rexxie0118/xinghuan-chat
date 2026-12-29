@@ -24,7 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .agent_defs import SAFE_NAME
+from .agent_defs import SAFE_NAME, _frontmatter
 from .db import connect
 from .util import dump_json, iso, load_json, new_id
 
@@ -51,6 +51,7 @@ def validate_payload(
     greeting: str = "",
     scope: str = "personal",
     script_path: str = "",
+    skill_md: str = "",
 ) -> dict[str, Any]:
     """Normalize and validate a bot create/update payload. Raises BotError."""
     name = (name or "").strip()
@@ -69,6 +70,9 @@ def validate_payload(
         raise BotError("description 过长")
     if len(greeting) > 2000:
         raise BotError("greeting 过长")
+    skill_md = (skill_md or "").strip()
+    if len(skill_md) > 100_000:
+        raise BotError("skill_md 过长（最多 100000 字符）")
     return {
         "name": name,
         "persona": persona,
@@ -76,7 +80,20 @@ def validate_payload(
         "greeting": (greeting or "").strip(),
         "scope": scope,
         "script_path": (script_path or "").strip(),
+        "skill_md": skill_md,
     }
+
+
+def skill_body(skill_md: str) -> str:
+    """SKILL.md 去掉 frontmatter 后的正文（指令内容）。"""
+    _, body = _frontmatter(skill_md or "")
+    return body.strip()
+
+
+def skill_meta(skill_md: str) -> dict[str, str]:
+    """SKILL.md 的 frontmatter（entrypoint/runtime/timeout/name/description 等）。"""
+    meta, _ = _frontmatter(skill_md or "")
+    return meta
 
 
 class BotStore:
@@ -99,6 +116,9 @@ class BotStore:
         scope: str = "personal",
         scope_id: str = "",
         script_path: str = "",
+        runtime: str = "python",
+        timeout: float = 10,
+        skill_md: str = "",
     ) -> dict[str, Any]:
         role = str(owner.get("role") or "member")
         department = str(owner.get("department") or "")
@@ -111,7 +131,7 @@ class BotStore:
 
         payload = validate_payload(
             name=name, persona=persona, description=description,
-            greeting=greeting, scope=scope, script_path=script_path,
+            greeting=greeting, scope=scope, script_path=script_path, skill_md=skill_md,
         )
         now = iso()
         bot_id = new_id("bot")
@@ -123,24 +143,25 @@ class BotStore:
             with conn:
                 conn.execute(
                     """
-                    INSERT INTO bots(id, name, description, persona, greeting, scope,
+                    INSERT INTO bots(id, name, description, persona, skill_md, greeting, scope,
                         scope_id, owner_id, state_json, script_path, runtime, timeout,
                         status, script_status, created_at, updated_at, enabled)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         bot_id,
                         payload["name"],
                         payload["description"],
                         payload["persona"],
+                        payload["skill_md"],
                         payload["greeting"],
                         payload["scope"],
                         scope_id,
                         str(owner.get("id") or ""),
                         "{}",
                         payload["script_path"],
-                        "python",
-                        10,
+                        runtime,
+                        timeout,
                         status,
                         script_status,
                         now,
@@ -203,23 +224,29 @@ class BotStore:
             greeting=changes.get("greeting", bot["greeting"]),
             scope=bot["scope"],
             script_path=changes.get("script_path", bot["script_path"]),
+            skill_md=changes.get("skill_md", bot["skill_md"]),
         )
         script_changed = payload["script_path"] != bot["script_path"]
+        runtime = changes.get("runtime", bot["runtime"])
+        timeout = changes.get("timeout", bot["timeout"])
         conn = self._conn()
         try:
             with conn:
                 conn.execute(
                     """
-                    UPDATE bots SET name=?, description=?, persona=?, greeting=?,
-                        script_path=?, script_status=?, updated_at=?
+                    UPDATE bots SET name=?, description=?, persona=?, skill_md=?, greeting=?,
+                        script_path=?, runtime=?, timeout=?, script_status=?, updated_at=?
                     WHERE id=?
                     """,
                     (
                         payload["name"],
                         payload["description"],
                         payload["persona"],
+                        payload["skill_md"],
                         payload["greeting"],
                         payload["script_path"],
+                        runtime,
+                        timeout,
                         (
                             "pending"
                             if script_changed and payload["script_path"]

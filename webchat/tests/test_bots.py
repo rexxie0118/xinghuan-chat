@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from webchat.bots import BotError, BotStore, validate_payload
+from webchat.bots import BotError, BotStore, skill_body, skill_meta, validate_payload
 from webchat.db import init_db
 
 
@@ -115,6 +115,17 @@ class BotStoreTest(unittest.TestCase):
     def test_validate_payload(self):
         payload = validate_payload(name="a", persona="人设", script_path="personal/u1/a.py")
         self.assertEqual(payload["script_path"], "personal/u1/a.py")
+
+    def test_skill_md_stored_and_parsed(self):
+        md = "---\nentrypoint: run.py\ntimeout: 15\n---\n# 职责\n值守"
+        bot = self.store.create(
+            _user("u1"), name="值守bot", persona="人设", skill_md=md,
+        )
+        self.assertEqual(bot["skill_md"], md)
+        meta = skill_meta(md)
+        self.assertEqual(meta["entrypoint"], "run.py")
+        self.assertEqual(meta["timeout"], "15")
+        self.assertEqual(skill_body(md), "# 职责\n值守")
 
 
 if __name__ == "__main__":
