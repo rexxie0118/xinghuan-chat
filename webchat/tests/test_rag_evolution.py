@@ -92,6 +92,42 @@ class RagEvolutionTest(unittest.TestCase):
             self.assertEqual(cfg["retrieval"]["rerank_top_n"], 17)
             self.assertFalse(cfg["retrieval"]["use_corrective"])
 
+    def test_web_fallback_config_off_respected_without_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "kb.json"
+            path.write_text(
+                json.dumps({"retrieval": {"use_web_fallback": False}}),
+                encoding="utf-8",
+            )
+            old = os.environ.get("WEBCHAT_RAG_WEB_FALLBACK")
+            os.environ.pop("WEBCHAT_RAG_WEB_FALLBACK", None)
+            try:
+                cfg = load_config(str(path))
+            finally:
+                if old is None:
+                    os.environ.pop("WEBCHAT_RAG_WEB_FALLBACK", None)
+                else:
+                    os.environ["WEBCHAT_RAG_WEB_FALLBACK"] = old
+            self.assertFalse(cfg["retrieval"]["use_web_fallback"])
+
+    def test_web_fallback_env_still_overrides_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "kb.json"
+            path.write_text(
+                json.dumps({"retrieval": {"use_web_fallback": False}}),
+                encoding="utf-8",
+            )
+            old = os.environ.get("WEBCHAT_RAG_WEB_FALLBACK")
+            os.environ["WEBCHAT_RAG_WEB_FALLBACK"] = "1"
+            try:
+                cfg = load_config(str(path))
+            finally:
+                if old is None:
+                    os.environ.pop("WEBCHAT_RAG_WEB_FALLBACK", None)
+                else:
+                    os.environ["WEBCHAT_RAG_WEB_FALLBACK"] = old
+            self.assertTrue(cfg["retrieval"]["use_web_fallback"])
+
     def test_relevant_evidence_is_reranked_pointwise(self):
         provider = FakeProvider([json.dumps({"items": [
             {"i": 1, "label": "irrelevant", "score": 1},

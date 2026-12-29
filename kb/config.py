@@ -176,9 +176,10 @@ def db_path(config: Mapping[str, Any]) -> Path:
 def _apply_rag_switches(config: dict[str, Any]) -> None:
     """Apply the product-level RAG switches after file configuration.
 
-    WEBCHAT_RAG_* switches intentionally take precedence over kb.config.json:
-    they are deployment controls for the corrective/rerank circuit and default
-    to enabled, while retaining explicit opt-out for tests and local runs.
+    WEBCHAT_RAG_* switches take precedence only when the env var is explicitly
+    set; otherwise the kb.config.* value (or the built-in default) is kept.
+    This lets ``use_web_fallback: false`` in kb.config.json actually disable
+    the KB-layer web fallback instead of being silently re-enabled.
     """
     retrieval = config.setdefault("retrieval", {})
 
@@ -194,8 +195,8 @@ def _apply_rag_switches(config: dict[str, Any]) -> None:
         except (TypeError, ValueError):
             return default
 
-    retrieval["use_rerank"] = boolean("WEBCHAT_RAG_RERANK", True)
+    retrieval["use_rerank"] = boolean("WEBCHAT_RAG_RERANK", bool(retrieval.get("use_rerank", True)))
     retrieval["rerank_top_n"] = integer("WEBCHAT_RAG_RERANK_TOP_N", 20, 1)
-    retrieval["use_corrective"] = boolean("WEBCHAT_RAG_CORRECTIVE", True)
+    retrieval["use_corrective"] = boolean("WEBCHAT_RAG_CORRECTIVE", bool(retrieval.get("use_corrective", True)))
     retrieval["corrective_top_n"] = integer("WEBCHAT_RAG_CORRECTIVE_TOP_N", 10, 1)
-    retrieval["use_web_fallback"] = boolean("WEBCHAT_RAG_WEB_FALLBACK", True)
+    retrieval["use_web_fallback"] = boolean("WEBCHAT_RAG_WEB_FALLBACK", bool(retrieval.get("use_web_fallback", True)))

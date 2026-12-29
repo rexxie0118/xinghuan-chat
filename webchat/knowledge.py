@@ -596,6 +596,12 @@ def _has_query_overlap(query: str, hit: dict[str, Any]) -> bool:
         return False
 
 
+# 向量分作为 RRF 平手裁决的权重。RRF 单条贡献为 1/(rrf_k+rank)（rrf_k=60 时
+# 相邻名次分差约 2.6e-4），该权重必须远小于此值，保证 RRF 主导排序、向量分
+# 只在分数相同时裁决。旧权重 0.02 比整个 RRF 分差还大，会颠覆 rank 排序。
+_VECTOR_TIEBREAK_EPS = 1e-4
+
+
 def retrieve_multi(
     services: list[KnowledgeService], query: str, *, k: int | None = None
 ) -> dict[str, Any]:
@@ -684,7 +690,7 @@ def retrieve_multi(
             vector_boost = min(float(group["hit"].get("vector_score") or 0.0), 1.0)
         except (TypeError, ValueError):
             vector_boost = 0.0
-        return -(group["score"] + 0.02 * vector_boost)
+        return -(group["score"] + _VECTOR_TIEBREAK_EPS * vector_boost)
 
     ordered = sorted(
         relevance_groups,

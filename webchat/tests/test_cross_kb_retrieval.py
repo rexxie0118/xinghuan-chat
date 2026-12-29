@@ -101,6 +101,35 @@ class CrossKBFusionTest(unittest.TestCase):
         self.assertTrue(fused["warnings"])
         self.assertIn("无词面重叠", fused["warnings"][-1])
 
+    def test_rrf_dominates_vector_score_in_ordering(self):
+        # rank-1 命中即使向量分很低，也必须排在 rank-2 高向量分命中之前：
+        # 向量分只在真正平手时裁决，不能颠覆 RRF 的 rank 排序。
+        top = hit("rank1", "Release ownership primary fact.", 5.0)
+        top["vector_score"] = 0.0
+        second = hit("rank2", "Release ownership secondary fact.", 4.0)
+        second["vector_score"] = 1.0
+        kb = FakeMultiKB("single", "单库", [top, second])
+        fused = retrieve_multi([kb], "release ownership", k=6)
+        self.assertEqual(
+            [item["chunk_id"] for item in fused["hits"]],
+            ["rank1", "rank2"],
+        )
+
+    def test_vector_score_breaks_cross_kb_tie(self):
+        # 两个 KB 各自的本地第 1 名拥有相同 RRF 贡献（1/61），此时向量分应决定
+        # 顺序，而不是按 kb_id 字母序。
+        weak = hit("weak", "Release ownership rules.", 5.0)
+        weak["vector_score"] = 0.3
+        strong = hit("strong", "Release ownership handbook.", 5.0)
+        strong["vector_score"] = 0.9
+        first = FakeMultiKB("alpha", "A库", [weak])
+        second = FakeMultiKB("zulu", "Z库", [strong])
+        fused = retrieve_multi([first, second], "release ownership", k=6)
+        self.assertEqual(
+            [item["chunk_id"] for item in fused["hits"]],
+            ["strong", "weak"],
+        )
+
     def test_multi_graph_communities_are_scoped_and_merged(self):
         def make_kb(kb_id: str, name: str):
             service = FakeMultiKB(kb_id, name, [])

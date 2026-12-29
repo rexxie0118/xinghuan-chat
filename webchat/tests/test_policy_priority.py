@@ -74,6 +74,18 @@ class PolicyPriorityTest(unittest.TestCase):
         out = prefer_latest_policies("年假和病假", [self.faq, self.old, self.new])
         self.assertIn("d-faq", {h.doc_id for h in out})
 
+    def test_non_policy_query_keeps_semantic_hits_despite_policy_family(self):
+        # 命中集里混入多版本政策家族时，非政策查询（如 git 用法）里字面不重叠
+        # 的语义命中不能被压制掉——抑制只在查询真的命中政策标题时才激活。
+        old = hit("c-p1", "d-p1", "信息安全规范", "信息安全管理要求", "2023-01")
+        new = hit("c-p2", "d-p2", "信息安全规范_2024", "信息安全管理要求", "2024-06")
+        semantic = hit(
+            "c-s1", "d-s1", "版本控制指南",
+            "团队使用版本控制系统，通过变基保持提交历史整洁",
+        )
+        out = prefer_latest_policies("git rebase 用法", [semantic, old, new])
+        self.assertIn("d-s1", {h.doc_id for h in out})
+
 
 if __name__ == "__main__":
     unittest.main()

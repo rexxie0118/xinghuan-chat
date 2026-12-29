@@ -238,7 +238,9 @@ def prefer_latest_policies(query: str, hits: list["ChunkHit"]) -> list["ChunkHit
         hit for hit in policy_docs
         if any(term in hit.doc_title for term in terms)
     ]
-    if policy_version_families:
+    # 仅当查询真的命中了某个政策标题时才压制——只凭"命中集里存在多版本政策
+    # 家族"就压制，会把非政策查询（如"怎么用 git"）里字面不重叠的语义命中整组过滤掉。
+    if matching_policy and policy_version_families:
         allowed = {hit.doc_id for hit in matching_policy}
         title_terms = {
             term for term in terms
