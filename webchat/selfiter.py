@@ -235,6 +235,52 @@ def _local_audit(repo_root: Path):
         return None
 
 
+# ------------------------------------------------------------------ eval gate
+
+# 工具类产物：注册表 / xh-* CLI / 技能定义——这类改动必须自带验收场景（P7）
+TOOL_FILE_RE = re.compile(
+    r"^(webchat/tools[^/]*\.py|scripts/xh-[^/]+|.*SKILL\.md$)"
+)
+# 可执行验收场景：unittest 或 evals 家族
+ACCEPTANCE_FILE_RE = re.compile(
+    r"^(webchat/tests/test_.*\.py|webchat/evals[^/]*\.py|webchat/memory_evals[^/]*\.py)"
+)
+
+
+def _porcelain_paths(porcelain: str) -> list[str]:
+    """``git status --porcelain`` 输出 → 涉及的路径清单（含 rename 两侧）。"""
+    paths: list[str] = []
+    for line in porcelain.splitlines():
+        if len(line) < 4:
+            continue
+        entry = line[3:].strip().strip('"')
+        for part in entry.split(" -> "):
+            part = part.strip().strip('"')
+            if part:
+                paths.append(part)
+    return paths
+
+
+def eval_gate_check(changed_paths: list[str]) -> tuple[bool, str]:
+    """闸门 4.5（纯函数）：工具类改动必须自带可执行验收场景。
+
+    返回 (通过?, 失败原因)。非工具类改动直接通过，不阻塞普通任务。
+    """
+    tool_paths = [p for p in changed_paths if TOOL_FILE_RE.match(p)]
+    if not tool_paths:
+        return True, ""
+    acceptance = [p for p in changed_paths if ACCEPTANCE_FILE_RE.match(p)]
+    if not acceptance:
+        sample = ", ".join(tool_paths[:5])
+        return False, (
+            "新工具改动缺验收场景（selfiter eval gate）：触及 "
+            f"{sample}，但 diff 中没有 webchat/tests/test_* 或 "
+            "webchat/evals* / webchat/memory_evals* 的新增/修改——"
+            "每个新工具必须自带至少一个可执行验收场景（P7 先度量后合并）。"
+        )
+    return True, ""
+
+
 def run_track(
     task: TaskSpec,
     *,
@@ -333,6 +379,15 @@ def run_track(
             destroy(keep, False)
             return finish(
                 False, "failed_test", test_summary=tail, error="测试未通过",
+                warning=implementation_warning,
+            )
+
+        # ---- 闸门 4.5：工具类改动必须自带验收场景（P7）
+        ok_eval, eval_reason = eval_gate_check(_porcelain_paths(changed.stdout))
+        if not ok_eval:
+            destroy(keep, False)
+            return finish(
+                False, "failed_eval_gate", error=eval_reason,
                 warning=implementation_warning,
             )
 
@@ -828,7 +883,11 @@ class PiImplementerBackend:
             "3. 禁止跑全量测试套件；全量门禁由 selfiter 在实现完成后统一执行；\n"
             "4. 禁止任何 git 写操作（add、commit、stash、checkout、restore、push 等）；\n"
             "5. 只做任务要求的改动，不修改范围外文件；\n"
-            "6. 完成后简短总结改动与已运行的目标测试。\n"
+            "6. 完成后简短总结改动与已运行的目标测试；\n"
+            "7. 若本次改动新增或修改了工具（webchat/tools*.py、scripts/xh-*、"
+            "技能 SKILL.md），必须同步交付至少一个可执行的验收场景："
+            "webchat/tests/test_* 或 webchat/evals* 场景文件，并在总结中写明场景名；"
+            "否则全量门禁不通过。\n"
         )
         if settings is None:
             try:
