@@ -10,21 +10,34 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from ..object_store import build_artifact_store
-from . import RunRequest, RunResult
+from . import CALLBACK_MARKER, CodeModeSpec, RunRequest, RunResult
 
 MAX_OUTPUT_CHARS = 20_000
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_ARTIFACTS_TOTAL = 10 * 1024 * 1024
+
+
+class _CallbackState:
+    """Mutable bookkeeping for one callback-enabled run."""
+
+    def __init__(self, spec: CodeModeSpec) -> None:
+        self.spec = spec
+        self.allowed = set(spec.allow_tools)
+        self.count = 0
+        self.trace: list[dict[str, Any]] = []
+        self.over_limit = False
 
 
 def _safe_limit() -> None:
@@ -155,15 +168,27 @@ class LocalSubprocessRunner:
                 start_new_session=True,
                 preexec_fn=_safe_limit if os.name == "posix" else None,
             )
+            if request.code_mode is not None and request.runtime != "python":
+                return RunResult(
+                    ran=False,
+                    reason="code_mode 回调仅支持 python runtime",
+                    runner=self.name,
+                    run_id=request.run_id,
+                )
+
             try:
-                stdout, stderr = proc.communicate(payload, timeout=request.timeout)
-                timed_out = False
+                if request.code_mode is None:
+                    stdout, stderr = proc.communicate(payload, timeout=request.timeout)
+                    timed_out = False
+                    state: _CallbackState | None = None
+                else:
+                    state = _CallbackState(request.code_mode)
+                    stdout, stderr, timed_out = self._pump_with_callbacks(
+                        proc, state, request, payload
+                    )
             except subprocess.TimeoutExpired:
                 timed_out = True
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except Exception:
-                    proc.kill()
+                self._kill_process_group(proc)
                 stdout, stderr = proc.communicate()
             duration = int((time.perf_counter() - started) * 1000)
             return RunResult(
@@ -182,6 +207,8 @@ class LocalSubprocessRunner:
                 ),
                 runner=self.name,
                 run_id=request.run_id,
+                callbacks=list(state.trace) if state is not None else [],
+                callback_over_limit=bool(state.over_limit) if state is not None else False,
             )
         except Exception as exc:  # noqa: BLE001 - execution failure is a trace, not a crash
             return RunResult(
@@ -193,6 +220,167 @@ class LocalSubprocessRunner:
             )
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+    @staticmethod
+    def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:  # noqa: BLE001 - process group may already be gone
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _pump_with_callbacks(
+        self,
+        proc: subprocess.Popen[str],
+        state: _CallbackState,
+        request: RunRequest,
+        payload: str,
+    ) -> tuple[str, str, bool]:
+        """Code Mode IO loop: keep stdin open, serve callback lines, enforce limits.
+
+        Unlike ``communicate`` the payload JSON is passed via ``sys.argv`` (the
+        question is already argument #1) so the child's stdin stays reserved
+        for callback responses. Timeout, over-limit and child exit all end the
+        loop; the child is always reaped before returning.
+        """
+        del payload  # 见 docstring：stdin 留给回调响应，载荷走 argv
+        deadline = time.monotonic() + max(0.1, float(request.timeout))
+        out_lines: list[str] = []
+        stderr_chunks: list[str] = []
+        timed_out = False
+
+        def drain(stream, sink: list) -> None:
+            try:
+                for line in iter(stream.readline, ""):
+                    sink.append(line)
+            except Exception:  # noqa: BLE001 - stream closed mid-read
+                pass
+
+        stderr_thread = threading.Thread(
+            target=drain, args=(proc.stderr, stderr_chunks), daemon=True
+        )
+        stderr_thread.start()
+
+        lines: "queue.Queue[str | None]" = queue.Queue()
+
+        def pump_stdout() -> None:
+            try:
+                for line in iter(proc.stdout.readline, ""):
+                    lines.put(line)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                lines.put(None)
+
+        stdout_thread = threading.Thread(target=pump_stdout, daemon=True)
+        stdout_thread.start()
+
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                try:
+                    line = lines.get(timeout=remaining)
+                except queue.Empty:  # noqa: BLE001 - bounded by deadline
+                    timed_out = True
+                    break
+                if line is None:
+                    break
+                if line.startswith(CALLBACK_MARKER):
+                    self._serve_callback(proc, state, line)
+                    if state.over_limit:
+                        # 超限即中断：回应错误后终止进程组，防止子进程无限重试
+                        self._kill_process_group(proc)
+                        # 给泵线程一点时间收尾，避免丢掉已产生的输出
+                        stdout_thread.join(timeout=0.5)
+                        break
+                    continue
+                out_lines.append(line)
+        finally:
+            if timed_out:
+                self._kill_process_group(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:  # noqa: BLE001
+                self._kill_process_group(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:  # noqa: BLE001
+                    pass
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            stdout_thread.join(timeout=2)
+            stderr_thread.join(timeout=2)
+        return "".join(out_lines), "".join(stderr_chunks), timed_out
+
+    def _serve_callback(
+        self, proc: subprocess.Popen[str], state: _CallbackState, line: str
+    ) -> None:
+        """Answer one ``@@XH_TOOL_CALL@@`` line from the child."""
+        raw = line[len(CALLBACK_MARKER):].strip()
+        seq: Any = None
+        tool = ""
+        try:
+            req = json.loads(raw)
+            if not isinstance(req, dict):
+                raise ValueError("callback 请求必须是 JSON object")
+            seq = req.get("seq")
+            tool = str(req.get("tool") or "")
+            arguments = req.get("arguments") or {}
+            if not isinstance(arguments, dict):
+                raise ValueError("callback arguments 必须是 JSON object")
+            if tool not in state.allowed:
+                raise PermissionError(f"工具不在 code_mode 白名单：{tool}")
+            if state.count >= state.spec.max_callbacks:
+                state.over_limit = True
+                raise PermissionError(
+                    f"callback 超过本次运行上限（{state.spec.max_callbacks}）"
+                )
+        except (ValueError, PermissionError) as exc:
+            response: dict[str, Any] = {
+                "seq": seq,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            record = {
+                "seq": seq,
+                "tool": tool,
+                "ok": False,
+                "duration_ms": 0,
+                "error": str(exc)[:300],
+                "over_limit": state.over_limit,
+            }
+        else:
+            started = time.perf_counter()
+            try:
+                result = state.spec.dispatch(tool, arguments)
+                response = {"seq": seq, "result": result}
+                ok = bool(result.get("ok", True))
+                error = "" if ok else str(result.get("content") or "")[:300]
+            except Exception as exc:  # noqa: BLE001 - tool failure is a response, not a crash
+                response = {"seq": seq, "error": f"{type(exc).__name__}: {exc}"}
+                ok = False
+                error = str(exc)[:300]
+            record = {
+                "seq": seq,
+                "tool": tool,
+                "ok": ok,
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+                "error": error,
+            }
+        state.count += 1
+        state.trace.append(record)
+        try:
+            proc.stdin.write(json.dumps(response, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+        except Exception:  # noqa: BLE001 - child died while waiting
+            pass
 
     def _persist_artifacts(
         self,

@@ -897,4 +897,8 @@ def build_tool_registry(settings: Any, *, audit: AuditLog | None = None) -> Tool
     )
     if config:
         registry.discover()
+    # Code Mode（gate 默认关，P3 零回归）：开启时注册 code_mode.run 工具
+    from .code_mode import register_code_mode_tool
+
+    register_code_mode_tool(registry, settings)
     return registry

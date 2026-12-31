@@ -13,6 +13,12 @@ The container is removed after the run. Generated files are copied back by the
 host-side artifact store before cleanup. For persistent per-user containers,
 use a separate ContainerRuntime manager; this class only implements the
 existing one-shot SandboxRunner contract.
+
+Code Mode extension point (P6): this runner ignores ``RunRequest.code_mode``
+(callback channel). Supporting it later means bridging the stdio JSON-line
+protocol through the container attach streams — the contract in
+``webchat/sandbox/__init__.py`` is already runner-agnostic, so no caller
+changes are needed when that lands.
 """
 
 from __future__ import annotations

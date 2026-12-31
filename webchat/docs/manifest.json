@@ -1,7 +1,17 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2026-12-30",
+  "updated_at": "2026-12-31",
   "iterations": [
+    {
+      "id": "2026-12-31-01",
+      "title": "Code Mode 原型：code_mode.run 回调编排 + 度量对比",
+      "date": "2026-12-31",
+      "summary": "stdio JSON 行协议（CodeModeSpec/RunRequest.code_mode）+ LocalSubprocessRunner 回调泵 + build_tool_stubs + code_mode.run 工具（gate 默认关）；同一多工具任务 prompt token 估算 4207→791（-81%）、LLM 调用 3→2、工具结果字符 -93%；callback 明细只进 trace/audit。",
+      "record": "iterations/2026-12-31-01.html",
+      "diagrams": [
+        "architecture/2026-12-31-code-mode.svg"
+      ]
+    },
     {
       "id": "2026-12-22-04",
       "title": "复杂度路由并发化 + Curator 账本收紧 + 评测集端到端补齐",
@@ -1184,6 +1194,13 @@
       "date": "2026-12-22",
       "src": "architecture/2026-12-22-evals-coverage.svg",
       "note": "三套评测 7/14/10 例已接入 CI（实线）；复杂度金集、画像判分、KB 广度与 PG 基线为计划缺口（虚线）。"
+    },
+    {
+      "id": "2026-12-31-code-mode",
+      "label": "2026-12-31 · Code Mode（引擎框副标题）",
+      "date": "2026-12-31",
+      "src": "architecture/2026-12-31-code-mode.svg",
+      "note": "引擎框副标题 + code_run 回调编排；Local subprocess 副标题补 code_mode stdio 回调（gate 默认关）；无新增框/箭头，取代 2026-12-30-current-architecture.svg 作为当前视图。"
     }
   ]
 }

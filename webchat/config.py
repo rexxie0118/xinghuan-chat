@@ -66,6 +66,10 @@ class Settings:
     bot_scripts_dir: Path = Path("")
     mcp_config: Path | None = None
     tools_enabled: bool = True
+    code_mode_enabled: bool = False
+    code_mode_allow_tools: str = ""
+    code_mode_max_callbacks: int = 32
+    code_mode_max_timeout: float = 60.0
     apple_container_bin: str = "container"
     apple_container_image: str = "python:3.12-slim"
     apple_container_cpus: int = 2
@@ -205,6 +209,16 @@ class Settings:
                 os.getenv("WEBCHAT_MCP_CONFIG", ROOT / "mcp.json")
             ).expanduser(),
             tools_enabled=_env_bool("WEBCHAT_TOOLS_ENABLED", True),
+            code_mode_enabled=_env_bool("WEBCHAT_CODE_MODE_ENABLED", False),
+            code_mode_allow_tools=(
+                os.getenv("WEBCHAT_CODE_MODE_ALLOW_TOOLS") or ""
+            ).strip(),
+            code_mode_max_callbacks=max(
+                0, int(os.getenv("WEBCHAT_CODE_MODE_MAX_CALLBACKS", "32"))
+            ),
+            code_mode_max_timeout=max(
+                1.0, float(os.getenv("WEBCHAT_CODE_MODE_TIMEOUT_SECONDS", "60"))
+            ),
             apple_container_bin=(os.getenv("APPLE_CONTAINER_BIN") or "container").strip(),
             apple_container_image=(
                 os.getenv("APPLE_CONTAINER_IMAGE") or "python:3.12-slim"

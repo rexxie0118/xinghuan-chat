@@ -4,6 +4,11 @@ The interface intentionally mirrors the subset of ``AppleContainerRuntime``
 used by resident pi: deterministic key-scoped container/volume names, ensure,
 inspect, start/stop/delete and exec. It does not implement one-shot Sandbox
 script execution.
+
+Code Mode extension point (P6): a future one-shot Docker sandbox runner can
+support ``RunRequest.code_mode`` by bridging the stdio JSON-line callback
+protocol (``webchat/sandbox/__init__.py``) through ``docker exec -i`` or
+attach streams; the contract is runner-agnostic on purpose.
 """
 
 from __future__ import annotations
