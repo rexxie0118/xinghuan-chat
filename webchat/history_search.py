@@ -200,6 +200,7 @@ def _pg_search(conn: Any, user_id: str, query: str, limit: int) -> list[dict[str
         JOIN conversations c ON c.id = m.conversation_id
         CROSS JOIN websearch_to_tsquery('{config}', %s) q
         WHERE m.user_id = %s
+          AND c.status = 'active'
           AND (m.search_vector @@ q OR m.content ILIKE %s)
         ORDER BY score DESC, m.created_at DESC, m.id DESC
         LIMIT %s
@@ -217,7 +218,8 @@ def _portable_search(
         "SELECT m.id AS message_id, m.conversation_id, m.role, m.content,"
         " m.created_at, c.title, 0.0 AS score"
         " FROM messages m JOIN conversations c ON c.id = m.conversation_id"
-        " WHERE m.user_id = ? AND instr(lower(m.content), lower(?)) > 0"
+        " WHERE m.user_id = ? AND c.status = 'active'"
+        " AND instr(lower(m.content), lower(?)) > 0"
         " ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
         (user_id, query, limit),
     ).fetchall()

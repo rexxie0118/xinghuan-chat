@@ -35,6 +35,8 @@ SCHEMA = [
         title      TEXT NOT NULL,
         mode       TEXT NOT NULL DEFAULT 'agent',
         kb_id      TEXT NOT NULL DEFAULT 'product',
+        status     TEXT NOT NULL DEFAULT 'active',
+        deleted_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -509,7 +511,23 @@ def init_db(path: Path | str) -> None:
             _ensure_columns(
                 conn,
                 "conversations",
-                {"kb_id": "TEXT NOT NULL DEFAULT 'product'"},
+                {
+                    "kb_id": "TEXT NOT NULL DEFAULT 'product'",
+                    # Soft-delete tombstone (P5): delete_conversation flips
+                    # ``status`` and stamps ``deleted_at`` instead of issuing a
+                    # physical DELETE, so raw messages/summaries survive.
+                    #
+                    # PostgreSQL owner migration (NOT runtime DDL): the app
+                    # role is non-owner/non-DDL, so the database owner runs
+                    # ``ALTER TABLE conversations ADD COLUMN IF NOT EXISTS
+                    # status TEXT NOT NULL DEFAULT 'active'`` and
+                    # ``ALTER TABLE conversations ADD COLUMN IF NOT EXISTS
+                    # deleted_at TEXT`` once by hand before rollout. SQLite has
+                    # no ``IF NOT EXISTS`` on ADD COLUMN; this migration list
+                    # entry is its idempotent equivalent.
+                    "status": "TEXT NOT NULL DEFAULT 'active'",
+                    "deleted_at": "TEXT",
+                },
             )
             _ensure_columns(
                 conn,

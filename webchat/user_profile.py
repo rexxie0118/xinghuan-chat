@@ -182,7 +182,8 @@ def _top_topics(conn: Any, user_id: str, limit: int = 8) -> list[dict[str, Any]]
 
 def _interaction_modes(conn: Any, user_id: str) -> dict[str, int]:
     rows = conn.execute(
-        "SELECT mode, COUNT(*) AS count FROM conversations WHERE user_id=? GROUP BY mode",
+        "SELECT mode, COUNT(*) AS count FROM conversations"
+        " WHERE user_id=? AND status='active' GROUP BY mode",
         (user_id,),
     ).fetchall()
     return {str(row["mode"] or "unknown"): int(row["count"]) for row in rows}

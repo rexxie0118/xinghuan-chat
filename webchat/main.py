@@ -844,7 +844,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 marks = ",".join("?" for _ in ids)
                 rows = db.execute(
-                    f"SELECT id, title FROM conversations WHERE user_id=? AND id IN ({marks})",
+                    f"SELECT id, title FROM conversations WHERE user_id=? AND id IN ({marks}) AND status = 'active'",
                     (user["id"], *ids),
                 ).fetchall()
                 titles = {row["id"]: row["title"] for row in rows}

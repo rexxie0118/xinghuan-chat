@@ -158,7 +158,7 @@ def create_conversation(
         )
     row = conn.execute(
         "SELECT c.*, 0 AS message_count, NULL AS last_message"
-        " FROM conversations c WHERE c.id = ?",
+        " FROM conversations c WHERE c.id = ? AND c.status = 'active'",
         (conv_id,),
     ).fetchone()
     return _conversation(row)
@@ -167,7 +167,7 @@ def create_conversation(
 def list_conversations(
     conn: sqlite3.Connection, user_id: str, *, kb_id: str | None = None
 ) -> list[dict[str, Any]]:
-    where = "c.user_id = ?"
+    where = "c.user_id = ? AND c.status = 'active'"
     params: list[Any] = [user_id]
     if kb_id:
         where += " AND c.kb_id = ?"
@@ -203,7 +203,7 @@ def get_conversation(
                (SELECT m.content FROM messages m WHERE m.conversation_id = c.id
                 ORDER BY m.created_at DESC LIMIT 1) AS last_message
         FROM conversations c
-        WHERE c.id = ? AND c.user_id = ?
+        WHERE c.id = ? AND c.user_id = ? AND c.status = 'active'
         """,
         (conversation_id, user_id),
     ).fetchone()
@@ -224,10 +224,14 @@ def rename_conversation(
 def delete_conversation(
     conn: sqlite3.Connection, *, conversation_id: str, user_id: str
 ) -> bool:
+    # P5: conversations are append-only truth. Deleting is a tombstone that
+    # flips ``status``; the FK CASCADE never fires, so messages, summaries and
+    # memories keep their source_conversation_id references untouched.
     with conn:
         cur = conn.execute(
-            "DELETE FROM conversations WHERE id = ? AND user_id = ?",
-            (conversation_id, user_id),
+            "UPDATE conversations SET status = 'deleted', deleted_at = ?"
+            " WHERE id = ? AND user_id = ?",
+            (iso(), conversation_id, user_id),
         )
     return cur.rowcount > 0
 
@@ -251,7 +255,7 @@ def auto_title_if_needed(
 ) -> str | None:
     row = conn.execute(
         "SELECT title, (SELECT COUNT(*) FROM messages WHERE conversation_id = ?) AS n"
-        " FROM conversations WHERE id = ? AND user_id = ?",
+        " FROM conversations WHERE id = ? AND user_id = ? AND status = 'active'",
         (conversation_id, conversation_id, user_id),
     ).fetchone()
     if row is None or row["n"] > 1 or row["title"] != "新的对话":
@@ -330,8 +334,10 @@ def list_messages(
     conn: sqlite3.Connection, *, conversation_id: str, user_id: str
 ) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT * FROM messages WHERE conversation_id = ? AND user_id = ?"
-        " ORDER BY created_at ASC",
+        "SELECT m.* FROM messages m"
+        " JOIN conversations c ON c.id = m.conversation_id"
+        " WHERE m.conversation_id = ? AND m.user_id = ? AND c.status = 'active'"
+        " ORDER BY m.created_at ASC",
         (conversation_id, user_id),
     ).fetchall()
     return [_message(row) for row in rows]
@@ -346,8 +352,10 @@ def conversation_context(
     conn: sqlite3.Connection, *, conversation_id: str, user_id: str, limit: int = 8
 ) -> list[dict[str, str]]:
     rows = conn.execute(
-        "SELECT role, content FROM messages WHERE conversation_id = ? AND user_id = ?"
-        " ORDER BY created_at DESC LIMIT ?",
+        "SELECT m.role, m.content FROM messages m"
+        " JOIN conversations c ON c.id = m.conversation_id"
+        " WHERE m.conversation_id = ? AND m.user_id = ? AND c.status = 'active'"
+        " ORDER BY m.created_at DESC LIMIT ?",
         (conversation_id, user_id, limit),
     ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
