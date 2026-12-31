@@ -1,6 +1,6 @@
-# HANDOFF · 星环 Chat 进展归档（2026-12-21，交接给 Codex）
+# HANDOFF · 星环 Chat 进展归档（2026-12-21，交接任意 agent）
 
-> 写给接手的 agent（Codex）：本文件是 **v55–v59 全部进展 + 运维现状 + 待办** 的一站式归档。
+> 写给接手的 agent（任意：Codex、pi、Claude…）：本文件是 **v55–v59 全部进展 + 运维现状 + 待办** 的一站式归档。
 > 读完后你应该能不问任何问题地继续开发。人（Rex）只负责两件事：**写任务规格、审 diff**。
 >
 > **必读（在本文之前）**：[PRINCIPLES.md](PRINCIPLES.md)（P1–P9 决策规则，权衡冲突时按序裁决）
@@ -107,7 +107,7 @@ common:  0.2   engineering: 0.2   product: 0.0（部门隔离生效，非 bug）
 - `kb.config.local.json`、plist 均不入库（plist 在 `~/Library/LaunchAgents/`，仓库外）
 - 提交前 `git show HEAD | grep -cE "sk-[a-f0-9]{32}|[0-9a-f]{32}\.[A-Za-z0-9]{16}"` 应为 0
 
-## 9. Codex 快速上手
+## 9. 接手 Agent 快速上手
 
 ```bash
 cd /Users/mac/code/xinghuan-chat
