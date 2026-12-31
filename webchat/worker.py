@@ -16,15 +16,27 @@ import socket
 import signal
 import sys
 import time
+from pathlib import Path
+from typing import Any
 
 from . import repository as repo
 from .agent import AgentRunner
-from .agent_defs import get_agent
+from .agent_defs import ImportedAgent, get_agent
+from .app_settings import AppSettingsStore
 from .artifacts import record_run
+from .bot_scripts import ScriptError, ScriptStore, runtime_for
+from .bots import BotStore, refresh_bot_state, skill_body
 from .config import Settings
 from .db import connect, init_db
+from .db import is_integrity_error
 from .jobs import RedisJobQueue
 from .knowledge import KnowledgeRegistry
+from .run_checkpoints import (
+    PHASE_FINAL,
+    RunCheckpointStore,
+    result_from_state,
+    result_to_state,
+)
 from .runtime import AgentKernel
 from .sandbox import build_sandbox_runner
 from .tools import build_tool_registry
@@ -49,6 +61,12 @@ class Worker:
         self.memory = UserMemoryService(settings.db_path)
         runner = AgentRunner(settings, sandbox, tools, memory_store=self.memory)
         self.kernel = AgentKernel(settings, runner)
+        self.checkpoints = RunCheckpointStore(settings.db_path)
+        self.bots = BotStore(settings.db_path)
+        self.scripts = ScriptStore(
+            settings.bot_scripts_dir or settings.data_dir / "bot_scripts",
+            AppSettingsStore(settings.db_path),
+        )
 
     def _kb_for(self, user: dict, conversation: dict):
         allowed = self.registry.for_user(user)
@@ -82,6 +100,58 @@ class Worker:
                 if imported_agent is None:
                     self.queue.fail(job, "Agent 不存在")
                     return
+            mode = str(job.payload.get("mode") or "agent")
+            bot_persona = ""
+            bot_state: dict[str, Any] = {}
+            bot_row: dict[str, Any] | None = None
+            bot_id = str(job.payload.get("bot_id") or "")
+            if bot_id:
+                # Mirror the in-process bot handling (main.py): visibility +
+                # persona-approval checks, SKILL.md merge, and an approved
+                # server-directory script turned into a kind="bot" agent.
+                bot_row = self.bots.get(bot_id)
+                visible = self.bots.list_for(user) if bot_row is not None else []
+                if bot_row is None or not any(
+                    item["id"] == bot_id for item in visible
+                ):
+                    self.queue.fail(job, "bot 不存在或不属于你")
+                    return
+                if bot_row.get("status") != "active":
+                    self.queue.fail(job, "bot 尚未被批准，暂不可用")
+                    return
+                bot_persona = str(bot_row.get("persona") or "")
+                body = skill_body(bot_row.get("skill_md") or "")
+                if body:
+                    bot_persona = f"{bot_persona}\n\n{body}"
+                bot_state = bot_row.get("state") or {}
+                if mode == "agent":
+                    if bot_row.get("script_path") and bot_row.get(
+                        "script_status"
+                    ) == "approved":
+                        try:
+                            script_content = self.scripts.read(
+                                user, str(bot_row["script_path"])
+                            )
+                        except ScriptError as exc:
+                            self.queue.fail(job, f"脚本不可用：{exc}")
+                            return
+                        script_name = Path(str(bot_row["script_path"])).name
+                        imported_agent = ImportedAgent(
+                            id=str(bot_row["id"]),
+                            user_id=str(user["id"]),
+                            name=str(bot_row.get("name") or ""),
+                            description=str(bot_row.get("description") or ""),
+                            markdown=bot_persona,
+                            entrypoint=script_name,
+                            runtime=runtime_for(script_name),
+                            timeout=float(bot_row.get("timeout") or 10),
+                            files=[{"name": script_name, "content": script_content}],
+                            created_at=str(bot_row.get("created_at") or ""),
+                            kind="bot",
+                        )
+                    else:
+                        # Script not approved (or none) → persona chat only.
+                        mode = "rag"
             history = repo.conversation_context(
                 db, conversation_id=job.conversation_id, user_id=job.user_id, limit=40
             )
@@ -89,14 +159,44 @@ class Worker:
             if not question:
                 self.queue.fail(job, "消息为空")
                 return
+
+            resume = self.checkpoints.load(job.id)
+            if resume is not None and str(resume.get("phase")) == PHASE_FINAL:
+                # The run finished before the worker died; only the message
+                # write / queue-complete is missing. Never re-run the agent.
+                self._complete_from_checkpoint(db, job, dict(resume.get("state") or {}))
+                return
+
+            def checkpoint_cb(phase: str, state: dict) -> None:
+                try:
+                    self.checkpoints.save(
+                        job_id=job.id,
+                        user_id=job.user_id,
+                        conversation_id=job.conversation_id,
+                        phase=phase,
+                        state=state,
+                    )
+                except Exception:  # noqa: BLE001
+                    LOG.warning(
+                        "checkpoint save failed: job=%s phase=%s",
+                        job.id,
+                        phase,
+                        exc_info=True,
+                    )
+
             result = self.kernel.run(
                 question=question,
-                mode=str(job.payload.get("mode") or "agent"),
+                mode=mode,
                 user=user,
                 conversation=conversation,
                 history=history,
                 kb=kb,
                 imported_agent=imported_agent,
+                persona=bot_persona,
+                bot_id=bot_id,
+                bot_state=bot_state,
+                checkpoint_cb=checkpoint_cb,
+                resume=resume,
             )
             meta = result.message_meta()
             execution = (meta or {}).get("execution") or {}
@@ -109,15 +209,23 @@ class Worker:
                     agent_name=str(meta.get("agent_name") or ""),
                     execution=execution,
                 )
-            message = repo.add_message(
-                db,
-                conversation_id=job.conversation_id,
+            # Persist the finished answer BEFORE writing the message: if the
+            # worker dies between here and queue.complete, the retry resumes
+            # from final_done and only rewrites the message.
+            self.checkpoints.save(
+                job_id=job.id,
                 user_id=job.user_id,
-                role="assistant",
-                content=result.answer,
-                citations=result.citations,
-                meta=meta,
+                conversation_id=job.conversation_id,
+                phase=PHASE_FINAL,
+                state=result_to_state(result),
             )
+            message = self._write_assistant_message(db, job, result)
+            if bot_row is not None:
+                # Keep bot 现场 in sync for queued turns too (best-effort,
+                # never raises; skipped for mock providers).
+                refresh_bot_state(
+                    self.bots, kb, bot_row, question=question, answer=result.answer
+                )
             self.queue.complete(
                 job,
                 {
@@ -126,11 +234,67 @@ class Worker:
                     "meta": meta,
                 },
             )
+            self.checkpoints.clear(job.id)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("job failed: %s", job.id)
             self.queue.fail(job, f"{type(exc).__name__}: {exc}")
+            if getattr(job, "status", "") == "failed":
+                # Dead-lettered: no retry will resume from this checkpoint.
+                self.checkpoints.clear(job.id)
         finally:
             db.close()
+
+    def _write_assistant_message(self, db, job, result) -> dict:
+        # Deterministic id derived from the job id makes the write idempotent:
+        # a retry that already wrote the message finds it instead of duplicating.
+        message_id = f"jobmsg-{job.id}"
+        existing = repo.get_message(db, message_id)
+        if existing is not None:
+            return existing
+        try:
+            return repo.add_message(
+                db,
+                conversation_id=job.conversation_id,
+                user_id=job.user_id,
+                role="assistant",
+                content=result.answer,
+                citations=result.citations,
+                meta=result.message_meta(),
+                message_id=message_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if is_integrity_error(exc):
+                # Lost a race against a concurrent lease retry; keep the
+                # winner's message.
+                existing = repo.get_message(db, message_id)
+                if existing is not None:
+                    return existing
+            raise
+
+    def _complete_from_checkpoint(self, db, job, state: dict) -> None:
+        result = result_from_state(state)
+        meta = result.message_meta()
+        execution = (meta or {}).get("execution") or {}
+        if execution.get("run_id"):
+            record_run(
+                db,
+                run_id=execution["run_id"],
+                user_id=job.user_id,
+                agent_id=str(meta.get("agent_id") or ""),
+                agent_name=str(meta.get("agent_name") or ""),
+                execution=execution,
+            )
+        message = self._write_assistant_message(db, job, result)
+        self.queue.complete(
+            job,
+            {
+                "message_id": message["id"],
+                "content": result.answer,
+                "meta": meta,
+            },
+        )
+        self.checkpoints.clear(job.id)
+        LOG.info("job %s resumed from final checkpoint", job.id)
 
 
 def main() -> int:

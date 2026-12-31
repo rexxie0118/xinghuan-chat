@@ -21,12 +21,17 @@ Approval rules (mirroring the existing connector + shared-memory patterns):
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 from pathlib import Path
 from typing import Any
 
 from .agent_defs import SAFE_NAME, _frontmatter
 from .db import connect
 from .util import dump_json, iso, load_json, new_id
+
+LOG = logging.getLogger("webchat.bots")
 
 VALID_SCOPES = {"personal", "department", "org"}
 VALID_STATUS = {"active", "pending", "rejected"}
@@ -94,6 +99,71 @@ def skill_meta(skill_md: str) -> dict[str, str]:
     """SKILL.md 的 frontmatter（entrypoint/runtime/timeout/name/description 等）。"""
     meta, _ = _frontmatter(skill_md or "")
     return meta
+
+
+def parse_state_json(raw: str) -> dict[str, Any] | None:
+    """Parse an LLM-produced 现场 state JSON, tolerating fences/whitespace."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    start = text.find("{")
+    if start < 0:
+        return None
+    end = text.rfind("}")
+    if end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        return None
+
+
+def refresh_bot_state(
+    bot_store: "BotStore",
+    service: Any,
+    bot: dict[str, Any],
+    *,
+    question: str,
+    answer: str,
+) -> None:
+    """Best-effort: refresh a bot's persistent 现场 state after a turn.
+
+    Shared by the in-process SSE path and the queue worker so both entry
+    points keep bot memory in sync. Skips mock providers; never raises.
+    """
+    bot_id = str(bot.get("id") or "")
+    if not bot_id:
+        return
+    provider = getattr(service, "provider", None)
+    chat = getattr(provider, "chat", None)
+    if chat is None or getattr(provider, "is_mock", False):
+        return
+    try:
+        current = bot.get("state") or {}
+        system = (
+            "你是「现场维护器」。基于最新一轮对话，更新这个 bot 的跨会话工作状态。"
+            "只保留长期有用的事实、进行中的事项、待办、关键决定与上下文。"
+            "删除已过时或已解决的内容。输出严格的 JSON 对象，不要输出任何其它文字。"
+        )
+        user = (
+            f"当前状态（JSON）：{json.dumps(current, ensure_ascii=False)}\n\n"
+            f"用户：{question}\n\nbot：{answer[:2000]}\n\n"
+            "请输出更新后的状态 JSON（保持简洁，键尽量少）："
+        )
+        raw = chat.complete(system, user, max_tokens=600) or ""
+        parsed = parse_state_json(raw)
+        if parsed is not None:
+            bot_store.set_state(bot_id, parsed)
+    except Exception as exc:  # noqa: BLE001 - state refresh is optional
+        LOG.warning("bot state refresh failed: %s", exc)
 
 
 class BotStore:

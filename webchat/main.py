@@ -39,7 +39,14 @@ from .agent_defs import (
     seed_department_agents,
 )
 from .github_importer import GitHubImportError, import_from_github
-from .bots import BotError, BotStore, VALID_SCOPES, skill_body, skill_meta
+from .bots import (
+    BotError,
+    BotStore,
+    VALID_SCOPES,
+    skill_body,
+    skill_meta,
+    refresh_bot_state as bot_refresh_state,
+)
 from .bot_scripts import ScriptError, ScriptStore, runtime_for
 from .app_settings import AppSettingsStore
 from .selfiter_queue import enqueue as enqueue_selfiter_job
@@ -197,6 +204,7 @@ class JobIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     mode: Literal["rag", "agent"] = "agent"
     agent_id: str | None = Field(default=None, max_length=80)
+    bot_id: str | None = Field(default=None, max_length=40)
 
 
 class RuntimeRestoreIn(BaseModel):
@@ -283,29 +291,6 @@ def _sse(event: str, data: Any) -> str:
 
 def _chunks(text: str, size: int = 14) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
-
-
-def _parse_state_json(raw: str) -> dict[str, Any] | None:
-    """Parse an LLM-produced 现场 state JSON, tolerating fences/whitespace."""
-    text = (raw or "").strip()
-    if not text:
-        return None
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text).strip()
-    try:
-        data = json.loads(text)
-        return data if isinstance(data, dict) else None
-    except ValueError:
-        pass
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-        try:
-            data = json.loads(text[start : end + 1])
-            return data if isinstance(data, dict) else None
-        except ValueError:
-            return None
-    return None
 
 
 def _resolve_script_from_skill(
@@ -574,31 +559,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         answer: str,
     ) -> None:
         """Best-effort: refresh a bot's persistent 现场 state after a turn."""
-        bot_id = str(bot.get("id") or "")
-        if not bot_id:
-            return
-        provider = getattr(service, "provider", None)
-        chat = getattr(provider, "chat", None)
-        if chat is None or getattr(provider, "is_mock", False):
-            return
-        try:
-            current = bot.get("state") or {}
-            system = (
-                "你是「现场维护器」。基于最新一轮对话，更新这个 bot 的跨会话工作状态。"
-                "只保留长期有用的事实、进行中的事项、待办、关键决定与上下文。"
-                "删除已过时或已解决的内容。输出严格的 JSON 对象，不要输出任何其它文字。"
-            )
-            user = (
-                f"当前状态（JSON）：{json.dumps(current, ensure_ascii=False)}\n\n"
-                f"用户：{question}\n\nbot：{answer[:2000]}\n\n"
-                "请输出更新后的状态 JSON（保持简洁，键尽量少）："
-            )
-            raw = chat.complete(system, user, max_tokens=600) or ""
-            parsed = _parse_state_json(raw)
-            if parsed is not None:
-                bot_store.set_state(bot_id, parsed)
-        except Exception as exc:  # noqa: BLE001 - state refresh is optional
-            LOG.warning("bot state refresh failed: %s", exc)
+        bot_refresh_state(bot_store, service, bot, question=question, answer=answer)
 
     register_web_tools(tools, settings)
     connector_service = ConnectorService(settings, tools)
@@ -1481,6 +1442,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         content = payload.content.strip()
         if not content:
             raise HTTPException(status_code=400, detail="消息不能为空")
+        # Backpressure: the queue must not grow unboundedly when every worker
+        # is busy; fail fast with 429 like the in-process gate does.
+        metrics = job_queue.metrics()
+        if int(metrics.get("ready", 0)) > settings.max_queue:
+            raise HTTPException(
+                status_code=429,
+                detail="队列已满，请稍后重试",
+            )
         db = connect(settings.db_path)
         try:
             conversation = repo.get_conversation(
@@ -1518,6 +1487,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "content": content,
                 "mode": payload.mode,
                 "agent_id": payload.agent_id or "",
+                "bot_id": payload.bot_id or "",
                 "user_message_id": user_message["id"],
                 "kb_id": service.info.id,
             },
