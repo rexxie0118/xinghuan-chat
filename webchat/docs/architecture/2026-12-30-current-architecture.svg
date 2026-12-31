@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1130" viewBox="0 0 1400 1130">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">星环 Chat · 当前主架构</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2026-12-30 · 队列已接线 · 执行级 checkpoint · 常驻 Bot · Pi 扩展 · OIDC SSO · 执行池协议预留</text>
+
+  <!-- Row 1 · Browser -->
+  <g>
+    <rect x="40" y="90" width="420" height="78" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="56" y="117" fill="#e6ebf4" font-size="15" font-weight="600">Browser SPA</text>
+    <text x="56" y="138" fill="#7c899d" font-size="10">聊天 · Agent · Bot 选择器 · 管理弹窗 · 字体设置 · Docs</text>
+  </g>
+  <g>
+    <rect x="480" y="90" width="420" height="78" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="496" y="117" fill="#e6ebf4" font-size="15" font-weight="600">管理与治理</text>
+    <text x="496" y="138" fill="#7c899d" font-size="10">RBAC · Bot / 脚本 / 记忆 / 连接器审批 · 审计回滚</text>
+  </g>
+  <g>
+    <rect x="920" y="90" width="410" height="78" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="936" y="117" fill="#e6ebf4" font-size="15" font-weight="600">OIDC 登录 + Docs</text>
+    <text x="936" y="138" fill="#7c899d" font-size="10">企业 SSO · 内置开发 IdP · 静态文档站</text>
+  </g>
+
+  <!-- Row 2 · FastAPI -->
+  <g>
+    <rect x="40" y="205" width="1290" height="84" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="232" fill="#e6ebf4" font-size="15" font-weight="600">FastAPI Web · 127.0.0.1:8787</text>
+    <text x="56" y="253" fill="#7c899d" font-size="10">Auth(session · scrypt · OIDC) · RBAC · SSE 流式 · REST API · ConcurrencyGate(全局+每用户, 429 背压) · request_id / audit</text>
+    <text x="56" y="272" fill="#7c899d" font-size="10">SSE keep-alive 10s · 语义缓存 · BudgetedChat 成本护栏</text>
+  </g>
+
+  <!-- Row 3 · Web 内部模块 -->
+  <g>
+    <rect x="70" y="313" width="290" height="64" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="86" y="338" fill="#e6ebf4" font-size="14" font-weight="600">Bot / 脚本治理</text>
+    <text x="86" y="357" fill="#7c899d" font-size="10">BotStore · ScriptStore(admin 目录/只读 repo) · SKILL.md</text>
+  </g>
+  <g>
+    <rect x="380" y="313" width="290" height="64" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="396" y="338" fill="#e6ebf4" font-size="14" font-weight="600">会话与记忆</text>
+    <text x="396" y="357" fill="#7c899d" font-size="10">auto-compact · Curator · 团队记忆 · scope 审批</text>
+  </g>
+  <g>
+    <rect x="690" y="313" width="290" height="64" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="706" y="338" fill="#e6ebf4" font-size="14" font-weight="600">队列入口</text>
+    <text x="706" y="357" fill="#7c899d" font-size="10">POST /api/jobs/agent · JobIn{bot_id} · ready&gt;max → 429</text>
+  </g>
+  <g>
+    <rect x="1000" y="313" width="300" height="64" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="1016" y="338" fill="#e6ebf4" font-size="14" font-weight="600">容器工作区</text>
+    <text x="1016" y="357" fill="#7c899d" font-size="10">每用户 runtime · 每会话 workspace · idle reap</text>
+  </g>
+
+  <!-- Row 4 · 执行引擎 -->
+  <g>
+    <rect x="40" y="420" width="460" height="104" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="56" y="447" fill="#e6ebf4" font-size="15" font-weight="600">AgentKernel / AgentRunner</text>
+    <text x="56" y="468" fill="#7c899d" font-size="10">检索 · route_tier · 复杂度路由 · skill match · 语义缓存</text>
+    <text x="56" y="487" fill="#7c899d" font-size="10">Imported / Bot · pipeline · tool loop · RAG 流式组句 + 引用</text>
+    <text x="56" y="506" fill="#7c899d" font-size="10">执行 checkpoint: rag → pipeline → sandbox → final（崩溃续跑）</text>
+  </g>
+  <g>
+    <rect x="510" y="420" width="270" height="104" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="526" y="447" fill="#e6ebf4" font-size="15" font-weight="600">Pi 常驻引擎</text>
+    <text x="526" y="468" fill="#7c899d" font-size="10">JSONL session tree · 确定性 resume</text>
+    <text x="526" y="487" fill="#7c899d" font-size="10">扩展: 权限门 · 审计桥 · xh 工具桥</text>
+    <text x="526" y="506" fill="#7c899d" font-size="10">并发槽 · cost guard · 本地/容器双运行时</text>
+  </g>
+  <g>
+    <rect x="820" y="420" width="210" height="104" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="836" y="447" fill="#e6ebf4" font-size="15" font-weight="600">Mini 循环</text>
+    <text x="836" y="468" fill="#7c899d" font-size="10">便宜档优先</text>
+    <text x="836" y="487" fill="#7c899d" font-size="10">步数 / token 闸门</text>
+    <text x="836" y="506" fill="#7c899d" font-size="10">触发后升级 pi</text>
+  </g>
+  <g>
+    <rect x="1050" y="420" width="250" height="104" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="1066" y="447" fill="#e6ebf4" font-size="15" font-weight="600">External ReAct</text>
+    <text x="1066" y="468" fill="#7c899d" font-size="10">外部仓库 Agent 服务</text>
+    <text x="1066" y="487" fill="#7c899d" font-size="10">tool_calls 协议</text>
+    <text x="1066" y="506" fill="#7c899d" font-size="10">CircuitBreaker 熔断</text>
+  </g>
+
+  <text x="40" y="560" fill="#7c899d" font-size="10">SandboxRunner 协议（可替换执行后端）</text>
+
+  <!-- Row 5 · 沙箱 -->
+  <g>
+    <rect x="70" y="568" width="360" height="76" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="86" y="595" fill="#e6ebf4" font-size="14" font-weight="600">Local subprocess</text>
+    <text x="86" y="616" fill="#7c899d" font-size="10">开发默认 · 干净 env · 超时 kill 进程组</text>
+  </g>
+  <g>
+    <rect x="460" y="568" width="330" height="76" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="476" y="595" fill="#e6ebf4" font-size="14" font-weight="600">Apple Container</text>
+    <text x="476" y="616" fill="#7c899d" font-size="10">只读 · cap-drop · pool / network · reaper · 一次性执行</text>
+  </g>
+  <g>
+    <rect x="840" y="568" width="460" height="76" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="856" y="595" fill="#e6ebf4" font-size="14" font-weight="600">Docker runtime</text>
+    <text x="856" y="616" fill="#7c899d" font-size="10">远程 DOCKER_HOST · 按任务一次性沙箱 · TaskMessage 协议预留（Phase B-1）</text>
+  </g>
+
+  <!-- Row 6 · Worker -->
+  <g>
+    <rect x="70" y="690" width="530" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="86" y="717" fill="#e6ebf4" font-size="15" font-weight="600">Worker 进程 · python -m webchat.worker</text>
+    <text x="86" y="738" fill="#7c899d" font-size="10">bot 解析(BotStore/ScriptStore) · checkpoint 续跑 · 同构 AgentKernel</text>
+    <text x="86" y="757" fill="#7c899d" font-size="10">幂等写消息 jobmsg-{job_id} · refresh_bot_state · 结果写共享 PG</text>
+  </g>
+  <g>
+    <rect x="660" y="690" width="300" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="676" y="717" fill="#e6ebf4" font-size="15" font-weight="600">Redis 队列</text>
+    <text x="676" y="738" fill="#7c899d" font-size="10">ready / processing / dead</text>
+    <text x="676" y="757" fill="#7c899d" font-size="10">lease · retry · 死信 · requeue_expired</text>
+  </g>
+  <g>
+    <rect x="990" y="690" width="300" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="1006" y="717" fill="#e6ebf4" font-size="15" font-weight="600">Selfiter Host Worker</text>
+    <text x="1006" y="738" fill="#7c899d" font-size="10">/selfiter 命令 · 文件队列</text>
+    <text x="1006" y="757" fill="#7c899d" font-size="10">task / 24h 双层预算 · 结果回帖</text>
+  </g>
+
+  <!-- Row 7 · 数据 -->
+  <g>
+    <rect x="40" y="840" width="380" height="96" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="867" fill="#e6ebf4" font-size="15" font-weight="600">PostgreSQL 16 · :5432</text>
+    <text x="56" y="888" fill="#7c899d" font-size="10">users · messages · bots · memories · audit · agents · agent_runs</text>
+    <text x="56" y="907" fill="#7c899d" font-size="10">run_checkpoints · container_checkpoints · app_settings</text>
+    <text x="56" y="926" fill="#7c899d" font-size="10">owner / app 双角色 · kb_id + RLS</text>
+  </g>
+  <g>
+    <rect x="440" y="840" width="220" height="96" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="456" y="867" fill="#e6ebf4" font-size="15" font-weight="600">Redis 8 · :6379</text>
+    <text x="456" y="888" fill="#7c899d" font-size="10">任务协调 · 租约 · 死信</text>
+    <text x="456" y="907" fill="#7c899d" font-size="10">单实例 · 未配 TLS</text>
+  </g>
+  <g>
+    <rect x="680" y="840" width="300" height="96" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="696" y="867" fill="#e6ebf4" font-size="15" font-weight="600">KB 库 ×4 · pgvector</text>
+    <text x="696" y="888" fill="#7c899d" font-size="10">部门知识库 · vector(256)+HNSW</text>
+    <text x="696" y="907" fill="#7c899d" font-size="10">三路召回 RRF · 实体/关系图谱</text>
+  </g>
+  <g>
+    <rect x="1000" y="840" width="300" height="96" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="1016" y="867" fill="#e6ebf4" font-size="15" font-weight="600">文件存储</text>
+    <text x="1016" y="888" fill="#7c899d" font-size="10">artifacts · memory_media · backups</text>
+    <text x="1016" y="907" fill="#7c899d" font-size="10">bot_scripts 目录(可只读 repo) · pi session JSONL</text>
+  </g>
+
+  <!-- Row 8 · 外部依赖 -->
+  <g>
+    <rect x="40" y="990" width="240" height="66" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="56" y="1015" fill="#e6ebf4" font-size="14" font-weight="600">DeepSeek / GLM</text>
+    <text x="56" y="1036" fill="#7c899d" font-size="10">chat model · local hash embedding</text>
+  </g>
+  <g>
+    <rect x="300" y="990" width="240" height="66" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="316" y="1015" fill="#e6ebf4" font-size="14" font-weight="600">Web · Tavily · GitHub</text>
+    <text x="316" y="1036" fill="#7c899d" font-size="10">xh-web · xh-gh · 域名白名单</text>
+  </g>
+  <g>
+    <rect x="560" y="990" width="240" height="66" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="576" y="1015" fill="#e6ebf4" font-size="14" font-weight="600">MCP Servers</text>
+    <text x="576" y="1036" fill="#7c899d" font-size="10">stdio / HTTP · 分片池 failover</text>
+  </g>
+  <g>
+    <rect x="820" y="990" width="240" height="66" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="836" y="1015" fill="#e6ebf4" font-size="14" font-weight="600">External Agent 仓库</text>
+    <text x="836" y="1036" fill="#7c899d" font-size="10">独立服务 · ReAct tool_calls</text>
+  </g>
+  <g>
+    <rect x="1080" y="990" width="220" height="66" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="1096" y="1015" fill="#e6ebf4" font-size="14" font-weight="600">OIDC IdP</text>
+    <text x="1096" y="1036" fill="#7c899d" font-size="10">企业身份源 · 内置开发 IdP</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="685" y1="168" x2="685" y2="205" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="685" y="190" fill="#657187" font-size="9" text-anchor="middle">HTTP / SSE / OIDC</text>
+
+  <line x1="370" y1="293" x2="370" y2="420" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="370" y="400" fill="#657187" font-size="9" text-anchor="middle">kernel call</text>
+
+  <line x1="220" y1="524" x2="220" y2="568" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="220" y="550" fill="#657187" font-size="9" text-anchor="middle">execute</text>
+
+  <line x1="815" y1="377" x2="815" y2="690" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="815" y="660" fill="#657187" font-size="9" text-anchor="middle">enqueue</text>
+
+  <line x1="660" y1="736" x2="600" y2="736" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="630" y="730" fill="#657187" font-size="9" text-anchor="middle">lease / BRPOP</text>
+
+  <line x1="300" y1="782" x2="300" y2="840" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="300" y="815" fill="#657187" font-size="9" text-anchor="middle">shared DB / 幂等写回</text>
+
+  <line x1="55" y1="524" x2="55" y2="840" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="62" y="545" fill="#657187" font-size="9">memory / audit</text>
+
+  <line x1="230" y1="936" x2="230" y2="990" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="230" y="968" fill="#657187" font-size="9" text-anchor="middle">LLM</text>
+
+  <line x1="770" y1="936" x2="770" y2="990" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="770" y="968" fill="#657187" font-size="9" text-anchor="middle">web / MCP / agent</text>
+
+  <line x1="1150" y1="936" x2="1150" y2="990" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="1150" y="968" fill="#657187" font-size="9" text-anchor="middle">SSO</text>
+
+  <text x="40" y="1108" fill="#657187" font-size="10">solid = 已实现   dashed = 外部依赖 / 按需配置   ·   本图取代 2026-11-24-current-architecture.svg（旧图保留于本目录）</text>
+</svg>
