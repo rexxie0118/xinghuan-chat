@@ -2,6 +2,10 @@
 
 > 写给接手的 agent（Codex）：本文件是 **v55–v59 全部进展 + 运维现状 + 待办** 的一站式归档。
 > 读完后你应该能不问任何问题地继续开发。人（Rex）只负责两件事：**写任务规格、审 diff**。
+>
+> **必读（在本文之前）**：[PRINCIPLES.md](PRINCIPLES.md)（P1–P9 决策规则，权衡冲突时按序裁决）
+> 与 [GOALS.md](GOALS.md)（成功度量）。文档/迭代验收清单见 `webchat/docs/README.md`——
+> 动架构的提交必须带图并更新 current-architecture。
 
 ---
 

@@ -4,6 +4,9 @@
 
 ![星环 Chat](webchat/screenshots/workspace.jpg)
 
+> **决策规则**：架构与权衡的裁决规则见 [PRINCIPLES.md](PRINCIPLES.md)（P1–P9，优先级即排序），
+> 成功度量见 [GOALS.md](GOALS.md)。任何人在任何权衡上提方案前先读前者。
+
 ## 快速开始
 
 ```bash
@@ -78,7 +81,6 @@ python3 -m venv .venv
 - 执行层抽象为 `SandboxRunner`，后续可替换 Docker / K8s
 
 ## 文档
-
 - 应用详细说明：[webchat/README.md](webchat/README.md)
 - Agent 执行扩展点：[webchat/docs/architecture.md](webchat/docs/architecture.md)
 - 示例 Agent：[webchat/examples/sample_agent/AGENT.md](webchat/examples/sample_agent/AGENT.md)
