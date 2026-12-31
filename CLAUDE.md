@@ -19,6 +19,12 @@
    旧图只追加不覆盖；
 3. 判定口诀：架构图里多一个框、多一条箭头、或某框副标题变化 = 动架构。
 
+## 派工规则（Orca worker）
+
+- **所有 worker 派工一律使用 GLM 模型**（如 `--model glm-5.3`），不使用 DeepSeek——
+  余额受限，402 insufficient_balance 已两次中断任务（2026-12-31，Rex 指定）。
+- 派工验收沿用本文件「硬性验收」与 webchat/docs/README.md 清单。
+
 ## 项目地图
 
 - 运行入口：`python -m webchat`（Web, :8787） / `python -m webchat.worker`（队列 Worker）
