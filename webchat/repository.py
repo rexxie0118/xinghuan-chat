@@ -289,15 +289,19 @@ def add_message(
     content: str,
     citations: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
+    message_id: str | None = None,
 ) -> dict[str, Any]:
-    message_id = new_id("msg")
+    # A deterministic message_id (e.g. derived from the job id) makes the
+    # write idempotent: a retried job can detect its previous message and
+    # skip straight to completing the queue entry.
+    resolved_id = message_id or new_id("msg")
     created = iso()
     with conn:
         conn.execute(
             "INSERT INTO messages(id, conversation_id, user_id, role, content,"
             " citations_json, meta_json, created_at) VALUES(?,?,?,?,?,?,?,?)",
             (
-                message_id,
+                resolved_id,
                 conversation_id,
                 user_id,
                 role,
@@ -312,7 +316,7 @@ def add_message(
             (created, conversation_id, user_id),
         )
     return {
-        "id": message_id,
+        "id": resolved_id,
         "conversation_id": conversation_id,
         "role": role,
         "content": content,
@@ -331,6 +335,11 @@ def list_messages(
         (conversation_id, user_id),
     ).fetchall()
     return [_message(row) for row in rows]
+
+
+def get_message(conn: sqlite3.Connection, message_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+    return _message(row) if row is not None else None
 
 
 def conversation_context(

@@ -122,6 +122,17 @@ SCHEMA = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_container_checkpoints_user ON container_checkpoints(user_id, updated_at DESC)",
     """
+    CREATE TABLE IF NOT EXISTS run_checkpoints (
+        job_id          TEXT PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        phase           TEXT NOT NULL,
+        state_json      TEXT NOT NULL DEFAULT '{}',
+        updated_at      TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_run_checkpoints_conversation ON run_checkpoints(conversation_id, updated_at DESC)",
+    """
     CREATE TABLE IF NOT EXISTS user_memories (
         id                     TEXT PRIMARY KEY,
         user_id                TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

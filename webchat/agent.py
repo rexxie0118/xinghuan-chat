@@ -42,6 +42,16 @@ from .pi_agent import PiConcurrencyBusy, PiQuotaExceeded
 from .pi_handoff import build_handoff_brief
 from .route_tier import route_tier
 from .skill_router import SkillMatch, SkillRouter, load_skill_candidates, skill_instruction_memories
+from .run_checkpoints import (
+    PHASE_PIPELINE,
+    PHASE_RAG,
+    PHASE_SANDBOX,
+    classification_from_state,
+    classification_to_state,
+    phase_reached,
+    skill_match_from_state,
+    skill_match_to_state,
+)
 from .runtime.cancel import CancellationToken
 from .runtime.failures import (
     CircuitBreaker,
@@ -577,79 +587,109 @@ class AgentRunner:
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         live: bool = False,
         cancel_token: CancellationToken | None = None,
+        checkpoint_cb: Callable[[str, dict[str, Any]], None] | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> AgentResult:
         mode = "rag" if mode == "rag" else "agent"
         self._check_cancel(cancel_token)
         status = on_status or (lambda _title, _detail: None)
         persona = _persona_prompt(persona, bot_state)
+        # Execution-level checkpoint resume: restore everything the phases
+        # below need so a crashed retry skips retrieval/routing (rag_done),
+        # pipeline content generation (pipeline_done) and sandbox execution
+        # (sandbox_done). A checkpoint only exists for runs that got past
+        # the short-circuits, so a resumed pass skips those too.
+        resume = resume or {}
+        resume_phase = str(resume.get("phase") or "")
+        resume_state = dict(resume.get("state") or {})
+        resumable = phase_reached(resume_phase, PHASE_RAG)
+        result: dict[str, Any] = {}
+        classification: ComplexityResult | None = None
+        skill_match: SkillMatch | None = None
+        skill_match_ms = 0
+        skill_candidates = 0
+        retrieval_ms = 0
 
-        selfiter_reply = self._maybe_selfiter_command(
-            question, user=user, conversation=conversation, mode=mode
-        )
-        if selfiter_reply is not None:
-            status("自我迭代", "已提交到宿主机队列")
-            return selfiter_reply
-
-        smalltalk = self._smalltalk(kb, question, mode) if imported_agent is None else None
-        if smalltalk is not None:
-            status("组织回答", "这是一句寒暄，不触发检索")
-            return smalltalk
-
-        # 语义缓存（RAG P6）：命中则跳过检索与生成，直接返回缓存答案
-        if mode == "rag" and imported_agent is None:
-            cached = semantic_cache_lookup(
-                self.settings, question=question, kb=kb,
-                user=user, conversation=conversation, audit=self.audit,
+        if resumable:
+            status("断点恢复", f"从 {resume_phase} checkpoint 续跑，跳过检索与路由")
+            result = dict(resume_state.get("result") or {})
+            retrieval_ms = int(resume_state.get("retrieval_ms") or 0)
+            skill_match = skill_match_from_state(resume_state.get("skill_match"))
+            skill_match_ms = int(resume_state.get("skill_match_ms") or 0)
+            skill_candidates = int(resume_state.get("skill_candidates") or 0)
+            classification = classification_from_state(
+                resume_state.get("classification")
             )
-            if cached is not None:
-                status("缓存命中", str(cached.meta.get("cache", {}).get("detail") or ""))
-                return cached
+
+        if not resumable:
+            selfiter_reply = self._maybe_selfiter_command(
+                question, user=user, conversation=conversation, mode=mode
+            )
+            if selfiter_reply is not None:
+                status("自我迭代", "已提交到宿主机队列")
+                return selfiter_reply
+
+            smalltalk = self._smalltalk(kb, question, mode) if imported_agent is None else None
+            if smalltalk is not None:
+                status("组织回答", "这是一句寒暄，不触发检索")
+                return smalltalk
+
+            # 语义缓存（RAG P6）：命中则跳过检索与生成，直接返回缓存答案
+            if mode == "rag" and imported_agent is None:
+                cached = semantic_cache_lookup(
+                    self.settings, question=question, kb=kb,
+                    user=user, conversation=conversation, audit=self.audit,
+                )
+                if cached is not None:
+                    status("缓存命中", str(cached.meta.get("cache", {}).get("detail") or ""))
+                    return cached
 
         retrieval_query = self._retrieval_query(question, history)
-        # Classification overlaps retrieval instead of adding latency in front
-        # of it; the join below is bounded by _complexity_wait_seconds().
-        complexity_task = self._start_complexity(
-            question=question,
-            intent=retrieval_query,
-            kb=kb,
-            history=history,
-            user=user,
-            conversation=conversation,
-        )
-        status("检索知识库", "向量 + 全文 + 图谱三路召回，RRF 融合")
-        started = time.perf_counter()
-        self._emit(
-            "retrieval_start",
-            {"query": retrieval_query, "question": question, "history": history},
-        )
-        try:
-            result = kb.retrieve(retrieval_query)
-        except Exception as exc:  # noqa: BLE001
-            LOG.exception("retrieval failed")
-            self._discard_complexity(complexity_task)
-            return AgentResult(
-                answer="知识库检索暂时不可用。你仍然可以正常聊天，或稍后重试。",
-                trace=[
-                    _step("检索知识库", f"检索失败：{type(exc).__name__}: {exc}", kind="error"),
-                ],
-                warnings=["知识库检索失败"],
-                engine="local",
-                mode=mode,
+        if not resumable:
+            # Classification overlaps retrieval instead of adding latency in front
+            # of it; the join below is bounded by _complexity_wait_seconds().
+            complexity_task = self._start_complexity(
+                question=question,
+                intent=retrieval_query,
+                kb=kb,
+                history=history,
+                user=user,
+                conversation=conversation,
             )
-        retrieval_ms = int((time.perf_counter() - started) * 1000)
-        classification = self._finish_complexity(complexity_task)
-        if classification is not None:
-            status(
-                "复杂度路由",
-                (
-                    f"判定 {classification.level}"
-                    + (
-                        "；Planner 未上线，按 medium 执行"
-                        if classification.level == "complex"
-                        else "；保持现有执行路径"
-                    )
-                ),
+            status("检索知识库", "向量 + 全文 + 图谱三路召回，RRF 融合")
+            started = time.perf_counter()
+            self._emit(
+                "retrieval_start",
+                {"query": retrieval_query, "question": question, "history": history},
             )
+            try:
+                result = kb.retrieve(retrieval_query)
+            except Exception as exc:  # noqa: BLE001
+                LOG.exception("retrieval failed")
+                self._discard_complexity(complexity_task)
+                return AgentResult(
+                    answer="知识库检索暂时不可用。你仍然可以正常聊天，或稍后重试。",
+                    trace=[
+                        _step("检索知识库", f"检索失败：{type(exc).__name__}: {exc}", kind="error"),
+                    ],
+                    warnings=["知识库检索失败"],
+                    engine="local",
+                    mode=mode,
+                )
+            retrieval_ms = int((time.perf_counter() - started) * 1000)
+            classification = self._finish_complexity(complexity_task)
+            if classification is not None:
+                status(
+                    "复杂度路由",
+                    (
+                        f"判定 {classification.level}"
+                        + (
+                            "；Planner 未上线，按 medium 执行"
+                            if classification.level == "complex"
+                            else "；保持现有执行路径"
+                        )
+                    ),
+                )
         self._check_cancel(cancel_token)
         assembler = self._context_assembler(kb=kb)
         assembler.start_session(user, conversation, history)
@@ -670,7 +710,7 @@ class AgentRunner:
         skill_match = None
         skill_match_ms = 0
         skill_candidates = 0
-        if imported_agent is None:
+        if not resumable and imported_agent is None:
             routing_question = question
             last_user = next(
                 (item.get("content", "") for item in reversed(history)
@@ -703,14 +743,15 @@ class AgentRunner:
                 "路由判定",
                 f"信号路由 {tier_route['tier']}；mode 覆盖={tier_route['override']}",
             )
-        self._emit(
-            "retrieval_end",
-            {
-                "query": retrieval_query,
-                "result": result,
-                "duration_ms": retrieval_ms,
-            },
-        )
+        if not resumable:
+            self._emit(
+                "retrieval_end",
+                {
+                    "query": retrieval_query,
+                    "result": result,
+                    "duration_ms": retrieval_ms,
+                },
+            )
 
         base_trace = [
             _step(
@@ -864,6 +905,20 @@ class AgentRunner:
         # Agent mode keeps the existing imported-skill executor; RAG stays on
         # the direct streaming path and only decorates its prompt.
         prompt_memories = memories + skill_instruction_memories(skill_match)
+        if checkpoint_cb is not None and not resumable:
+            # Retrieval + routing are done: persist them so a crashed retry
+            # skips straight back to here instead of re-running kb.retrieve.
+            checkpoint_cb(
+                PHASE_RAG,
+                {
+                    "result": result,
+                    "retrieval_ms": retrieval_ms,
+                    "skill_match": skill_match_to_state(skill_match),
+                    "skill_match_ms": skill_match_ms,
+                    "skill_candidates": skill_candidates,
+                    "classification": classification_to_state(classification),
+                },
+            )
         if imported_agent is not None or (skill_match is not None and mode == "agent"):
             execution_agent = imported_agent
             if execution_agent is None:
@@ -890,6 +945,8 @@ class AgentRunner:
                 history=history,
                 memories=prompt_memories,
                 cancel_token=cancel_token,
+                checkpoint_cb=checkpoint_cb,
+                resume=resume,
             )
             if skill_match is not None:
                 imported_result.meta["skill_match"] = skill_match_public
@@ -1686,9 +1743,14 @@ class AgentRunner:
         history: list[dict[str, str]],
         memories: list[dict[str, Any]] | None = None,
         cancel_token: CancellationToken | None = None,
+        checkpoint_cb: Callable[[str, dict[str, Any]], None] | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> AgentResult:
         self._check_cancel(cancel_token)
         trace = list(base_trace)
+        resume = resume or {}
+        resume_phase = str(resume.get("phase") or "")
+        resume_state = dict(resume.get("state") or {})
         kind_label = "Skill" if agent.kind == "skill" else "Agent"
         trace.append(
             _step(
@@ -1716,7 +1778,20 @@ class AgentRunner:
         run_env: dict[str, str] = {}
         generated_html = ""
         if pipeline:
-            if kb.provider.is_mock:
+            if phase_reached(resume_phase, PHASE_PIPELINE):
+                # Retry after a crash: reuse the LLM-generated content so the
+                # expensive generation call is not paid for twice.
+                generated_html = str(resume_state.get("generated_html") or "")
+                files.append({"name": "_generated_content.html", "content": generated_html})
+                run_env["AGENT_CONTENT_FILE"] = "_generated_content.html"
+                trace.append(
+                    _step(
+                        "恢复已生成内容",
+                        f"checkpoint 复用 pipeline 产物 · {len(generated_html)} 字符 HTML",
+                        kind="answer",
+                    )
+                )
+            elif kb.provider.is_mock:
                 trace.append(
                     _step(
                         "需要真实 LLM",
@@ -1809,39 +1884,62 @@ class AgentRunner:
                         ),
                     )
                 )
+                if checkpoint_cb is not None:
+                    checkpoint_cb(
+                        PHASE_PIPELINE,
+                        {"generated_html": generated_html},
+                    )
         self._check_cancel(cancel_token)
-        run_id = new_id("run")
-        self._emit(
-            "tool_call",
-            {
-                "agent_id": agent.id,
-                "agent_name": agent.name,
-                "entrypoint": agent.entrypoint,
-                "runtime": agent.runtime,
-                "run_id": run_id,
-                "pipeline": pipeline,
-            },
-        )
-        execution = self.sandbox.run(
-            RunRequest(
-                run_id=run_id,
-                files=files,
-                entrypoint=agent.entrypoint,
-                runtime=agent.runtime,
-                timeout=agent.timeout,
-                question=question,
-                context={
-                    "hits": result.get("hits", [])[:6],
-                    "graph": result.get("graph", {}),
-                    "query": question,
-                },
-                agent_name=agent.name,
-                agent_description=agent.description,
-                agent_markdown=agent.markdown,
-                env=run_env,
-                allow_exec=self.settings.allow_script_exec,
+        if phase_reached(resume_phase, PHASE_SANDBOX):
+            # Retry after a crash: reuse the recorded execution instead of
+            # re-running the script in the sandbox.
+            run_id = str(resume_state.get("run_id") or "") or new_id("run")
+            execution = dict(resume_state.get("execution") or {})
+            trace.append(
+                _step(
+                    "恢复脚本执行结果",
+                    f"checkpoint 复用 run {run_id} · exit={execution.get('exit_code')}",
+                    kind="tool",
+                )
             )
-        ).to_dict()
+        else:
+            run_id = new_id("run")
+            self._emit(
+                "tool_call",
+                {
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "entrypoint": agent.entrypoint,
+                    "runtime": agent.runtime,
+                    "run_id": run_id,
+                    "pipeline": pipeline,
+                },
+            )
+            execution = self.sandbox.run(
+                RunRequest(
+                    run_id=run_id,
+                    files=files,
+                    entrypoint=agent.entrypoint,
+                    runtime=agent.runtime,
+                    timeout=agent.timeout,
+                    question=question,
+                    context={
+                        "hits": result.get("hits", [])[:6],
+                        "graph": result.get("graph", {}),
+                        "query": question,
+                    },
+                    agent_name=agent.name,
+                    agent_description=agent.description,
+                    agent_markdown=agent.markdown,
+                    env=run_env,
+                    allow_exec=self.settings.allow_script_exec,
+                )
+            ).to_dict()
+            if checkpoint_cb is not None:
+                checkpoint_cb(
+                    PHASE_SANDBOX,
+                    {"run_id": run_id, "execution": execution},
+                )
         self._check_cancel(cancel_token)
         failure = classify_execution(execution)
         if failure is not None:
