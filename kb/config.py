@@ -69,6 +69,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "threshold": 1200,
         "keep_turns": 6,
     },
+    "context_tree": {
+        "enabled": False,
+        "keep_turns": 6,
+        "leaf_chunk_tokens": 800,
+        "leaf_min_fanout": 4,
+        "condensed_min_fanout": 3,
+        "incremental_max_depth": 1,
+        "branch_similarity_threshold": 0.35,
+        "branch_consecutive_rounds": 2,
+        "branch_max_label_len": 12,
+        "max_branch_lines": 5,
+    },
 }
 
 # 各后端的最小可用预设；配置里显式给出的字段仍然优先。

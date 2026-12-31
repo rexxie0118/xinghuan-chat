@@ -294,6 +294,40 @@ SCHEMA = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS conversation_nodes (
+        node_id                  TEXT PRIMARY KEY,
+        conversation_id          TEXT NOT NULL,
+        depth                    INTEGER NOT NULL DEFAULT 0,
+        kind                     TEXT NOT NULL DEFAULT 'leaf',
+        parent_id                TEXT NOT NULL DEFAULT '',
+        child_ids                TEXT NOT NULL DEFAULT '[]',
+        source_message_ids       TEXT NOT NULL DEFAULT '[]',
+        branch_id                TEXT NOT NULL DEFAULT '0',
+        summary_text             TEXT NOT NULL DEFAULT '',
+        tokens                   INTEGER NOT NULL DEFAULT 0,
+        topic_label              TEXT NOT NULL DEFAULT '',
+        entities                 TEXT NOT NULL DEFAULT '[]',
+        covered_until_message_id TEXT NOT NULL DEFAULT '',
+        created_at               TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_conversation_nodes_conv"
+    " ON conversation_nodes(conversation_id, depth)",
+    """
+    CREATE TABLE IF NOT EXISTS conversation_branches (
+        conversation_id  TEXT NOT NULL,
+        branch_id        TEXT NOT NULL,
+        label            TEXT NOT NULL DEFAULT '',
+        parent_branch_id TEXT NOT NULL DEFAULT '',
+        opened_at        TEXT NOT NULL DEFAULT '',
+        last_active_at   TEXT NOT NULL DEFAULT '',
+        status           TEXT NOT NULL DEFAULT 'active',
+        PRIMARY KEY (conversation_id, branch_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_conversation_branches_status"
+    " ON conversation_branches(conversation_id, status)",
+    """
     CREATE TABLE IF NOT EXISTS skills_registry (
         name          TEXT PRIMARY KEY UNIQUE,
         git_version   TEXT NOT NULL DEFAULT '',

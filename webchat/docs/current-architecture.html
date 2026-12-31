@@ -67,7 +67,13 @@ Memory
   write → quality gate → dedupe / semantic merge
   → personal active / shared pending
   → approve / reject / audit rollback
-  → recall + temporal graph</pre>
+  → recall + temporal graph
+
+Conversation history (v2 · context_tree.enabled 默认 false)
+  关闭时沿用 auto-compact v1；开启后 leaf pass（fresh tail 外分块 → depth0 摘要）
+  + condensed pass（同支线同层 → depth+1 摘要，每次最多提升 1 层）
+  → 支线检测（embedding 相似度 <0.35 持续 2 轮开新支线，栈式切回）+ 跨支线实体边
+  → [主线摘要] / [支线] / [最近对话] fresh tail 装配</pre>
   </section>
 
   <section>

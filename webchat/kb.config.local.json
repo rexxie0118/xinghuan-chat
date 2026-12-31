@@ -25,5 +25,8 @@
     "enabled": true,
     "threshold": 1200,
     "keep_turns": 6
+  },
+  "context_tree": {
+    "enabled": false
   }
 }

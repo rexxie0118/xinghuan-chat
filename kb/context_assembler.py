@@ -161,6 +161,7 @@ class ContextAssembler:
         self.candidate_extractor = candidate_extractor
         self.chat_provider = chat_provider
         self._history_compact_meta: dict[str, Any] | None = None
+        self._context_tree_meta: dict[str, Any] | None = None
         self.session_state = SessionState()
         self.snapshot = FrozenMemorySnapshot(self.session_state)
         self._sources: dict[str, SourceSpec] = {}
@@ -466,6 +467,84 @@ class ContextAssembler:
         kb = getattr(self, "kb", None)
         return getattr(getattr(kb, "provider", None), "chat", None)
 
+    def _history_embedder(self) -> Any | None:
+        kb = getattr(self, "kb", None)
+        return getattr(getattr(kb, "provider", None), "embedder", None)
+
+    def _context_tree_config(self) -> dict[str, Any]:
+        from webchat.context_tree import DEFAULT_CONFIG as TREE_DEFAULTS
+
+        conf: dict[str, Any] = dict(TREE_DEFAULTS)
+        kb = getattr(self, "kb", None)
+        cfg = getattr(kb, "cfg", None) if kb is not None else None
+        if isinstance(cfg, dict):
+            section = cfg.get("context_tree")
+            if isinstance(section, dict):
+                conf.update(section)
+        value = getattr(self.settings, "context_tree_enabled", None)
+        if value is not None:
+            conf["enabled"] = bool(value)
+
+        def as_int(key: str, minimum: int) -> int:
+            try:
+                return max(minimum, int(conf.get(key, minimum)))
+            except (TypeError, ValueError):
+                return minimum
+
+        def as_float(key: str, default: float) -> float:
+            try:
+                return float(conf.get(key, default))
+            except (TypeError, ValueError):
+                return default
+
+        conf["enabled"] = bool(conf.get("enabled", False))
+        conf["keep_turns"] = as_int("keep_turns", 1)
+        conf["leaf_chunk_tokens"] = as_int("leaf_chunk_tokens", 50)
+        conf["leaf_min_fanout"] = as_int("leaf_min_fanout", 2)
+        conf["condensed_min_fanout"] = as_int("condensed_min_fanout", 2)
+        conf["incremental_max_depth"] = as_int("incremental_max_depth", 0)
+        conf["branch_similarity_threshold"] = as_float("branch_similarity_threshold", 0.35)
+        conf["branch_consecutive_rounds"] = as_int("branch_consecutive_rounds", 1)
+        conf["branch_max_label_len"] = as_int("branch_max_label_len", 2)
+        conf["max_branch_lines"] = as_int("max_branch_lines", 1)
+        return conf
+
+    def _fetch_history_tree(
+        self, request: dict[str, Any], history: list[dict[str, str]], tree_conf: dict[str, Any]
+    ) -> list[dict[str, str]]:
+        from webchat.context_tree import build_context_tree
+
+        conn = None
+        if self.db_connector is not None:
+            try:
+                conn = self.db_connector(self.settings.db_path)
+            except Exception:  # noqa: BLE001
+                conn = None
+        try:
+            outcome = build_context_tree(
+                conn,
+                str(request.get("conversation_id") or ""),
+                history,
+                chat=self._history_chat(),
+                embedder=self._history_embedder(),
+                cfg=tree_conf,
+            )
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._context_tree_meta = {
+            "enabled": True,
+            "nodes_created": int(outcome.get("nodes_created") or 0),
+            "branches": int(len(outcome.get("branches") or [])),
+            "entity_edges": int(len(outcome.get("entity_edges") or [])),
+            "degraded": bool(outcome.get("degraded")),
+            "llm_called": bool(outcome.get("llm_called")),
+        }
+        return [dict(item) for item in (outcome.get("items") or [])]
+
     def _fetch_recent_history(self, request: dict[str, Any]) -> list[dict[str, str]]:
         history = [
             dict(item) for item in (request.get("history") or []) if item.get("content")
@@ -479,8 +558,15 @@ class ContextAssembler:
         conf = self._history_compact_config()
         if not conf["enabled"]:
             self._history_compact_meta = {"enabled": False, "compacted": False}
+            self._context_tree_meta = None
             return history[-8:]
 
+        tree_conf = self._context_tree_config()
+        if tree_conf["enabled"]:
+            self._history_compact_meta = None
+            return self._fetch_history_tree(request, history, tree_conf)
+
+        self._context_tree_meta = None
         from webchat.conversation_compact import compact_history
 
         conn = None
@@ -638,6 +724,14 @@ class ContextAssembler:
         return "\n".join(parts)
 
     @staticmethod
+    def _history_tree_text(items: list[dict[str, str]]) -> str:
+        """Render the v2 history block (already labeled [主线摘要]/[支线]/[最近对话])."""
+        for item in items:
+            if str(item.get("role") or "") == "summary":
+                return str(item.get("content") or "")
+        return ""
+
+    @staticmethod
     def _graph_text(graph: dict[str, Any]) -> str:
         nodes = list(graph.get("nodes") or [])[:8]
         edges = list(graph.get("edges") or [])[:8]
@@ -774,8 +868,13 @@ class ContextAssembler:
                 "user_memory", self._memory_text(fetched["user_memory"]), priorities["user_memory"]
             ))
         if fetched["history_recent"]:
+            history_render = (
+                self._history_tree_text(fetched["history_recent"])
+                if self._context_tree_meta is not None
+                else self._history_text(fetched["history_recent"])
+            )
             sections.append(Section(
-                "history_recent", self._history_text(fetched["history_recent"]),
+                "history_recent", history_render,
                 priorities["history_recent"],
             ))
         graph_text = self._graph_text(fetched["graph"])
@@ -815,6 +914,11 @@ class ContextAssembler:
             name: (list(value) if isinstance(value, list) else [])
             for name, value in fetched.items()
         }
+        settings_out: dict[str, Any] = {"mode": mode}
+        if self._history_compact_meta is not None:
+            settings_out["history_compact"] = dict(self._history_compact_meta)
+        if self._context_tree_meta is not None:
+            settings_out["context_tree"] = dict(self._context_tree_meta)
         return AssembledContext(
             question=question,
             text=text,
@@ -825,11 +929,7 @@ class ContextAssembler:
             source_items=source_items,
             session_state=self.session_state,
             snapshot=self.snapshot,
-            settings=(
-                {"mode": mode, "history_compact": dict(self._history_compact_meta)}
-                if self._history_compact_meta is not None
-                else {"mode": mode}
-            ),
+            settings=settings_out,
         )
 
     def format_pi_prompt(
