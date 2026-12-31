@@ -57,7 +57,14 @@ Agent 在任何权衡上提方案前，先读本文件。对本文件的修改�
 **Because:** Worker / 服务崩溃是常态而非异常；租约到期重投后从头重跑会重烧 LLM token 并产生重复消息，用户可见且不可逆。
 **Example:** Redis 队列 lease + requeue_expired + 死信；run_checkpoints 四阶段（rag/pipeline/sandbox/final）续跑；消息写 jobmsg-{job_id} 确定性 id 幂等；record_run ON CONFLICT upsert；容器 workspace checkpoint/restore。
 
+## P10 — 设计先查生态（时效敏感选型必须用 agent-reach 拉最新高星实现）
+
+**Rule:** 当「凭模型训练记忆做技术选型/架构设计」与「先用 agent-reach 搜索 GitHub/npm 最新高星实现作对照」冲突时，选先搜索；涉及时效敏感领域（agent 框架、协议、库、模型生态）的设计文档必须附「参考实现评审」——流行度证据（stars/版本/最近发布）+ 值得抄的点；训练记忆只作线索，不作结论。
+**Because:** LLM 训练数据滞后数月到一年以上，agent 领域半年一大变（LangGraph 迭代、A2A 入 Linux 基金会、pi 包生态从零到活跃均发生在训练截止后）；凭记忆选型会漏掉新标准、沿用已废弃 API、重复造已有的轮子。
+**Example:** 它会打回「直接按记忆写 LangGraph 集成方案」——必须先拉最新 release/对比再下结论；task-context-tree-graph.md 的「参考实现评审（已拉取原文）」表就是既定格式。
+
 ## Changelog
 
+- 2027-01-01 — 增加 P10 设计先查生态（Rex 指定）：时效敏感选型必须用 agent-reach 拉最新高星实现作「参考实现评审」，训练记忆只作线索。
 - 2026-12-30 — 增加 P9（Rex 已确认）：证据为 jobs.py 租约/死信、run_checkpoints 四阶段续跑、jobmsg-{job_id} 幂等写、record_run upsert、container checkpoint；P3 示例更新为「全套 unittest 绿 + evals 前后对比」（原固定数字 176 已过时）。
 - 2026-12-30 — 初版，由 HANDOFF.md / backlog 任务 / README 与 git 历史中的重复决策提炼，Rex 已确认。
