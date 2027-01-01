@@ -439,6 +439,13 @@ SCHEMA = [
     " ON workflow_events(instance_id, seq)",
     "CREATE INDEX IF NOT EXISTS idx_workflow_events_definition"
     " ON workflow_events(definition_id, seq)",
+    # Event seq uniqueness (P9): concurrent trigger/resume could race the
+    # max(seq)+1 read-then-write. The engine serializes allocation in-process;
+    # this index is the cross-process backstop that turns a silent duplicate
+    # into a loud constraint error (job-level retry heals). instance_id is ''
+    # for definition-level events, so the triple key covers both streams.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_workflow_events_seq"
+    " ON workflow_events(instance_id, definition_id, seq)",
     """
     CREATE TABLE IF NOT EXISTS workflow_journal (
         id           TEXT PRIMARY KEY,

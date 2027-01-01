@@ -1410,6 +1410,10 @@ class WorkflowEngine:
         # 跨进程以 worker 队列串行消费 + journal 重放幂等兑顶。
         self._locks_guard = threading.Lock()
         self._instance_locks: dict[str, threading.Lock] = {}
+        # 事件 seq 分配串行化（进程内）：max(seq)+1 的读-写竞态会产生重复 seq。
+        # 跨进程以 uq_workflow_events_seq 唯一索引兜底（撞索引转响亮报错，
+        # 由任务级重试兜底），见 _append_event。
+        self._event_lock = threading.Lock()
         self.cfg = self._resolve_config()
         if host is None:
             from .runtime.plugins import PluginHost
@@ -2053,6 +2057,8 @@ class WorkflowEngine:
 
     # ------------------------------------------------------------ events
 
+    _EVENT_SEQ_RETRIES = 5
+
     def _append_event(
         self,
         conn: Any,
@@ -2063,59 +2069,90 @@ class WorkflowEngine:
         actor: str = "system",
         definition_id: str = "",
     ) -> dict[str, Any]:
-        row = conn.execute(
-            "SELECT max(seq) AS m FROM workflow_events WHERE instance_id=?", (instance_id,)
-        ).fetchone()
-        seq = int((row["m"] if row else 0) or 0) + 1
-        event = {
-            "id": new_id("wfe"),
-            "instance_id": instance_id,
-            "definition_id": definition_id,
-            "seq": seq,
-            "ts": iso(),
-            "actor": actor,
-            "event_type": event_type,
-            "payload": _jsonable(payload),
-        }
-        conn.execute(
-            "INSERT INTO workflow_events(id, instance_id, definition_id, seq, ts, actor,"
-            " event_type, payload_json) VALUES(?,?,?,?,?,?,?,?)",
-            (
-                event["id"],
-                instance_id,
-                definition_id,
-                seq,
-                event["ts"],
-                actor,
-                event_type,
-                dump_json(event["payload"]),
-            ),
-        )
-        return event
+        """append-only 事件追加（P5），seq 进程内串行分配 + 唯一索引兜底（P9）。
+
+        - 进程内：``_event_lock`` 消除 max(seq)+1 读-写竞态（并发触发/恢复）；
+        - 跨进程：``uq_workflow_events_seq`` 把静默重复转成响亮约束错误。
+          SQLite 语句级重试不伤事务；PG 撞索引需整事务回滚（同事务其他写
+          一并回滚，由队列任务级重试兑底——生产 PG 同实例并发仅 worker 单
+          写者，dark launch 期无此流量）。
+        """
+        with self._event_lock:
+            for attempt in range(self._EVENT_SEQ_RETRIES):
+                try:
+                    row = conn.execute(
+                        "SELECT max(seq) AS m FROM workflow_events WHERE instance_id=?",
+                        (instance_id,),
+                    ).fetchone()
+                    seq = int((row["m"] if row else 0) or 0) + 1
+                    event = {
+                        "id": new_id("wfe"),
+                        "instance_id": instance_id,
+                        "definition_id": definition_id,
+                        "seq": seq,
+                        "ts": iso(),
+                        "actor": actor,
+                        "event_type": event_type,
+                        "payload": _jsonable(payload),
+                    }
+                    conn.execute(
+                        "INSERT INTO workflow_events(id, instance_id, definition_id, seq, ts, actor,"
+                        " event_type, payload_json) VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            event["id"],
+                            instance_id,
+                            definition_id,
+                            seq,
+                            event["ts"],
+                            actor,
+                            event_type,
+                            dump_json(event["payload"]),
+                        ),
+                    )
+                    return event
+                except Exception as exc:  # noqa: BLE001 - 仅重试唯一约束冲突
+                    if not is_integrity_error(exc) or attempt == self._EVENT_SEQ_RETRIES - 1:
+                        raise
+                    if getattr(conn, "is_postgres", False):
+                        conn.rollback()  # PG：abort 的事务必须回滚才能继续
+                    continue
+        raise WorkflowError("事件 seq 分配重试耗尽")  # pragma: no cover - 循环必返
 
     def _append_definition_event(
         self, conn: Any, definition_id: str, event_type: str, payload: dict[str, Any], *, actor: str
     ) -> dict[str, Any]:
-        row = conn.execute(
-            "SELECT max(seq) AS m FROM workflow_events WHERE definition_id=? AND instance_id=''",
-            (definition_id,),
-        ).fetchone()
-        seq = int((row["m"] if row else 0) or 0) + 1
-        conn.execute(
-            "INSERT INTO workflow_events(id, instance_id, definition_id, seq, ts, actor,"
-            " event_type, payload_json) VALUES(?,?,?,?,?,?,?,?)",
-            (
-                new_id("wfe"),
-                "",
-                definition_id,
-                seq,
-                iso(),
-                actor,
-                event_type,
-                dump_json(_jsonable(payload)),
-            ),
-        )
-        return {}
+        """定义级事件（instance_id=''）：seq 串行分配 + 唯一索引兜底，同 _append_event。"""
+        with self._event_lock:
+            for attempt in range(self._EVENT_SEQ_RETRIES):
+                try:
+                    row = conn.execute(
+                        "SELECT max(seq) AS m FROM workflow_events WHERE definition_id=?"
+                        " AND instance_id=''",
+                        (definition_id,),
+                    ).fetchone()
+                    seq = int((row["m"] if row else 0) or 0) + 1
+                    conn.execute(
+                        "INSERT INTO workflow_events(id, instance_id, definition_id, seq, ts, actor,"
+                        " event_type, payload_json) VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            new_id("wfe"),
+                            "",
+                            definition_id,
+                            seq,
+                            iso(),
+                            actor,
+                            event_type,
+                            dump_json(_jsonable(payload)),
+                        ),
+                    )
+                    return {}
+                except Exception as exc:  # noqa: BLE001 - 仅重试唯一约束冲突
+                    if not is_integrity_error(exc) or attempt == self._EVENT_SEQ_RETRIES - 1:
+                        raise
+                    if getattr(conn, "is_postgres", False):
+                        conn.rollback()
+                    continue
+        raise WorkflowError("定义事件 seq 分配重试耗尽")  # pragma: no cover - 循环必返
 
     def _load_events(self, conn: Any, instance_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
@@ -2270,13 +2307,15 @@ class WorkflowEngine:
 
         API 校验并写事件后把 ``workflow_run`` 入队，worker 再 ``run`` ——
         事件先于状态翻转落库（P5/P9），入队失败时事件已在真相层，重试安全。
+
+        同实例变更在实例锁内串行（P9）：锁内重读状态——并发恢复时第二个
+        调用看到首个调用的落地结果（终态直接返回），且避免多线程同时写
+        同一实例行造成 SQLite 写饥饿。
         """
         self._ensure_enabled()
         instance = self.get_instance(instance_id)
         if instance is None:
             raise WorkflowError("工作流实例不存在")
-        if instance["status"] in {"completed", "cancelled"}:
-            return _instance_summary(instance)
         payload = dict(event_payload or {"type": "retry"})
         event_type = str(payload.get("type") or "retry").strip().lower()
         actor = payload.get("actor") or {}
@@ -2286,44 +2325,50 @@ class WorkflowEngine:
             return self.cancel_instance(
                 instance_id, actor or {"id": "system"}, str(payload.get("reason") or "")
             )
-        conn = self._conn()
-        try:
-            with conn:
-                if event_type == "approval":
-                    self._resume_approval(conn, instance, payload, actor)
-                elif event_type == "slot_fill":
-                    self._resume_slot_fill(conn, instance, payload)
-                elif event_type == "budget_topup":
-                    self._resume_budget_topup(conn, instance, payload)
-                elif event_type == "retry":
-                    pass
-                else:
-                    raise WorkflowError(
-                        f"未知恢复事件类型 {event_type!r}：可用 approval / slot_fill /"
-                        " budget_topup / retry / cancel"
+        with self._instance_lock(instance_id):
+            instance = self.get_instance(instance_id)
+            if instance is None:
+                raise WorkflowError("工作流实例不存在")
+            if instance["status"] in {"completed", "cancelled"}:
+                return _instance_summary(instance)
+            conn = self._conn()
+            try:
+                with conn:
+                    if event_type == "approval":
+                        self._resume_approval(conn, instance, payload, actor)
+                    elif event_type == "slot_fill":
+                        self._resume_slot_fill(conn, instance, payload)
+                    elif event_type == "budget_topup":
+                        self._resume_budget_topup(conn, instance, payload)
+                    elif event_type == "retry":
+                        pass
+                    else:
+                        raise WorkflowError(
+                            f"未知恢复事件类型 {event_type!r}：可用 approval / slot_fill /"
+                            " budget_topup / retry / cancel"
+                        )
+                # 状态翻转放在事件落库之后：事件先于状态，重放永远能对上（P5/P9）。
+                with conn:
+                    if instance["status"] in {"suspended", "failed"}:
+                        conn.execute(
+                            "UPDATE workflow_instances SET status='running', suspend_reason=''"
+                            " WHERE id=?",
+                            (instance_id,),
+                        )
+                    self._append_event(
+                        conn,
+                        instance_id,
+                        "instance_resumed",
+                        {
+                            "event": event_type,
+                            "from_status": instance["status"],
+                            "force_side_effect": bool(payload.get("force_side_effect")),
+                        },
+                        actor=str(actor.get("id") or ""),
                     )
-            # 状态翻转放在事件落库之后：事件先于状态，重放永远能对上（P5/P9）。
-            with conn:
-                if instance["status"] in {"suspended", "failed"}:
-                    conn.execute(
-                        "UPDATE workflow_instances SET status='running', suspend_reason=''"
-                        " WHERE id=?",
-                        (instance_id,),
-                    )
-                self._append_event(
-                    conn,
-                    instance_id,
-                    "instance_resumed",
-                    {
-                        "event": event_type,
-                        "from_status": instance["status"],
-                        "force_side_effect": bool(payload.get("force_side_effect")),
-                    },
-                    actor=str(actor.get("id") or ""),
-                )
-        finally:
-            conn.close()
-        return _instance_summary(self.get_instance(instance_id) or instance)
+            finally:
+                conn.close()
+            return _instance_summary(self.get_instance(instance_id) or instance)
 
     def resume(self, instance_id: str, event_payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """注入外部事件（审批/补槽位/预算追加/重试/取消）后重入执行循环（内联模式）。"""

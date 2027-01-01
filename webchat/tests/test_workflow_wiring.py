@@ -794,5 +794,143 @@ class IdempotencyTest(unittest.TestCase):
         )
 
 
+class EventSeqConcurrencyTest(unittest.TestCase):
+    """接线项 4：并发触发/恢复时的事件 seq 竞争处理（唯一约束 + 进程内串行）。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-seq-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self._seed_user(MEMBER)
+        self._seed_user(MANAGER)
+        self.engine = WorkflowEngine(
+            self.db_path,
+            settings=settings(),
+            kb=FakeKB({"enabled": True}),
+            chat=FakeChat(),
+            tools=FakeTools(),
+            kernel=FakeKernel(),
+            bots=FakeBotsForWiring(),
+            sandbox=FakeSandbox(),
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _seed_user(self, user: dict) -> None:
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (user["id"], user["username"], user["username"], "x",
+                     user["department"], user["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def _unique_index_exists(self) -> bool:
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='uq_workflow_events_seq'"
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def test_unique_index_present(self):
+        self.assertTrue(self._unique_index_exists(), "seq 唯一索引随 init_db 建立")
+
+    def test_concurrent_appends_have_unique_seqs(self):
+        """多线程并发追加事件：同实例 seq 严格唯一且递增（无重复）。"""
+        definition = self.engine.create_definition(MEMBER, _dsl(1))
+        self.engine.approve_definition(definition["id"], MEMBER)
+        instance_id = self.engine.create_instance(definition["id"], user=MEMBER)["instance_id"]
+        errors: list[Exception] = []
+        lock = threading.Lock()
+
+        def _append(n: int):
+            conn = connect(self.db_path)
+            try:
+                for i in range(6):
+                    with conn:
+                        self.engine._append_event(
+                            conn, instance_id, "probe_event",
+                            {"thread": n, "i": i},
+                        )
+            except Exception as exc:  # noqa: BLE001
+                with lock:
+                    errors.append(exc)
+            finally:
+                conn.close()
+
+        threads = [threading.Thread(target=_append, args=(n,)) for n in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [], f"并发追加不得报错：{errors[:3]}")
+        events = self.engine.list_events(instance_id)
+        probes = [e for e in events if e["event_type"] == "probe_event"]
+        self.assertEqual(len(probes), 30, "30 次追加全部落库")
+        seqs = [int(e["seq"]) for e in probes]
+        self.assertEqual(len(set(seqs)), len(seqs), "seq 不得重复")
+        conn = connect(self.db_path)
+        try:
+            dup = conn.execute(
+                "SELECT instance_id, definition_id, seq, COUNT(*) c FROM workflow_events"
+                " GROUP BY instance_id, definition_id, seq HAVING c > 1"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(dup, [], "唯一约束下同键不得有重复行")
+
+    def test_concurrent_resumes_produce_unique_seqs_and_single_completion(self):
+        """并发 resume 同一挂起实例：事件 seq 唯一，不产生双份执行。"""
+        definition = self.engine.create_definition(MEMBER, _dsl(2))
+        self.engine.approve_definition(definition["id"], MEMBER)
+        instance_id = self.engine.create_instance(definition["id"], user=MEMBER)["instance_id"]
+        self.engine.record_resume(
+            instance_id,
+            {
+                "type": "slot_fill",
+                "node_id": "collect",
+                "values": {"invoice_no": "INV-1", "amount": "300.00"},
+            },
+        )
+        self.engine.run(instance_id)  # 推进到 gate 挂起
+        results: list[str] = []
+        lock = threading.Lock()
+
+        def _resume():
+            summary = self.engine.resume(
+                instance_id,
+                {"type": "approval", "node_id": "gate", "decision": "approved", "actor": MANAGER},
+            )
+            with lock:
+                results.append(summary["status"])
+
+        threads = [threading.Thread(target=_resume) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results, ["completed"] * 4, "并发 resume 全部收敛到完成")
+        events = self.engine.list_events(instance_id)
+        seqs = [int(e["seq"]) for e in events]
+        self.assertEqual(len(set(seqs)), len(seqs), "恢复并发下 seq 不得重复")
+        conn = connect(self.db_path)
+        try:
+            dup = conn.execute(
+                "SELECT instance_id, seq, COUNT(*) c FROM workflow_events"
+                " WHERE instance_id<>'' GROUP BY instance_id, seq HAVING c > 1"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(dup, [])
+
+
 if __name__ == "__main__":
     unittest.main()
