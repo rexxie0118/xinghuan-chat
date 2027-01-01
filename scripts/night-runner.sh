@@ -82,6 +82,15 @@ run_task() {
   return 0
 }
 
+# 夜间全量套件（快 + 慢目录）：每夜一次，结果只记日志不阻塞任务队列
+full_suite() {
+  log "──── 夜间全量套件开始（含 webchat/tests_slow）────"
+  local fails=0
+  .venv/bin/python -m unittest discover -s webchat/tests >> "$LOG" 2>&1 || fails=$((fails+1))
+  .venv/bin/python -m unittest discover -s webchat/tests_slow >> "$LOG" 2>&1 || fails=$((fails+1))
+  if [ "$fails" = "0" ]; then log "✓ 夜间全量套件全绿（快 + slow）"; else log "✗ 夜间全量套件 $fails 个目录未过，详见了 LOG"; fi
+}
+
 # ---------- 写本轮任务的切片说明书 ----------
 mkdir -p /tmp/night-specs
 cat > /tmp/night-specs/curator-s2.md <<'MSG'
@@ -129,6 +138,7 @@ MSG
 
 # ---------- 任务队列（顺序执行） ----------
 log "════════ 星环夜间迭代启动 ════════"
+full_suite
 run_task "curator-sweep"      "Curator 生命周期 sweep（第二刀）"   /tmp/night-specs/curator-s2.md
 run_task "procedural-load"    "程序性记忆：pi 加载技能（第二刀）"  /tmp/night-specs/procedural-s2.md
 run_task "idle-recycle"       "容器级 idle 回收（运维）"           /tmp/night-specs/idle-recycle.md

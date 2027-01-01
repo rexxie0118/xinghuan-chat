@@ -27,6 +27,7 @@
       缺图不许合入——2026-12-23 ~ 12-29 约 30 个提交断档即是反例；
 - [ ] 只改实现不动架构的提交可不带图，但若使 current-architecture 失真，同样必须更新。
 - [ ] selfiter 实现的新工具/技能必须自带 eval 场景（门禁强制，见 backlog/task-selfiter-eval-gate）。
+- [ ] 引导全应用/含 ONNX 灌库的慢测试放 `webchat/tests_slow/`（目录即规则，不进 selfiter 闸门 4 快套件）；快套件 <3 分钟，全量在 night-runner。
 
 > 判定口诀：如果新架构图里会多一个框、多一条箭头、或某个框的副标题变了，
 > 这个提交就是「动架构」，必须带图。

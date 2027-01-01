@@ -241,9 +241,11 @@ def _local_audit(repo_root: Path):
 TOOL_FILE_RE = re.compile(
     r"^(webchat/tools[^/]*\.py|scripts/xh-[^/]+|.*SKILL\.md$)"
 )
-# 可执行验收场景：unittest 或 evals 家族
+# 可执行验收场景：unittest 或 evals 家族（含 webchat/tests_slow/ 慢目录，
+# 目录即规则：慢测试不进闸门 4 快套件，但同样算验收场景）
 ACCEPTANCE_FILE_RE = re.compile(
-    r"^(webchat/tests/test_.*\.py|webchat/evals[^/]*\.py|webchat/memory_evals[^/]*\.py)"
+    r"^(webchat/tests/test_.*\.py|webchat/tests_slow/test_.*\.py"
+    r"|webchat/evals[^/]*\.py|webchat/memory_evals[^/]*\.py)"
 )
 
 
