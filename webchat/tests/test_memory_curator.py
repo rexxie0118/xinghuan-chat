@@ -21,6 +21,9 @@ from webchat.memory_curator import (
     CURATOR_SOURCE_CATEGORY,
     CuratedItem,
     MemoryCurator,
+    _SWEEP_SYSTEM,
+    _SYSTEM,
+    _judge_system_prompt,
     parse_curator_output,
 )
 from webchat.memory_semantic import LLMSemanticJudge
@@ -173,6 +176,39 @@ class ClassificationTest(CuratorTestBase):
         bare = '[{"segment": "transient", "content": "y"}]'
         self.assertEqual(parse_curator_output(bare)[0]["segment"], "transient")
         self.assertEqual(parse_curator_output("oops"), [])
+
+
+class RelativeTimeNormalizationTest(CuratorTestBase):
+    """C1: relative time in longterm entries must become absolute dates."""
+
+    def test_prompts_carry_the_normalization_rule(self):
+        self.assertIn("相对时间", _SYSTEM)
+        self.assertIn("绝对日期", _SYSTEM)
+        self.assertIn("相对时间", _SWEEP_SYSTEM)
+        self.assertIn("same=true", _SWEEP_SYSTEM)
+
+    def test_judge_system_prompt_pins_today_as_anchor(self):
+        prompt = _judge_system_prompt()
+        self.assertIn(_SYSTEM, prompt)
+        self.assertRegex(prompt, r"当前日期：\d{4}-\d{2}-\d{2}。$")
+
+    def test_judge_sends_date_anchor_in_system_role(self):
+        systems: list[str] = []
+
+        class RecordingLLM(FakeLLM):
+            def complete(self, system, prompt, max_tokens=512):
+                systems.append(system)
+                return super().complete(system, prompt, max_tokens=max_tokens)
+
+        llm = RecordingLLM(_reply([]))
+        messages = self.messages([("user", "昨天升级了节点")])
+        self.curator(llm).curate_conversation(
+            self.conversation["id"], messages, user_id=self.user["id"]
+        )
+        self.assertEqual(llm.calls, 1)
+        self.assertRegex(systems[0], r"当前日期：\d{4}-\d{2}-\d{2}。$")
+        # The user prompt stays the raw transcript (capping asserts line-exact).
+        self.assertTrue(llm.prompts[0].startswith("[user#"))
 
 
 class RoutingTest(CuratorTestBase):

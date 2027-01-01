@@ -105,8 +105,22 @@ _DEFAULT_SWEEP_CONFIG: dict[str, float] = {
 
 _SWEEP_SYSTEM = """你是记忆去重裁判。两条记忆相似度处于重复可疑区间（0.85-0.90）。
 判断它们是否是同一件事实/偏好的不同说法（同义复述、细节补充）。
+若其中一条含相对时间表述（昨天/最近/上周等）且两条指向同一事实或偏好，倾向 same=true
+（用合并消解相对时间，让留下的条目时间可核查）。
 只输出 JSON：{"same": true|false, "reason": "≤40字"}
 不确定时输出 false；跨维度、跨类型、相反含义一律 false。"""
+
+
+def _judge_system_prompt() -> str:
+    """Judge prompt + today's date as the anchor for relative-time rewriting.
+
+    C1: entries like「昨天升级了节点」decay silently (fact/preference rows have
+    no TTL); the Judge must convert relative time into absolute dates using the
+    date carried here. The user prompt stays the raw transcript (the capping
+    window is asserted line-exact in tests), so the anchor rides in the system
+    prompt instead.
+    """
+    return f"{_SYSTEM}\n当前日期：{_utcnow():%Y-%m-%d}。"
 
 
 def _utcnow() -> datetime:
@@ -149,7 +163,9 @@ _SYSTEM = """你是记忆整理器（Memory Curator）。阅读一段会话，�
 1. transient=闲聊/噪音，session=仅本次会话有效，longterm=值得长期记住的偏好、事实、任务、可复用结论；
 2. 只有 longterm 会被持久化，其余只为分类；
 3. preference 的 predicate 必须取 output_style / language / address / detail_level / format / tools_pref / general 之一；
-4. 不要编造会话里没有的内容；不要输出任何密钥或令牌。"""
+4. 不要编造会话里没有的内容；不要输出任何密钥或令牌；
+5. longterm 条目禁止保留相对时间表述（今天/昨天/上周/上个月/最近等）：必须按系统提示末尾给出的当前日期换算为绝对日期，
+   如「昨天升级了节点」→「2026-12-26 升级了节点」。"""
 
 
 @dataclass
@@ -595,7 +611,7 @@ class MemoryCurator:
         transcript = _transcript(turns)
         if not transcript:
             return None
-        reply = self._call_llm(_SYSTEM, transcript)
+        reply = self._call_llm(_judge_system_prompt(), transcript)
         if reply is None:
             return None
         items: list[CuratedItem] = []
