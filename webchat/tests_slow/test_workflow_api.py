@@ -182,6 +182,16 @@ class WorkflowApiTest(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="workflow-api-inline-"))
         try:
             app = create_app(self._settings(tmp, enabled=True, queue_url=""))
+            engine = app.state.workflow_engine
+            # 注册 demo DSL 引用的本地插件工具（审批白名单 fail-closed 校验需要）。
+            engine.tools.register_local(
+                name="test.echo", description="回显参数", input_schema=None,
+                handler=lambda args: {"content": "ok:echo"},
+            )
+            engine.tools.register_local(
+                name="test.submit", description="模拟提交", input_schema=None,
+                handler=lambda args: {"content": "ok:submit"},
+            )
             with TestClient(app) as client:
                 client.post(
                     "/api/auth/login", json={"username": "demo", "password": "demo1234"}
