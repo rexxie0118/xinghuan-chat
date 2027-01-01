@@ -103,9 +103,45 @@ def _seatbelt_command(
     return argv
 
 
+def _bwrap_command(
+    *,
+    backend: _Backend,
+    command: list[str],
+    workspace: str,
+    tmp: str,
+    data: str,
+    network: bool,
+    chdir: str,
+) -> list[str]:
+    """Linux bubblewrap：全盘只读 bind + 可写面叠 bind + 可选 net namespace。
+
+    语义与 seatbelt 档一致：先 ``--ro-bind / /`` 把全盘变只读，再把可写面
+    （workspace/tmp/data）以 ``--bind`` 叠加为可写；``--unshare-net`` 断网。
+    注意：本实现只在 Linux 用例中桩测试（本开发机是 macOS，无 bwrap 宿主），
+    语义说明见 profiles/README.md（P2 如实标注「未实测」）。
+    """
+    argv = [
+        backend.binary,
+        "--die-with-parent",   # 父进程死则子进程死，不留孤儿
+        "--new-session",       # 脱离控制终端
+        "--ro-bind", "/", "/",  # 1) 全盘只读
+        "--dev", "/dev",       # 最小设备面
+        "--proc", "/proc",     # procfs（python/node 运行时需要）
+        "--bind", workspace, workspace,  # 2) 可写面叠加（后 mount 覆盖前面的 ro-bind）
+        "--bind", tmp, tmp,
+        "--bind", data, data,
+        "--chdir", chdir,
+    ]
+    if not network:
+        argv.append("--unshare-net")  # 独立 net namespace，仅 loopback 且 down
+    argv += ["--", *command]
+    return argv
+
+
 #: 后端注册表：key -> argv 包装器。包装器签名见 ``backend_command``。
 _BACKENDS: dict[str, Callable[..., list[str]]] = {
     "seatbelt": _seatbelt_command,
+    "bwrap": _bwrap_command,
 }
 
 

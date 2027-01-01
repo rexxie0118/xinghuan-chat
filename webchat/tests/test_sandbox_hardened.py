@@ -396,6 +396,68 @@ def sys_executable() -> str:
 def _canon(path) -> str:
     return str(Path(path).expanduser().resolve())
 
+class BwrapArgvContractTest(unittest.TestCase):
+    """bwrap argv 纯结构契约（本机无 Linux 宿主，未实测执行；见 profiles/README.md）。"""
+
+    def _fake_backend(self) -> _Backend:
+        return _Backend(key="bwrap", binary="/usr/bin/bwrap")
+
+    def test_script_profile_binds_workspace_and_shuts_network(self):
+        argv = hardened_mod.backend_command(
+            backend=self._fake_backend(),
+            command=["/usr/bin/python3", "-I", "main.py", "q"],
+            workspace="/tmp/run_root",
+            tmp="/tmp/run_root",
+            data="/tmp/run_root",
+            network=False,
+            chdir="/tmp/run_root/in",
+        )
+        self.assertEqual(argv[0], "/usr/bin/bwrap")
+        self.assertIn("--unshare-net", argv)
+        self.assertIn("--die-with-parent", argv)
+        # 先只读全盘，再叠可写 bind（mount 顺序语义）
+        self.assertLess(argv.index("--ro-bind"), argv.index("--bind"))
+        self.assertEqual(argv[argv.index("--ro-bind") + 1 : argv.index("--ro-bind") + 3], ["/", "/"])
+        self.assertIn("--chdir", argv)
+        self.assertEqual(argv[-1], "q")
+
+    def test_pi_profile_keeps_network(self):
+        argv = hardened_mod.backend_command(
+            backend=self._fake_backend(),
+            command=["pi", "--mode", "rpc"],
+            workspace="/tmp/wt",
+            tmp="/tmp/tmpdir",
+            data="/tmp/data/runs",
+            network=True,
+            chdir="/tmp/wt",
+        )
+        self.assertNotIn("--unshare-net", argv)
+        # 可写面三参数逐个叠加 bind
+        for path in ("/tmp/wt", "/tmp/tmpdir", "/tmp/data/runs"):
+            self.assertIn(path, argv)
+        self.assertEqual(argv[-4:], ["--", "pi", "--mode", "rpc"])
+
+    def test_linux_without_bwrap_fails_closed(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = LocalHardenedRunner(_settings(tmp))
+            with mock.patch.object(hardened_mod, "_select_backend", return_value=None):
+                result = runner.run(_request(tmp, "print(1)"))
+            self.assertFalse(result.ran)
+            self.assertIn("fail-closed", result.reason)
+
+    def test_linux_backend_selection(self):
+        saved = dict(hardened_mod._BACKENDS)
+        try:
+            backend = _select_backend(platform="linux", which=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
+            self.assertIsNotNone(backend)
+            self.assertEqual(backend.key, "bwrap")
+            self.assertIsNone(_select_backend(platform="linux", which=lambda _: None))
+        finally:
+            hardened_mod._BACKENDS.clear()
+            hardened_mod._BACKENDS.update(saved)
+
 
 if __name__ == "__main__":
     unittest.main()
