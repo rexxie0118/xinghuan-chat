@@ -1,0 +1,55 @@
+{
+  "id": "wf-eval-05-idempotent-rerun",
+  "title": "幂等：审批通过后实例重跑，不产生第二次提交副作用（input_hash/journal/幂等键去重生效）",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "完成后四层去重：① 同幂等键（expense:{employee_id}:{period}）再次 create_instance 返回同一实例（不新建）；② 终态实例 run() 是 no-op；③ workflow_bot_step 任务重投递（租约到期形态）凭 bot_step_result 事件去重，bot 不重复调用；④ 全程 submit（irreversible）恰好执行 1 次、每跳 kernel 恰好 1 次调用、事件/journal 不因重跑增行。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "rerun-after-completion",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，合计 365.40 元。",
+        "bookkeeper-archive": "已记账：差旅报销 365.40 元；凭证 VCH-2026-0001 已归档；已通知发起人。"
+      },
+      "tool_responses": { "test.submit": "回执:EXP-2026-0888 已入账" },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        { "do": "start", "user": "requester", "expect": { "status": "running" } },
+        { "do": "drain", "expect": { "status": "suspended", "suspend_reason": "form_slot_pending" } },
+        { "do": "slot_fill", "expect": { "status": "suspended", "suspend_reason": "approval_pending" } },
+        { "do": "approve", "actor": "finance_manager", "reason": "通过", "expect": { "status": "completed" } },
+        { "do": "snapshot", "what": "events", "name": "post-complete" },
+        { "do": "snapshot", "what": "journal", "name": "post-complete" },
+        { "do": "start_again", "user": "requester" },
+        { "do": "redeliver", "kind": "workflow_bot_step", "node": "bookkeep" },
+        { "do": "run", "expect": { "status": "completed" } }
+      ],
+      "assertions": [
+        { "check": "status", "expect": "completed" },
+        { "check": "same_instance_id_on_restart", "expect": { "first_index": 0, "second_index": 1 } },
+        { "check": "tool_calls", "expect": { "tool": "test.submit", "count": 1, "args_contains": { "amount": "365.40" } } },
+        { "check": "kernel_calls", "expect": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 1 } },
+        { "check": "bot_result_events", "expect": { "node": "bookkeep", "count": 1 } },
+        { "check": "dispatched_count_by_node", "expect": { "intake": 1, "draft": 1, "bookkeep": 1 } },
+        { "check": "snapshot_equal", "snapshot": "post-complete", "what": "events" },
+        { "check": "snapshot_equal", "snapshot": "post-complete", "what": "journal" },
+        { "check": "usage", "expect": { "llm_calls": 3, "by_bot": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 1 } } }
+      ]
+    }
+  ]
+}

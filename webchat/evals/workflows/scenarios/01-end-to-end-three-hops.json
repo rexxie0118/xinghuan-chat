@@ -1,0 +1,270 @@
+{
+  "id": "wf-eval-01-end-to-end-three-hops",
+  "title": "端到端三跳：上游票据 bot → 报销 bot → 审批 → 下游记账 bot",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "一个实例内三个 bot_step 按依赖序逐跳派发（intake→draft→bookkeep，队列形态）；每跳 bot_step_dispatched 事件的 evidence 携带上游产物原文与槽位原样值（raw-fact 直传，无有损总结）；每跳以自己的 bot persona/身份执行（权限不继承）；审批通过后 submit 幂等提交、下游记账完成，实例 completed。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "happy-path",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；项目：杭州出差住宿费 123.10 元、餐费 242.30 元；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"items\": {\"住宿费\": \"123.10\", \"餐费\": \"242.30\"}, \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，事由「差旅-杭州出差」，住宿 123.10 + 餐费 242.30，合计 365.40 元，待发起人确认表单。",
+        "bookkeeper-archive": "已记账：差旅报销 365.40 元入「管理费用-差旅费」；凭证 VCH-2026-0001 已归档；已通知发起人。"
+      },
+      "tool_responses": {
+        "test.submit": "回执:EXP-2026-0888 已入账"
+      },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        {
+          "do": "start",
+          "user": "requester",
+          "expect": {
+            "status": "running"
+          }
+        },
+        {
+          "do": "drain",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "form_slot_pending",
+            "current_node": "form"
+          }
+        },
+        {
+          "do": "slot_fill",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "approval_pending",
+            "current_node": "gate"
+          }
+        },
+        {
+          "do": "approve",
+          "actor": "finance_manager",
+          "reason": "金额与事由核对无误",
+          "expect": {
+            "status": "completed"
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "check": "status",
+          "expect": "completed"
+        },
+        {
+          "check": "node_states",
+          "expect": {
+            "intake": "done",
+            "draft": "done",
+            "form": "done",
+            "total": "done",
+            "check_limit": "done",
+            "gate": "done",
+            "submit": "done",
+            "bookkeep": "done",
+            "deny_over_limit": "skipped"
+          }
+        },
+        {
+          "check": "dispatched_sequence",
+          "expect": [
+            "intake",
+            "draft",
+            "bookkeep"
+          ]
+        },
+        {
+          "check": "dispatch_evidence_raw_fact",
+          "expect": [
+            {
+              "hop": "draft",
+              "path": "evidence.inputs.intake.answer",
+              "equals_kernel_reply_of": "expense-intake"
+            },
+            {
+              "hop": "bookkeep",
+              "path": "evidence.inputs.draft.answer",
+              "equals_kernel_reply_of": "reimburse-core"
+            },
+            {
+              "hop": "bookkeep",
+              "path": "evidence.inputs.submit.content",
+              "equals": "回执:EXP-2026-0888 已入账"
+            }
+          ]
+        },
+        {
+          "check": "question_contains",
+          "expect": [
+            {
+              "bot": "reimburse-core",
+              "kernel_reply_of": "expense-intake"
+            },
+            {
+              "bot": "bookkeeper-archive",
+              "texts": [
+                "365.40",
+                "差旅-杭州出差",
+                "EXP-2026-0888"
+              ]
+            }
+          ]
+        },
+        {
+          "check": "kernel_identity",
+          "expect": [
+            {
+              "bot": "expense-intake",
+              "user_id": "bot:bot-intake",
+              "department": "财务部",
+              "persona_contains": "票据收集专员"
+            },
+            {
+              "bot": "reimburse-core",
+              "user_id": "bot:bot-reimburse",
+              "department": "财务部",
+              "persona_contains": "报销专员"
+            },
+            {
+              "bot": "bookkeeper-archive",
+              "user_id": "bot:bot-bookkeep",
+              "department": "财务部",
+              "persona_contains": "记账归档专员"
+            }
+          ]
+        },
+        {
+          "check": "tool_calls",
+          "expect": {
+            "tool": "test.submit",
+            "count": 1,
+            "args_contains": {
+              "amount": "365.40",
+              "reason": "差旅-杭州出差"
+            }
+          }
+        },
+        {
+          "check": "journal",
+          "expect": {
+            "intake": {
+              "status": "done",
+              "answer": "{\"invoice_no\": \"INV-2026-1201\", \"items\": {\"住宿费\": \"123.10\", \"餐费\": \"242.30\"}, \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}"
+            },
+            "draft": {
+              "status": "done",
+              "answer": "报销单草稿：发票 INV-2026-1201，事由「差旅-杭州出差」，住宿 123.10 + 餐费 242.30，合计 365.40 元，待发起人确认表单。"
+            },
+            "bookkeep": {
+              "status": "done",
+              "answer": "已记账：差旅报销 365.40 元入「管理费用-差旅费」；凭证 VCH-2026-0001 已归档；已通知发起人。"
+            }
+          }
+        },
+        {
+          "check": "provenance",
+          "expect": [
+            {
+              "node": "intake",
+              "bot_id": "bot-intake",
+              "capability": "expense.extract"
+            },
+            {
+              "node": "draft",
+              "bot_id": "bot-reimburse",
+              "capability": "expense.form"
+            },
+            {
+              "node": "bookkeep",
+              "bot_id": "bot-bookkeep",
+              "capability": "ledger.book"
+            }
+          ]
+        },
+        {
+          "check": "usage",
+          "expect": {
+            "llm_calls": 3,
+            "by_bot": {
+              "bot-intake": 1,
+              "bot-reimburse": 1,
+              "bot-bookkeep": 1
+            }
+          }
+        },
+        {
+          "check": "events_present",
+          "expect": [
+            {
+              "type": "bot_step_dispatched",
+              "node": "intake"
+            },
+            {
+              "type": "bot_step_result",
+              "node": "intake"
+            },
+            {
+              "type": "bot_step_dispatched",
+              "node": "draft"
+            },
+            {
+              "type": "bot_step_result",
+              "node": "draft"
+            },
+            {
+              "type": "slot_filled",
+              "node": "form"
+            },
+            {
+              "type": "node_output",
+              "node": "check_limit"
+            },
+            {
+              "type": "approval_requested",
+              "node": "gate"
+            },
+            {
+              "type": "approval_decided",
+              "node": "gate"
+            },
+            {
+              "type": "bot_step_dispatched",
+              "node": "bookkeep"
+            },
+            {
+              "type": "bot_step_result",
+              "node": "bookkeep"
+            },
+            {
+              "type": "instance_completed"
+            }
+          ]
+        },
+        {
+          "check": "bot_result_events",
+          "expect": {
+            "node": "bookkeep",
+            "count": 1
+          }
+        }
+      ]
+    }
+  ]
+}

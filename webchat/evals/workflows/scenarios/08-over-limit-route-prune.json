@@ -1,0 +1,50 @@
+{
+  "id": "wf-eval-08-over-limit-route-prune",
+  "title": "（附加）限额校验路由：total > 1000 走确定性驳回分支，审批/提交/下游被剪枝",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "condition（确定性表达式，P2）按 transform 合计路由：超限时 deny_over_limit 执行（echo 参数内含合计 1500.00），gate/submit/bookkeep 全部剪枝（skipped）——不产生 approval_requested、不执行 irreversible 提交、不派发下游 bot；total 仍由 Decimal 精确算出 1500.00。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "over-limit-1500",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-9999；项目：会议住宿费 1200.00 元、餐费 300.00 元；合计 1500.00 元；日期 2026-12-31；事由：会议-苏州。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-9999\", \"total\": \"1500.00\", \"reason\": \"会议-苏州\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-9999，合计 1500.00 元（将触发限额驳回）。"
+      },
+      "tool_responses": { "test.submit": "回执:EXP-2026-0888 已入账" },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "1200.00",
+          "amount_meals": "300.00",
+          "reason": "会议-苏州",
+          "date": "2026-12-31"
+        }
+      },
+      "steps": [
+        { "do": "start", "user": "requester", "expect": { "status": "running" } },
+        { "do": "drain", "expect": { "status": "suspended", "suspend_reason": "form_slot_pending" } },
+        { "do": "slot_fill", "expect": { "status": "completed" } }
+      ],
+      "assertions": [
+        { "check": "status", "expect": "completed" },
+        { "check": "node_states", "expect": { "total": "done", "check_limit": "done", "gate": "skipped", "submit": "skipped", "bookkeep": "skipped", "deny_over_limit": "done" } },
+        { "check": "events_absent", "expect": [
+          { "type": "approval_requested", "node": "gate" },
+          { "type": "bot_step_dispatched", "node": "bookkeep" }
+        ] },
+        { "check": "tool_calls", "expect": { "tool": "test.submit", "count": 0 } },
+        { "check": "tool_calls", "expect": { "tool": "test.echo", "count": 1, "args_contains": { "text": "金额 1500.00 超出限额 1000.00 元" } } },
+        { "check": "kernel_calls", "expect": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 0 } },
+        { "check": "journal", "expect": { "total": { "status": "done", "output": "1500.00" } } },
+        { "check": "usage", "expect": { "llm_calls": 2, "by_bot": { "bot-intake": 1, "bot-reimburse": 1 } } }
+      ]
+    }
+  ]
+}

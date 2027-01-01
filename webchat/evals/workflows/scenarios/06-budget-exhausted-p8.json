@@ -1,0 +1,56 @@
+{
+  "id": "wf-eval-06-budget-exhausted",
+  "title": "P8 预算：实例预算设低值 → budget_exhausted 挂起，恢复（budget_topup）后按快照继续",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "DSL 预算 patch 成 max_llm_calls=2：上游两跳用满预算后，第三跳（bookkeep）派发前被 headroom 检查拦下，实例挂起 budget_exhausted（P4 软失败不崩溃，budget_exhausted 事件带节点与用量）；submit 已执行一次且不重复；budget_topup 追加后从 journal 快照继续——上游两跳不重跑（kernel 各 1 次）、提交不重复（submit 恰好 1 次），最终 completed 且 P8 分账 by_bot 各 1 次。",
+  "dsl_patch": { "budget": { "max_llm_calls": 2 } },
+  "variants": [
+    {
+      "label": "exhaust-at-bookkeep",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，合计 365.40 元。",
+        "bookkeeper-archive": "已记账：差旅报销 365.40 元；凭证 VCH-2026-0001 已归档；已通知发起人。"
+      },
+      "tool_responses": { "test.submit": "回执:EXP-2026-0888 已入账" },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        { "do": "start", "user": "requester", "expect": { "status": "running" } },
+        { "do": "drain", "expect": { "status": "suspended", "suspend_reason": "form_slot_pending" } },
+        { "do": "slot_fill", "expect": { "status": "suspended", "suspend_reason": "approval_pending" } },
+        { "do": "approve", "actor": "finance_manager", "reason": "通过（预期在 bookkeep 撞预算墙）", "expect": { "status": "suspended", "suspend_reason": "budget_exhausted", "current_node": "bookkeep" } },
+        { "do": "topup", "add_llm_calls": 3, "expect": { "status": "completed" } }
+      ],
+      "assertions": [
+        { "check": "status", "expect": "completed" },
+        { "check": "events_present", "expect": [
+          { "type": "budget_exhausted", "node": "bookkeep" },
+          { "type": "budget_topup" }
+        ] },
+        { "check": "event_order", "expect": ["budget_exhausted@bookkeep", "budget_topup", "bot_step_dispatched@bookkeep", "bot_step_result@bookkeep", "instance_completed"] },
+        { "check": "event_payload", "expect": { "type": "budget_exhausted", "node": "bookkeep", "usage_llm_calls": 2 } },
+        { "check": "tool_calls", "expect": { "tool": "test.submit", "count": 1, "args_contains": { "amount": "365.40" } } },
+        { "check": "kernel_calls", "expect": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 1 } },
+        { "check": "dispatched_count_by_node", "expect": { "intake": 1, "draft": 1, "bookkeep": 1 } },
+        { "check": "bot_result_events", "expect": { "node": "bookkeep", "count": 1 } },
+        { "check": "usage", "expect": { "llm_calls": 3, "by_bot": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 1 }, "by_node": { "intake": 1, "draft": 1, "bookkeep": 1 } } },
+        { "check": "journal", "expect": { "submit": { "status": "done" }, "bookkeep": { "status": "done" } } },
+        { "check": "instance_budget", "expect": { "max_llm_calls_after_topup": 5 } }
+      ]
+    }
+  ]
+}

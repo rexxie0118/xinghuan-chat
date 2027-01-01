@@ -1,0 +1,206 @@
+{
+  "id": "wf-eval-07-bot-failure-checkpoint-resume",
+  "title": "故障恢复：下游 bot_step 失败 → checkpoint（journal）续跑，上游与审批产物不重复执行",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "bookkeep 的 LLM 调用第一次注入故障（kernel 抛异常，worker 任务失败、实例停在 bot_wait、无 bot_step_result 事件）；随后模拟进程死亡（status/suspend_reason 清零，等价进程内存消失，journal/事件/node_states 完整保留），engine.run() checkpoint 续跑：上游两跳与 submit 零重执行（kernel/工具计数不变）、审批决定不被重复消费（approval_decided 仍 1 条）、bookkeep 同 input_hash 重派发且派发事件不重复；任务重投递后用正常回复完成，bookkeep 成功恰好一次（bot_step_result 事件 1 条；kernel 计数 2 = 1 次失败尝试 + 1 次成功重试）。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "fail-once-then-resume",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，合计 365.40 元。",
+        "bookkeeper-archive": [
+          "__FAIL__",
+          "已记账：差旅报销 365.40 元；凭证 VCH-2026-0001 已归档；已通知发起人。"
+        ]
+      },
+      "tool_responses": {
+        "test.submit": "回执:EXP-2026-0888 已入账"
+      },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        {
+          "do": "start",
+          "user": "requester",
+          "expect": {
+            "status": "running"
+          }
+        },
+        {
+          "do": "drain",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "form_slot_pending"
+          }
+        },
+        {
+          "do": "slot_fill",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "approval_pending"
+          }
+        },
+        {
+          "do": "approve",
+          "actor": "finance_manager",
+          "reason": "通过（下游第一跳将故障）",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "bot_wait",
+            "current_node": "bookkeep"
+          }
+        },
+        {
+          "do": "snapshot",
+          "what": "journal",
+          "name": "pre-crash"
+        },
+        {
+          "do": "crash"
+        },
+        {
+          "do": "run",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "bot_wait",
+            "current_node": "bookkeep"
+          }
+        },
+        {
+          "do": "assert",
+          "assertions": [
+            {
+              "check": "kernel_calls",
+              "expect": {
+                "bot-intake": 1,
+                "bot-reimburse": 1,
+                "bot-bookkeep": 1
+              }
+            },
+            {
+              "check": "tool_calls",
+              "expect": {
+                "tool": "test.submit",
+                "count": 1
+              }
+            },
+            {
+              "check": "event_counts",
+              "expect": {
+                "approval_decided@gate": 1,
+                "bot_step_dispatched@bookkeep": 1
+              }
+            },
+            {
+              "check": "snapshot_equal",
+              "snapshot": "pre-crash",
+              "what": "journal"
+            },
+            {
+              "check": "dispatched_input_hash_stable",
+              "expect": {
+                "node": "bookkeep"
+              }
+            },
+            {
+              "check": "bot_result_events",
+              "expect": {
+                "node": "bookkeep",
+                "count": 0
+              }
+            }
+          ]
+        },
+        {
+          "do": "drain",
+          "expect": {
+            "status": "completed"
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "check": "status",
+          "expect": "completed"
+        },
+        {
+          "check": "kernel_calls",
+          "expect": {
+            "bot-intake": 1,
+            "bot-reimburse": 1,
+            "bot-bookkeep": 2
+          }
+        },
+        {
+          "check": "tool_calls",
+          "expect": {
+            "tool": "test.submit",
+            "count": 1
+          }
+        },
+        {
+          "check": "event_counts",
+          "expect": {
+            "approval_decided@gate": 1,
+            "bot_step_result@bookkeep": 1,
+            "bot_step_dispatched@bookkeep": 1
+          }
+        },
+        {
+          "check": "journal",
+          "expect": {
+            "intake": {
+              "status": "done"
+            },
+            "draft": {
+              "status": "done"
+            },
+            "gate": {
+              "status": "done"
+            },
+            "submit": {
+              "status": "done"
+            },
+            "bookkeep": {
+              "status": "done",
+              "answer": "已记账：差旅报销 365.40 元；凭证 VCH-2026-0001 已归档；已通知发起人。"
+            }
+          }
+        },
+        {
+          "check": "bot_result_events",
+          "expect": {
+            "node": "bookkeep",
+            "count": 1
+          }
+        },
+        {
+          "check": "usage",
+          "expect": {
+            "llm_calls": 3,
+            "by_bot": {
+              "bot-intake": 1,
+              "bot-reimburse": 1,
+              "bot-bookkeep": 1
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

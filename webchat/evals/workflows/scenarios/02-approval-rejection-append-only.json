@@ -1,0 +1,71 @@
+{
+  "id": "wf-eval-02-approval-rejection",
+  "title": "审批驳回路径：驳回写 journal、实例终态正确、事件 append-only 可完整回放",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "manager 驳回后：approval_decided(decision=rejected) 事件带审批人与理由，gate 在 journal 落 failed 条目（含「审批被拒绝」错误），实例终态 failed；submit（irreversible）从未执行、下游 bookkeep 从未派发；事件表 seq 严格递增且实例重跑后逐字节不变（append-only 可回放）；终态实例对晚到的 run/bot 任务无副作用。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "reject-at-gate",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，合计 365.40 元。",
+        "bookkeeper-archive": "不应被调用（下游未派发）"
+      },
+      "tool_responses": { "test.submit": "回执:EXP-2026-0888 已入账" },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        { "do": "start", "user": "requester", "expect": { "status": "running" } },
+        { "do": "drain", "expect": { "status": "suspended", "suspend_reason": "form_slot_pending" } },
+        { "do": "slot_fill", "expect": { "status": "suspended", "suspend_reason": "approval_pending", "current_node": "gate" } },
+        { "do": "reject", "actor": "finance_manager", "reason": "发票抬头不符，退回重传", "expect": { "status": "failed" } },
+        { "do": "snapshot", "what": "events", "name": "pre-rerun" },
+        { "do": "snapshot", "what": "journal", "name": "pre-rerun" },
+        { "do": "run", "expect": { "status": "failed" } }
+      ],
+      "assertions": [
+        { "check": "status", "expect": "failed" },
+        { "check": "suspend_reason", "expect": "" },
+        { "check": "event_order", "expect": [
+          "instance_started",
+          "bot_step_dispatched@intake",
+          "bot_step_result@intake",
+          "bot_step_dispatched@draft",
+          "bot_step_result@draft",
+          "slot_filled@form",
+          "approval_requested@gate",
+          "approval_decided@gate",
+          "node_failed@gate"
+        ] },
+        { "check": "events_seq_strictly_increasing", "expect": true },
+        { "check": "event_payload", "expect": { "type": "approval_decided", "node": "gate", "decision": "rejected", "actor_id": "u-mgr-fin", "reason_contains": "发票抬头不符" } },
+        { "check": "journal", "expect": {
+          "gate": { "status": "failed", "error_contains": "审批被拒绝" },
+          "submit": { "absent": true },
+          "bookkeep": { "absent": true }
+        } },
+        { "check": "tool_calls", "expect": { "tool": "test.submit", "count": 0 } },
+        { "check": "dispatched_count_by_node", "expect": { "intake": 1, "draft": 1, "bookkeep": 0 } },
+        { "check": "kernel_calls", "expect": { "bot-intake": 1, "bot-reimburse": 1, "bot-bookkeep": 0 } },
+        { "check": "node_states", "expect": { "gate": "failed", "submit": "pending", "bookkeep": "pending" } },
+        { "check": "snapshot_equal", "snapshot": "pre-rerun", "what": "events" },
+        { "check": "snapshot_equal", "snapshot": "pre-rerun", "what": "journal" },
+        { "check": "bot_result_events", "expect": { "node": "bookkeep", "count": 0 } }
+      ]
+    }
+  ]
+}

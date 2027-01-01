@@ -1,0 +1,221 @@
+{
+  "id": "wf-eval-03-amount-consistency",
+  "title": "金额一致性（P2）：上游提取合计 == 表单确定性计算合计 == 下游收到合计，金额跨 bot 不被任何 LLM 步骤改写",
+  "workflow": "expense-3hop",
+  "mode": "queue",
+  "locked_behavior": "三处金额相等（上游 raw-fact 提取合计 == transform(Decimal) 合计 == 下游 bot 收到的合计），且由 harness 用 Decimal 重算槽位求和复核；下游 bot 回复中注入被篡改的金额探针（999.99），断言它不出现在任何引擎侧确定性状态（journal 确定性节点产物/工具参数/派发证据）——LLM 输出只落 bot 自己的 answer 字段，绝不回流金额路径。两个变体：真实金额 365.40 + Decimal 精度探针 0.10+0.20（浮点漂移会被字符串相等断言抓住）。",
+  "dsl_patch": {},
+  "variants": [
+    {
+      "label": "realistic-365.40",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；项目：杭州出差住宿费 123.10 元、餐费 242.30 元；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-1201\", \"total\": \"365.40\", \"reason\": \"差旅-杭州出差\", \"date\": \"2026-12-30\"}",
+        "reimburse-core": "报销单草稿：发票 INV-2026-1201，合计 365.40 元。",
+        "bookkeeper-archive": "已记账：金额按 999.99 元入账（LLM 输出被篡改的探针，不得回流引擎侧）。"
+      },
+      "tool_responses": {
+        "test.submit": "回执:EXP-2026-0888 已入账"
+      },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "123.10",
+          "amount_meals": "242.30",
+          "reason": "差旅-杭州出差",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        {
+          "do": "start",
+          "user": "requester",
+          "expect": {
+            "status": "running"
+          }
+        },
+        {
+          "do": "drain",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "form_slot_pending"
+          }
+        },
+        {
+          "do": "slot_fill",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "approval_pending"
+          }
+        },
+        {
+          "do": "approve",
+          "actor": "finance_manager",
+          "reason": "金额核对一致",
+          "expect": {
+            "status": "completed"
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "check": "status",
+          "expect": "completed"
+        },
+        {
+          "check": "amount_triangle",
+          "expect": {
+            "total": "365.40",
+            "upstream_kernel_bot": "expense-intake",
+            "downstream_bot": "bookkeeper-archive",
+            "slots": {
+              "amount_lodging": "123.10",
+              "amount_meals": "242.30"
+            }
+          }
+        },
+        {
+          "check": "journal",
+          "expect": {
+            "total": {
+              "status": "done",
+              "output": "365.40"
+            }
+          }
+        },
+        {
+          "check": "dispatch_evidence_raw_fact",
+          "expect": [
+            {
+              "hop": "bookkeep",
+              "path": "evidence.slots.amount_lodging",
+              "equals": "123.10"
+            },
+            {
+              "hop": "bookkeep",
+              "path": "evidence.slots.amount_meals",
+              "equals": "242.30"
+            },
+            {
+              "hop": "bookkeep",
+              "path": "evidence.inputs.total",
+              "equals": "365.40"
+            }
+          ]
+        },
+        {
+          "check": "tool_calls",
+          "expect": {
+            "tool": "test.submit",
+            "count": 1,
+            "args_contains": {
+              "amount": "365.40"
+            }
+          }
+        },
+        {
+          "check": "deterministic_state_not_contains",
+          "expect": "999.99"
+        }
+      ]
+    },
+    {
+      "label": "decimal-probe-0.30",
+      "inputs": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-0000；项目：误点零食 0.10 元、误点咖啡 0.20 元；合计 0.30 元；日期 2026-12-30；事由：Decimal 精度探针。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "kernel_replies": {
+        "expense-intake": "{\"invoice_no\": \"INV-2026-0000\", \"total\": \"0.30\", \"reason\": \"Decimal 精度探针\"}",
+        "reimburse-core": "报销单草稿：合计 0.30 元（0.10 + 0.20，Decimal）。",
+        "bookkeeper-archive": "已记账：Decimal 探针报销 0.30 元；凭证 VCH-2026-0000 已归档。"
+      },
+      "tool_responses": {
+        "test.submit": "回执:EXP-2026-0000 已入账"
+      },
+      "slot_fill": {
+        "node": "form",
+        "values": {
+          "amount_lodging": "0.10",
+          "amount_meals": "0.20",
+          "reason": "Decimal 精度探针",
+          "date": "2026-12-30"
+        }
+      },
+      "steps": [
+        {
+          "do": "start",
+          "user": "requester",
+          "expect": {
+            "status": "running"
+          }
+        },
+        {
+          "do": "drain",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "form_slot_pending"
+          }
+        },
+        {
+          "do": "slot_fill",
+          "expect": {
+            "status": "suspended",
+            "suspend_reason": "approval_pending"
+          }
+        },
+        {
+          "do": "approve",
+          "actor": "finance_manager",
+          "reason": "Decimal 精度探针通过",
+          "expect": {
+            "status": "completed"
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "check": "status",
+          "expect": "completed"
+        },
+        {
+          "check": "amount_triangle",
+          "expect": {
+            "total": "0.30",
+            "upstream_kernel_bot": "expense-intake",
+            "downstream_bot": "bookkeeper-archive",
+            "slots": {
+              "amount_lodging": "0.10",
+              "amount_meals": "0.20"
+            }
+          }
+        },
+        {
+          "check": "journal",
+          "expect": {
+            "total": {
+              "status": "done",
+              "output": "0.30"
+            }
+          }
+        },
+        {
+          "check": "question_contains",
+          "expect": [
+            {
+              "bot": "bookkeeper-archive",
+              "texts": [
+                "0.30"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
