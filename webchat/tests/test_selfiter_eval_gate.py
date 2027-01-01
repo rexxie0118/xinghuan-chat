@@ -46,6 +46,13 @@ class EvalGateCheckTest(unittest.TestCase):
         )
         self.assertFalse(ok)
 
+    def test_slow_dir_counts_as_acceptance(self):
+        # 目录即规则：webchat/tests_slow/ 慢测试同样算验收场景
+        ok, reason = eval_gate_check(
+            ["webchat/tools.py", "webchat/tests_slow/test_api.py"]
+        )
+        self.assertTrue(ok, reason)
+
     def test_memory_evals_count_as_acceptance(self):
         ok, reason = eval_gate_check(
             ["webchat/skills/generated/demo/SKILL.md", "webchat/memory_evals.py"]
