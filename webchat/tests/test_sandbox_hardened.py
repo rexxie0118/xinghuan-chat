@@ -496,5 +496,200 @@ class SettingsDefaultTest(unittest.TestCase):
             self.assertEqual(Settings.from_env().sandbox, "local")
 
 
+class CodeModeHardenedTest(unittest.TestCase):
+    """消费面 1：code_mode 在 hardened 档下照常工作（回调协议同构）。"""
+
+    def _cm_settings(self, tmp: str, sandbox: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            code_mode_enabled=True,
+            code_mode_allow_tools="xh-time.now",
+            code_mode_max_callbacks=4,
+            code_mode_max_timeout=20.0,
+            allow_script_exec=True,
+            data_dir=tmp,
+            object_store="local",
+            sandbox=sandbox,
+        )
+
+    def test_gate_allows_local_hardened(self):
+        from webchat.code_mode import register_code_mode_tool
+        from webchat.tools import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = ToolRegistry({}, audit=None)
+            register_code_mode_tool(registry, self._cm_settings(tmp, "local-hardened"))
+            names = [spec.name for spec in registry.list_tools()]
+            self.assertIn("code_mode.run", names)
+
+    def test_gate_still_blocks_container(self):
+        from webchat.code_mode import register_code_mode_tool
+        from webchat.tools import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = ToolRegistry({}, audit=None)
+            register_code_mode_tool(registry, self._cm_settings(tmp, "apple-container"))
+            names = [spec.name for spec in registry.list_tools()]
+            self.assertNotIn("code_mode.run", names)
+
+    @unittest.skipUnless(_darwin_seatbelt_available(), "需要 macOS seatbelt 实测")
+    def test_run_code_mode_under_hardened(self):
+        """run_code_mode 按配置构建 runner：seatbelt 下真实执行 + 断网环境可用。"""
+        from webchat.code_mode import run_code_mode
+        from webchat.tools import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = ToolRegistry({}, audit=None)
+            result = run_code_mode(
+                registry=registry,
+                settings=self._cm_settings(tmp, "local-hardened"),
+                code="print('## RESULT')\nprint('hardened-ok')\n",
+                timeout=15.0,
+                allow_tools=("xh-time.now",),
+                max_callbacks=4,
+            )
+            self.assertTrue(result.ok, result.content)
+            self.assertIn("hardened-ok", result.content)
+            self.assertEqual(result.structured.get("exit_code"), 0)
+
+
+class HardenedPiFactoryTest(unittest.TestCase):
+    """消费面 2：selfiter pi 后端的 hardened 进程工厂。"""
+
+    def _factory(self, tmp: str, **kw) -> "object":
+        from webchat.sandbox.hardened_pi import HardenedPiProcessFactory
+
+        return HardenedPiProcessFactory(
+            workspace=Path(tmp) / "wt",
+            data_dir=Path(tmp) / "data" / "runs",
+            which=lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else f"/resolved/{name}",
+            **kw,
+        )
+
+    def test_wrap_argv_seatbelt_net_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            factory = self._factory(tmp)
+            argv = factory.wrap_argv(
+                ["pi", "--mode", "rpc", "--session-dir", "/x"],
+                str(Path(tmp) / "wt"),
+            )
+            self.assertEqual(argv[0], "/usr/bin/sandbox-exec")
+            self.assertIn("/resolved/pi", argv)
+            self.assertTrue(any("seatbelt-hardened-net.sb" in a for a in argv))  # net 档
+            self.assertTrue(any("WORKSPACE=" in a for a in argv))
+            self.assertTrue(any("DATASPACE=" in a for a in argv))
+            self.assertTrue(any("TMPSPACE=" in a for a in argv))
+
+    def test_wrap_argv_bwrap_keeps_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            from webchat.sandbox.hardened import _Backend
+
+            from webchat.sandbox import hardened_pi
+
+            factory = self._factory(tmp)
+            factory._which = lambda name: "/usr/bin/bwrap" if name == "bwrap" else f"/resolved/{name}"
+            with mock.patch.object(hardened_pi, "_select_backend", return_value=_Backend(key="bwrap", binary="/usr/bin/bwrap")):
+                argv = factory.wrap_argv(["pi", "--mode", "rpc"], str(Path(tmp) / "wt"))
+            self.assertEqual(argv[0], "/usr/bin/bwrap")
+            self.assertNotIn("--unshare-net", argv)  # pi 档出站放行
+            self.assertEqual(argv[-1], "rpc")
+
+    def test_no_backend_raises_piprocess_error(self):
+        """P1 fail-closed：无后端时拒绝启动 pi（上层回退 mini），不裸跑。"""
+        from webchat.pi_agent import PiProcessError
+        from webchat.sandbox.hardened_pi import HardenedPiProcessFactory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            factory = HardenedPiProcessFactory(
+                workspace=Path(tmp) / "wt",
+                data_dir=Path(tmp) / "data" / "runs",
+                which=lambda _: None,
+            )
+            # darwin 上 _select_backend 还会看平台；这里连二进制都没有 → None
+            with self.assertRaises(PiProcessError) as ctx:
+                factory.wrap_argv(["pi"], str(Path(tmp) / "wt"))
+            self.assertIn("WEBCHAT_PI_SANDBOX_HARDENED", str(ctx.exception))
+
+    def test_call_wraps_argv_into_popen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            import io
+
+            captured: dict = {}
+
+            def fake_popen(argv, **kwargs):
+                captured["argv"] = argv
+                captured["kwargs"] = kwargs
+                return SimpleNamespace(
+                    stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(),
+                    poll=lambda: None, kill=lambda: None, terminate=lambda: None,
+                    wait=lambda timeout=None: 0,
+                )
+
+            factory = self._factory(tmp, popen_factory=fake_popen)
+            proc = factory(["pi", "--mode", "rpc"], str(Path(tmp) / "wt"), {"PATH": "/usr/bin"})
+            self.assertEqual(captured["argv"][0], "/usr/bin/sandbox-exec")
+            self.assertEqual(captured["kwargs"]["cwd"], str(Path(tmp) / "wt"))
+            self.assertTrue(hasattr(proc, "write_line"))  # PopenPiProcess 协议面
+            proc.close(force=True)
+
+
+class SelfiterWiringTest(unittest.TestCase):
+    """PiImplementerBackend._client 按开关接线 hardened 工厂。"""
+
+    def _backend(self, tmp: str, *, hardened: bool):
+        from webchat.selfiter import PiImplementerBackend
+
+        settings = SimpleNamespace(
+            pi_sandbox_hardened=hardened,
+            data_dir=Path(tmp),
+        )
+        return PiImplementerBackend(settings)
+
+    def _config(self, tmp: str):
+        from webchat.pi_agent import PiAgentConfig
+
+        return PiAgentConfig(cwd=str(Path(tmp) / "wt"))
+
+    def test_hardened_default_on(self):
+        from webchat.sandbox.hardened_pi import HardenedPiProcessFactory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = self._backend(tmp, hardened=True)
+            client = backend._client(self._config(tmp))
+            self.assertIsNotNone(client._factory)
+            self.assertIsInstance(client._factory, HardenedPiProcessFactory)
+            self.assertEqual(client._factory._workspace, str((Path(tmp) / "wt").resolve()))
+
+    def test_kill_switch_off_uses_default_factory(self):
+        from webchat.pi_agent import PiRpcClient
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = self._backend(tmp, hardened=False)
+            client = backend._client(self._config(tmp))
+            self.assertIs(client._factory, PiRpcClient._default_factory)
+
+    def test_external_client_factory_priority_unchanged(self):
+        """外部注入的 client_factory 优先级不变（既有测试基建不破）。"""
+        sentinel = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            from webchat.selfiter import PiImplementerBackend
+
+            backend = PiImplementerBackend(
+                SimpleNamespace(pi_sandbox_hardened=True, data_dir=Path(tmp)),
+                client_factory=lambda config: sentinel,
+            )
+            self.assertIs(backend._client(self._config(tmp)), sentinel)
+
+    def test_env_flag_default_true(self):
+        import os
+
+        from webchat.config import Settings
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WEBCHAT_PI_SANDBOX_HARDENED", None)
+            self.assertTrue(Settings.from_env().pi_sandbox_hardened)
+        with mock.patch.dict(os.environ, {"WEBCHAT_PI_SANDBOX_HARDENED": "0"}):
+            self.assertFalse(Settings.from_env().pi_sandbox_hardened)
+
+
 if __name__ == "__main__":
     unittest.main()

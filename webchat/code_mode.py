@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .sandbox import CALLBACK_MARKER, CodeModeSpec, RunRequest
-from .sandbox.local import LocalSubprocessRunner
+from .sandbox import CALLBACK_MARKER, CodeModeSpec, RunRequest, build_sandbox_runner
+from .tools import ToolRegistry, ToolResult
 from .tools import ToolRegistry, ToolResult
 
 #: stdout 尾部结果段的分隔标记；其后内容作为返回给模型的聚合结果。
@@ -278,7 +278,9 @@ def run_code_mode(
 ) -> ToolResult:
     """执行一次 Code Mode 运行并组装返回给模型的聚合结果。"""
     started = time.perf_counter()
-    runner = LocalSubprocessRunner(settings)
+    # 按配置的沙箱档构建 runner（local / local-hardened 均支持回调协议）；
+    # gate 已保证非这两档时工具不注册，不会把回调代码落到不支持的后端。
+    runner = build_sandbox_runner(settings)
     run_id = run_id or f"cm_{uuid4().hex[:12]}"
     code = str(code or "")
     timeout = _clamp_timeout(timeout, float(getattr(settings, "code_mode_max_timeout", MAX_TIMEOUT_SECONDS) or MAX_TIMEOUT_SECONDS))
@@ -396,13 +398,14 @@ def run_code_mode(
 def register_code_mode_tool(registry: ToolRegistry, settings: Any) -> None:
     """把 ``code_mode.run`` 注册进 ToolRegistry（gate 关闭时不注册，工具不可见）。
 
-    P1：回调仅 LocalSubprocessRunner 支持；当 ``settings.sandbox`` 不是
-    local 时即使 gate 打开也不注册（避免代码悄悄落到更弱的执行后端）。
+    P1：回调仅 local 系 runner 支持（LocalSubprocessRunner 及其沙箱子类
+    LocalHardenedRunner）；当 ``settings.sandbox`` 不是 local 系时即使 gate
+    打开也不注册（避免代码悄悄落到不支持回调的执行后端）。
     """
     if not bool(getattr(settings, "code_mode_enabled", False)):
         return
     sandbox_name = str(getattr(settings, "sandbox", "local") or "local").strip().lower()
-    if sandbox_name and sandbox_name not in {"local", "local-subprocess"}:
+    if sandbox_name and sandbox_name not in {"local", "local-subprocess", "local-hardened"}:
         import logging
 
         logging.getLogger("webchat.code_mode").warning(

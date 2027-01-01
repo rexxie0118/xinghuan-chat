@@ -853,6 +853,20 @@ class PiImplementerBackend:
             return self._external_client_factory(config)
         from .pi_agent import PiRpcClient
 
+        # P1 默认开：pi 子进程包 OS 原语沙箱（net 档：worktree + 临时目录 +
+        # data_dir/runs 可写，出站放行，其余只读 + 凭据拒读）。后端不可用时
+        # 工厂 fail-closed 抛 PiProcessError，走既有 pi→mini 可用性回退。
+        # 一键回退：WEBCHAT_PI_SANDBOX_HARDENED=0。
+        from .sandbox.hardened_pi import hardened_pi_enabled
+
+        if hardened_pi_enabled(self._settings()):
+            from .sandbox.hardened_pi import HardenedPiProcessFactory
+
+            factory = HardenedPiProcessFactory(
+                workspace=config.cwd,
+                data_dir=Path(getattr(self._settings(), "data_dir", "")).expanduser() / "runs",
+            )
+            return PiRpcClient(config, process_factory=factory)
         return PiRpcClient(config)
 
     def _skills_section(self, settings, worktree: Path | None = None) -> str:

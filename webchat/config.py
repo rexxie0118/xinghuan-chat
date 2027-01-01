@@ -152,6 +152,9 @@ class Settings:
     pi_agent_restart_attempts: int = 3
     pi_agent_restart_backoff_seconds: float = 0.5
     pi_agent_tools: str = "read,edit,write,bash"
+    # selfiter pi 后端默认包 OS 原语沙箱（hardened net 档）；
+    # WEBCHAT_PI_SANDBOX_HARDENED=0 一键回退（fail-closed 时也走 pi→mini 回退）。
+    pi_sandbox_hardened: bool = True
     pi_agent_extensions: str = "1"
     pi_agent_quota_window_seconds: int = 86400
     pi_agent_max_total_tokens_per_window: int = 500000
@@ -337,6 +340,7 @@ class Settings:
                 0.0, float(os.getenv("WEBCHAT_PI_AGENT_RESTART_BACKOFF_SECONDS", "0.5"))
             ),
             pi_agent_tools=(os.getenv("WEBCHAT_PI_AGENT_TOOLS") or "read,edit,write,bash").strip(),
+            pi_sandbox_hardened=_env_bool("WEBCHAT_PI_SANDBOX_HARDENED", True),
             pi_agent_extensions=(os.getenv("WEBCHAT_PI_EXTENSIONS") or "1").strip(),
             pi_agent_quota_window_seconds=max(
                 60, int(os.getenv("WEBCHAT_PI_AGENT_QUOTA_WINDOW_SECONDS", "86400"))
