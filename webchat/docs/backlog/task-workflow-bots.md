@@ -177,7 +177,11 @@ append-only 审计（events 是只追加真相层，P5），且进程可死、�
 2. **委托 / 咨询（受限）**：运行中 bot 遇到外部专长需求 → 调 handoff 工具 →
    目标 bot 以一次性任务执行 → 结果回填为一跳 artifact。**数据契约 = handoff_brief**
    （形状复用 webchat/pi_handoff.py 的 build_handoff_brief：任务 + 轨迹摘要 + 剩余预算），
-   **客户端形状 = ExternalAgentClient**（webchat/external_agent.py 的 run/tools 循环）。
+
+   **证据传递要求（Agent Orchestration Bench 实证，见 §7.3）**：bot_step 与委托的载荷
+   必须携带**原始事实载体**（源文摘录 / journal 产物 / 文件引用），handoff_brief 只做
+   ≤15 行的事实增量索引，不做有损总结——书面摘要实测丢失 53–61% 独占事实，
+   raw-fact 直传把准确率 85–86% 提到 97%。   **客户端形状 = ExternalAgentClient**（webchat/external_agent.py 的 run/tools 循环）。
    **一跳为限**：被委托 bot 不得再转发（防预算传染与责任链模糊）。
 3. **自由群聊（明确缓做，P8）**：N 个 bot 自由对话的 token 与责任不可控——
    P8 拒绝默认开启；等实例预算计量与 provenance 稳定后再评估。
@@ -257,6 +261,7 @@ append-only 审计（events 是只追加真相层，P5），且进程可死、�
 | **OpenAI Agents SDK**（openai/openai-agents-python） | 31,717★ · v0.30.0 · 2026-12-24 | handoff = 一等原语：agent 把控制权整体交给另一 agent（以工具调用形式） | handoff 的控制权移交语义——我们的委托拓扑是受限版：只移交任务 + handoff_brief，不移交会话（一跳为限） |
 | **LangGraph**（langchain-ai/langgraph） | 47,070★ · 主仓 2026-12-31 仍活跃 push（release 按子包发：checkpointpostgres 3.3.1 · 2026-12-29） | 图状态机 + checkpointer + interrupt 的 agent 编排库 | §7.2 四个偷点的出处；反面教材=§7.1 的不引入理由 |
 
+| **Agent Orchestration Bench**（mirasim-ai/agent-orchestration-bench） | **1★** · 建仓 2026-12-31 · MIT+CC BY（流行度极低，但方法论可审计：cleanroom 全工具调用审计 6,911 次 0 违规；单臂 n=1 如实声明） | 四轮消融实证「外部多 agent 编排对 coding agent 的净增益」：小任务 4-agent 协作成本 4.4–7.7× 仅 +2–5pp；manager 书面摘要丢失 53–61% 独占事实；大 build 的 +20pp 里任务板本身无清晰净增益（~30% 来自短上下文切片、~56% 来自并行+收尾 QA） | **三条设计修正**：① bot_step 数据契约必须传**原始事实/摘录**而非仅摘要（raw-fact 粘贴把 85%→97%）；② 增加收尾 QA 节点模式；③ 任务板/自由讨论类编排优先级进一步降低（P8） |
 拉取异常与处置（如实记录，无编造）：
 
 - `temporalio/temporal-python` 404——实际仓库名为 `temporalio/sdk-python`，已换用；
