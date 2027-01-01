@@ -1,8 +1,11 @@
-"""Local development runner.
+"""Local development runner (DEV-ONLY).
 
-This is the current demo implementation: a time-boxed subprocess in a temporary
-directory. It is *not* a security boundary. It exists behind ``SandboxRunner`` so
-production can swap in Docker/Kubernetes without changing Agent orchestration.
+This is the legacy dev implementation: a time-boxed subprocess in a temporary
+directory. It is *not* a security boundary. Since ``LocalHardenedRunner``
+(webchat/sandbox/hardened.py) landed, this runner is dev-only and must be
+selected explicitly via ``WEBCHAT_SANDBOX=local``; the shipped default is
+``local-hardened``. It exists behind ``SandboxRunner`` so production can swap
+in Docker/Kubernetes without changing Agent orchestration.
 """
 
 from __future__ import annotations
@@ -56,11 +59,35 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 
 
 class LocalSubprocessRunner:
+    """DEV-ONLY runner（无沙箱）。
+
+    自 LocalHardenedRunner（``webchat/sandbox/hardened.py``）落地起，本 runner
+    降级为显式 dev-only：仅限本机开发用 ``WEBCHAT_SANDBOX=local`` 显式开启，
+    非 dev 场景不再默认（默认已是 ``local-hardened``）。它对子进程没有
+    文件系统/网络边界（只有 rlimit），不是安全边界。
+    """
+
     name = "local"
 
     def __init__(self, settings: Any) -> None:
         self.settings = settings
         self.artifacts = build_artifact_store(settings)
+
+    def _runtime_command(self, request: RunRequest, input_dir: Path) -> "list[str] | RunResult":
+        """运行时命令行（沙箱 runner 在此挂钩把命令包进 OS 原语）。"""
+        if request.runtime == "python":
+            return [sys.executable, "-I", "-B", request.entrypoint, request.question[:4000]]
+        if request.runtime == "bash":
+            return ["/bin/bash", "--noprofile", "--norc", request.entrypoint, request.question[:4000]]
+        node = shutil.which("node")
+        if not node:
+            return RunResult(
+                ran=False,
+                reason="当前环境没有 node",
+                runner=self.name,
+                run_id=request.run_id,
+            )
+        return [node, "--no-warnings", request.entrypoint, request.question[:4000]]
 
     def run(self, request: RunRequest) -> RunResult:
         if not request.entrypoint:
@@ -115,20 +142,10 @@ class LocalSubprocessRunner:
                     run_id=request.run_id,
                 )
 
-            if request.runtime == "python":
-                command = [sys.executable, "-I", "-B", request.entrypoint, request.question[:4000]]
-            elif request.runtime == "bash":
-                command = ["/bin/bash", "--noprofile", "--norc", request.entrypoint, request.question[:4000]]
-            else:
-                node = shutil.which("node")
-                if not node:
-                    return RunResult(
-                        ran=False,
-                        reason="当前环境没有 node",
-                        runner=self.name,
-                        run_id=request.run_id,
-                    )
-                command = [node, "--no-warnings", request.entrypoint, request.question[:4000]]
+            built = self._runtime_command(request, input_dir)
+            if isinstance(built, RunResult):
+                return built
+            command = built
 
             payload = json.dumps(
                 {
