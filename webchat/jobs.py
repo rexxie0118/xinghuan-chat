@@ -57,7 +57,15 @@ class JobQueue:
     def complete(self, job: Job, result: dict[str, Any]) -> None:
         raise NotImplementedError
 
-    def fail(self, job: Job, error: str) -> None:
+    def fail(
+        self, job: Job, error: str, *, retryable: bool = True
+    ) -> None:
+        """Record a failure.
+
+        ``retryable=False`` marks a permanent error (validation, missing
+        permissions): the job goes straight to the dead-letter list because
+        a retry would fail the same way.
+        """
         raise NotImplementedError
 
     def get(self, job_id: str) -> Job | None:
@@ -105,7 +113,8 @@ class InMemoryJobQueue(JobQueue):
         job.updated_at = time.time()
         self._processing.discard(job.id)
 
-    def fail(self, job: Job, error: str) -> None:
+    def fail(self, job: Job, error: str, *, retryable: bool = True) -> None:
+        # The in-memory queue has no retry loop: every failure is terminal.
         job.status = "failed"
         job.error = error[:1000]
         job.updated_at = time.time()
@@ -255,13 +264,15 @@ class RedisJobQueue(JobQueue):
         )
         self.redis.lrem(self.processing, 1, job.id)
 
-    def fail(self, job: Job, error: str) -> None:
+    def fail(
+        self, job: Job, error: str, *, retryable: bool = True
+    ) -> None:
         raw = self.redis.hgetall(self._key(job.id))
         attempts = int(job.attempts or raw.get("attempts") or 1)
         max_retries = int(job.max_retries or raw.get("max_retries") or 3)
         now = time.time()
         self.redis.lrem(self.processing, 1, job.id)
-        if attempts <= max_retries:
+        if retryable and attempts <= max_retries:
             status = "queued"
             self.redis.lpush(self.ready, job.id)
         else:

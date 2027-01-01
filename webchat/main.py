@@ -1444,8 +1444,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="消息不能为空")
         # Backpressure: the queue must not grow unboundedly when every worker
         # is busy; fail fast with 429 like the in-process gate does.
-        metrics = job_queue.metrics()
-        if int(metrics.get("ready", 0)) > settings.max_queue:
+        ready = 0
+        try:
+            ready = int(job_queue.metrics().get("ready", 0))
+        except Exception:  # noqa: BLE001
+            # Fail-open on purpose: backpressure is only a soft guard, and
+            # availability outranks overload protection here. The hard limit
+            # is the workers' consumption rate, so a missing or broken metrics
+            # call must not turn into a chat outage.
+            LOG.warning(
+                "queue metrics unavailable; enqueue backpressure skipped",
+                exc_info=True,
+            )
+        if ready > settings.max_queue:
             raise HTTPException(
                 status_code=429,
                 detail="队列已满，请稍后重试",

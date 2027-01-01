@@ -80,25 +80,25 @@ class Worker:
         try:
             user_row = repo.get_user(db, job.user_id)
             if user_row is None:
-                self.queue.fail(job, "用户不存在")
+                self.queue.fail(job, "用户不存在", retryable=False)
                 return
             user = repo.user_public(user_row)
             conversation = repo.get_conversation(
                 db, conversation_id=job.conversation_id, user_id=job.user_id
             )
             if conversation is None:
-                self.queue.fail(job, "会话不存在")
+                self.queue.fail(job, "会话不存在", retryable=False)
                 return
             kb = self._kb_for(user, conversation)
             if kb is None:
-                self.queue.fail(job, "没有知识库访问权限")
+                self.queue.fail(job, "没有知识库访问权限", retryable=False)
                 return
             imported_agent = None
             agent_id = str(job.payload.get("agent_id") or "")
             if agent_id:
                 imported_agent = get_agent(db, agent_id, user)
                 if imported_agent is None:
-                    self.queue.fail(job, "Agent 不存在")
+                    self.queue.fail(job, "Agent 不存在", retryable=False)
                     return
             mode = str(job.payload.get("mode") or "agent")
             bot_persona = ""
@@ -114,10 +114,10 @@ class Worker:
                 if bot_row is None or not any(
                     item["id"] == bot_id for item in visible
                 ):
-                    self.queue.fail(job, "bot 不存在或不属于你")
+                    self.queue.fail(job, "bot 不存在或不属于你", retryable=False)
                     return
                 if bot_row.get("status") != "active":
-                    self.queue.fail(job, "bot 尚未被批准，暂不可用")
+                    self.queue.fail(job, "bot 尚未被批准，暂不可用", retryable=False)
                     return
                 bot_persona = str(bot_row.get("persona") or "")
                 body = skill_body(bot_row.get("skill_md") or "")
@@ -132,8 +132,10 @@ class Worker:
                             script_content = self.scripts.read(
                                 user, str(bot_row["script_path"])
                             )
-                        except ScriptError as exc:
-                            self.queue.fail(job, f"脚本不可用：{exc}")
+                        except (ScriptError, OSError) as exc:
+                            # OSError: the approved script file is gone from
+                            # disk. Permanent, like a rejected path.
+                            self.queue.fail(job, f"脚本不可用：{exc}", retryable=False)
                             return
                         script_name = Path(str(bot_row["script_path"])).name
                         imported_agent = ImportedAgent(
@@ -157,14 +159,21 @@ class Worker:
             )
             question = str(job.payload.get("content") or "").strip()
             if not question:
-                self.queue.fail(job, "消息为空")
+                self.queue.fail(job, "消息为空", retryable=False)
                 return
 
             resume = self.checkpoints.load(job.id)
             if resume is not None and str(resume.get("phase")) == PHASE_FINAL:
                 # The run finished before the worker died; only the message
                 # write / queue-complete is missing. Never re-run the agent.
-                self._complete_from_checkpoint(db, job, dict(resume.get("state") or {}))
+                self._complete_from_checkpoint(
+                    db,
+                    job,
+                    dict(resume.get("state") or {}),
+                    kb=kb,
+                    bot_row=bot_row,
+                    question=question,
+                )
                 return
 
             def checkpoint_cb(phase: str, state: dict) -> None:
@@ -220,12 +229,6 @@ class Worker:
                 state=result_to_state(result),
             )
             message = self._write_assistant_message(db, job, result)
-            if bot_row is not None:
-                # Keep bot 现场 in sync for queued turns too (best-effort,
-                # never raises; skipped for mock providers).
-                refresh_bot_state(
-                    self.bots, kb, bot_row, question=question, answer=result.answer
-                )
             self.queue.complete(
                 job,
                 {
@@ -235,6 +238,13 @@ class Worker:
                 },
             )
             self.checkpoints.clear(job.id)
+            if bot_row is not None:
+                # Keep bot 现场 in sync for queued turns too (best-effort,
+                # never raises; skipped for mock providers). Runs after
+                # complete so the LLM call does not delay job completion; a
+                # crash here only loses one refresh, which the next turn
+                # rebuilds.
+                self._refresh_bot_state(kb, bot_row, question, result.answer)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("job failed: %s", job.id)
             self.queue.fail(job, f"{type(exc).__name__}: {exc}")
@@ -271,7 +281,20 @@ class Worker:
                     return existing
             raise
 
-    def _complete_from_checkpoint(self, db, job, state: dict) -> None:
+    def _refresh_bot_state(self, kb, bot_row: dict[str, Any], question: str, answer: str) -> None:
+        # Best-effort by contract: refresh_bot_state swallows its own errors.
+        refresh_bot_state(self.bots, kb, bot_row, question=question, answer=answer)
+
+    def _complete_from_checkpoint(
+        self,
+        db,
+        job,
+        state: dict,
+        *,
+        kb=None,
+        bot_row: dict[str, Any] | None = None,
+        question: str = "",
+    ) -> None:
         result = result_from_state(state)
         meta = result.message_meta()
         execution = (meta or {}).get("execution") or {}
@@ -295,6 +318,10 @@ class Worker:
         )
         self.checkpoints.clear(job.id)
         LOG.info("job %s resumed from final checkpoint", job.id)
+        if bot_row is not None:
+            # The crashed attempt never got to refresh the bot 现场; do it
+            # now, after complete, same as the normal path.
+            self._refresh_bot_state(kb, bot_row, question, result.answer)
 
 
 def main() -> int:
