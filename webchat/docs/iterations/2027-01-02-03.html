@@ -1,0 +1,100 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2027-01-02-03</div>
+    <h1>工作流 bot 业务化批次：bot_step 接平台队列 · 审批 UI · 多 bot 接力 · per-bot 记账</h1>
+    <p class="lede">
+      流水线直达协议第二跑，对齐 task-workflow-bots.md 的业务化范围四项：
+      ① bot_step 节点接平台 worker 队列（证据传递按 8e5f859——输入/输出证据入 journal，
+      raw-fact 直传不做有损总结）；② 审批卡点接 UI（前端可见可操作，批准/驳回写回
+      实例 journal，审批态变更触发恢复）；③ 多 bot 协作接力（persona/记忆归属不串）
+      + 对话自定义入口（从对话发起实例）；④ P8 实例级成本字段（per-agent usage 记账，
+      by_bot/by_node 分账）。顺带收口阶段一遗留「PG 唯一索引冲突整事务回滚未实测」。
+      dark launch 开关语义不变：双门禁默认关，前端入口由 /api/meta workflow.enabled 镜像显隐。
+    </p>
+    <div class="meta-row">
+      <span>状态：已实现（gate 默认关，dark launch）</span>
+      <span>测试：test_workflow 35 + wiring 31 全绿；slow API 新增审批端到端</span>
+      <span>架构：2027-01-02-workflow-bot-biz.svg（新数据流）</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>① bot_step 平台队列二段式（17ff87b）</strong>：有队列接线时 handler 派发
+        <code>bot_step_dispatched</code> 事件（原始事实载体：上游 journal 产物原样 + 渲染后
+        question + bot 身份/scope 快照）→ 实例挂起 <code>bot_wait</code> → 引擎队列派发 seam
+        （<code>bot_step_dispatcher</code>，web/worker 同参注入）投 <code>workflow_bot_step</code>
+        任务 → worker <code>execute_bot_step</code> 凭事件取证执行（同 input_hash 的
+        <code>bot_step_result</code> 事件去重，重投递不重复调 bot；拒绝无派发事件盲执行；
+        终态实例晚到任务直接完成不烧 token）→ 结果事件回填真相层 → 翻回 running →
+        重入队 workflow_run 续跑；run() 对挂起 bot_wait 实例重派发（任务丢失死锁兜底）；
+        无队列部署回退内联同步执行（语义一致，既有测试零破坏）。</li>
+      <li><strong>② 审批卡点接 UI（1bb3216）</strong>：引擎 <code>pending_approvals(user)</code>
+        列挂起在 approval_pending 的卡点（可见性=发起人/admin；can_approve 按
+        approval_requested 事件快照的 scope 分级判定，无权限展示不可操作）；
+        <code>GET /api/workflows/approvals</code>（dark launch 同门禁）；前端用户菜单
+        「工作流审批」（待办角标）逐卡点批准/驳回——写回复用既有 resume 接口：
+        approval_decided 事件落 journal（append-only）→ 状态翻回 running → 入队恢复
+        （服务端二次权限校验，actor 恒取登录用户，权限面不放开）。</li>
+      <li><strong>③ 多 bot 接力 + 对话入口（0bd8386）</strong>：一个实例多个 bot_step 按流程
+        接力——每步以自己的 persona/bot_id/快照 scope 执行；下游 bot 的 prompt 内嵌上游
+        产物原文（raw-fact 直传）；provenance 各归各 bot；队列形态依赖序逐跳派发；
+        stateful fake 钉住「工作流步骤零触达 bot 跨会话现场」（记忆归属清晰）。
+        对话自定义入口随 ② 落地：用户菜单「运行工作流」从当前对话发起实例，
+        进度回帖到会话（slow API 已断言）。</li>
+      <li><strong>④ P8 实例级成本字段（17ff87b）</strong>：借用 per-agent usage 记账设计
+        （评审借用清单 #4），usage_json 扩展 <code>by_node</code> / <code>by_bot</code> 分账 +
+        逐笔流水带 bot_id；实例摘要补 budget 字段；预算耗尽挂起/追加语义不变。</li>
+      <li><strong>顺带：PG 唯一索引冲突回滚实测（415b587）</strong>：PG 行为代理连接实测
+        _append_event / _append_definition_event 两条流——abort 后先 rollback 再重试，
+        事件真实落库 seq 递增（阶段一遗留项收口）。</li>
+      <li><strong>架构交付物</strong>：<code>architecture/2027-01-02-workflow-bot-biz.svg</code>
+        （bot_step 平台队列闭环 + 审批 UI 闭环 + 记账 + 证据纪律）+
+        current-architecture.html 工作流段落更新 + 本记录。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <ul>
+      <li>新增测试 12 例：队列派发/证据/幂等收集、任务丢失重派发、盲执行与终态拒绝、
+        worker 端到端（派发→消费→续跑→完成 + 重投递去重 + 校验失败死信）、
+        pending_approvals 可见性/权限/驳回消失、多 bot 接力（内联 + 队列依赖序）、
+        PG 回滚实测 ×2、slow API 审批端到端（发起人可见不可批→越权 400→admin 批准→
+        journal 事件+恢复→完成→列表清空）。</li>
+      <li>回归：test_workflow 35 + test_workflow_wiring 31 全绿；
+        tests_slow/test_workflow_api 4 例全绿；secret scan 0。</li>
+      <li>evals：本批次不触检索面（workflow 域新增，零检索层改动），与阶段一接线同机对照结论沿用；
+        评审如需可在同机复跑对照。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>未做 / 风险</h2>
+    <ul>
+      <li>会话内 pi 插件层（workflow_tools.ts 四工具）、委托 handoff（handoff_brief +
+        ExternalAgentClient 一跳为限）、subgraph 组合、eval 场景机械门禁全量接入——属阶段三/后续批次；</li>
+      <li>bot 任务崩溃窗口（bot 已调、事件未写）由任务重试重跑——LLM token 可能双烧一次
+        （journal 规则 4：LLM 调用无需确定性），无重复业务副作用；</li>
+      <li>多 worker 部署前的 DB 级实例租约仍是待办（同实例跨进程互斥依赖队列串行 +
+        实例锁 + DB 唯一约束兜底）；</li>
+      <li>审批弹窗仅覆盖 approval_pending 卡点；form_slot 补槽位的对话内交互（回帖指令解析）未做。</li>
+    </ul>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>会话内 pi 插件层：workflow.draft_create / draft_update / dry_run / status（对话自定义编译回路）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>委托拓扑：handoff_brief 契约 + ExternalAgentClient 形状，一跳为限</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>subgraph 组合（编译期展开 + 环检测复检）+ eval 场景门禁全量接入</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>阶段二报销域：form_slot 附件管线 + 多道审批路由 + Decimal 金额断言</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>pilot 工作流真跑验证审批 UI 与回帖体验</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">依据：<code>webchat/docs/backlog/task-workflow-bots.md</code> 阶段二～三。</p>
+  </section>
+</article>

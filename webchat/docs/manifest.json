@@ -3,6 +3,16 @@
   "updated_at": "2027-01-02",
   "iterations": [
     {
+      "id": "2027-01-02-03",
+      "title": "工作流 bot 业务化批次：bot_step 接平台队列 · 审批 UI · 多 bot 接力 · per-bot 记账",
+      "date": "2027-01-02",
+      "summary": "流水线直达第二跑四项落地：bot_step 二段式接平台 worker 队列（bot_step_dispatched 携带原始事实证据、workflow_bot_step 任务幂等执行、结果事件回填真相层、bot_wait 挂起/重派发兑底）；审批卡点接 UI（pending_approvals 列表 + 前端批准/驳回写回 journal 并触发恢复）；多 bot 接力（persona/记忆归属不串、raw-fact 直传、依赖序逐跳）+ 从对话发起实例入口；P8 usage by_bot/by_node 分账。顺带实测 PG 唯一索引冲突回滚。新增测试 12 例，workflow 域 66 例全绿；零检索层改动。",
+      "record": "iterations/2027-01-02-03.html",
+      "diagrams": [
+        "architecture/2027-01-02-workflow-bot-biz.svg"
+      ]
+    },
+    {
       "id": "2027-01-02-02",
       "title": "工作流阶段一接线：API + worker 队列进主流程（dark launch）",
       "date": "2027-01-02",
@@ -1291,6 +1301,13 @@
       "date": "2027-01-02",
       "src": "architecture/2027-01-02-workflow-wiring.svg",
       "note": "引擎进主流程：API /api/workflows* + worker workflow_run 消费（dark launch 默认关）；白名单随审批冻结、实例级输入哈希幂等键 + 写前哨兵、事件 seq 唯一索引；新增 API→队列→worker→回帖数据流。"
+    },
+    {
+      "id": "2027-01-02-workflow-bot-biz",
+      "label": "2027-01-02 · Workflow Bot 业务化批次",
+      "date": "2027-01-02",
+      "src": "architecture/2027-01-02-workflow-bot-biz.svg",
+      "note": "bot_step 二段式接平台 worker 队列（派发事件携带原始事实证据、workflow_bot_step 幂等执行、结果事件回填、bot_wait 挂起/重派发兑底）；审批 UI 闭环（approvals 列表 + 批准/驳回写回 journal）；per-bot 成本分账（usage by_bot/by_node）；多 bot 接力依赖序。"
     }
   ]
 }

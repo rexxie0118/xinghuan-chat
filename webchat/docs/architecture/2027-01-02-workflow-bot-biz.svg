@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="980" viewBox="0 0 1240 980">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6ee7a0"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 L0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">工作流 bot 业务化批次 · bot_step 接平台队列 + 审批 UI + 多 bot 接力 + per-bot 记账</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2027-01-02 · dark launch 开关不变（workflow_engine_enabled AND kb.config workflow.enabled；前端入口由 /api/meta workflow.enabled 镜像显隐）· 上游图 2027-01-02-workflow-wiring.svg 只追加不覆盖</text>
+
+  <!-- Row 1 · bot_step 平台队列闭环（新增数据流） -->
+  <g>
+    <rect x="40" y="90" width="350" height="128" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="117" fill="#e6ebf4" font-size="15" font-weight="600">bot_step handler · 二段式</text>
+    <text x="56" y="138" fill="#7c899d" font-size="10">派发：bot_step_dispatched 事件 = 原始事实载体</text>
+    <text x="56" y="156" fill="#7c899d" font-size="10">（上游 journal 产物原样 + 渲染后 question + bot 快照）</text>
+    <text x="56" y="174" fill="#7c899d" font-size="10">回收：同 input_hash 的 bot_step_result 事件 → done</text>
+    <text x="56" y="192" fill="#7c899d" font-size="10">无队列部署回退内联同步执行（语义一致）</text>
+    <text x="56" y="210" fill="#657187" font-size="10">证据传递按 8e5f859：raw-fact 直传不做有损总结</text>
+  </g>
+  <g>
+    <rect x="430" y="90" width="350" height="128" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="446" y="117" fill="#e6ebf4" font-size="15" font-weight="600">Worker · workflow_bot_step 任务</text>
+    <text x="446" y="138" fill="#7c899d" font-size="10">execute_bot_step（P9 幂等）：凭派发事件取证，拒绝盲执行</text>
+    <text x="446" y="156" fill="#7c899d" font-size="10">同 input_hash 已有结果事件 → 不重调 bot（重投递安全）</text>
+    <text x="446" y="174" fill="#7c899d" font-size="10">以 bot 自身身份/快照 scope 执行（权限不继承）</text>
+    <text x="446" y="192" fill="#7c899d" font-size="10">结果事件落真相层 → bot_wait 翻回 running</text>
+    <text x="446" y="210" fill="#657187" font-size="10">终态实例（驳回/取消）晚到任务直接完成，不烧 token</text>
+  </g>
+  <g>
+    <rect x="820" y="90" width="380" height="128" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="836" y="117" fill="#e6ebf4" font-size="15" font-weight="600">引擎队列派发 seam（bot_step_dispatcher）</text>
+    <text x="836" y="138" fill="#7c899d" font-size="10">kind ∈ {workflow_run, workflow_bot_step}，web/worker 同参注入</text>
+    <text x="836" y="156" fill="#7c899d" font-size="10">bot 步完成后自动重入队 workflow_run 续跑</text>
+    <text x="836" y="174" fill="#7c899d" font-size="10">run() 对挂起 bot_wait 实例重派发（任务丢失死锁兜底）</text>
+    <text x="836" y="192" fill="#7c899d" font-size="10">派发失败 best-effort（P4）+ 挂起超时升级兜底</text>
+    <text x="836" y="210" fill="#657187" font-size="10">多 bot 接力 = 依赖序逐跳派发（A 回收后 B 才派发）</text>
+  </g>
+
+  <!-- Row 2 · 审批 UI 闭环（新增框） -->
+  <g>
+    <rect x="40" y="248" width="350" height="112" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="56" y="275" fill="#e6ebf4" font-size="15" font-weight="600">前端 · 审批入口（static/app.js）</text>
+    <text x="56" y="296" fill="#7c899d" font-size="10">用户菜单「工作流审批」+ 待办角标（meta.workflow.enabled 显隐）</text>
+    <text x="56" y="314" fill="#7c899d" font-size="10">逐卡点批准 / 驳回按钮</text>
+    <text x="56" y="332" fill="#7c899d" font-size="10">用户菜单「运行工作流」→ 从当前对话发起实例</text>
+    <text x="56" y="350" fill="#657187" font-size="10">进度回帖呈现在会话内（selfiter 回帖模式）</text>
+  </g>
+  <g>
+    <rect x="430" y="248" width="350" height="112" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="446" y="275" fill="#e6ebf4" font-size="15" font-weight="600">GET /api/workflows/approvals</text>
+    <text x="446" y="296" fill="#7c899d" font-size="10">pending_approvals：挂起 approval_pending 的实例卡点</text>
+    <text x="446" y="314" fill="#7c899d" font-size="10">可见性 = 发起人/admin；can_approve 按事件快照 scope 分级</text>
+    <text x="446" y="332" fill="#7c899d" font-size="10">无权限卡点展示不可操作（发起人知道卡在哪）</text>
+    <text x="446" y="350" fill="#657187" font-size="10">dark launch：未启用 403</text>
+  </g>
+  <g>
+    <rect x="820" y="248" width="380" height="112" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62"/>
+    <text x="836" y="275" fill="#e6ebf4" font-size="15" font-weight="600">审批写回复用 POST resume（服务端裁决）</text>
+    <text x="836" y="296" fill="#7c899d" font-size="10">approval_decided 事件写实例 journal（append-only，P5）</text>
+    <text x="836" y="314" fill="#7c899d" font-size="10">服务端二次权限校验（actor 恒取登录用户）</text>
+    <text x="836" y="332" fill="#7c899d" font-size="10">状态翻回 running + 入队恢复（审批态变更触发恢复）</text>
+    <text x="836" y="350" fill="#657187" font-size="10">权限面不放开：复用既有 resume 接口，无新写入口</text>
+  </g>
+
+  <!-- Row 3 · per-bot 记账（P8） -->
+  <g>
+    <rect x="40" y="390" width="1160" height="76" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="56" y="416" fill="#e6ebf4" font-size="15" font-weight="600">实例级成本字段 · per-agent usage 记账（P8，借用 quintinshaw agent-usage 设计）</text>
+    <text x="56" y="437" fill="#7c899d" font-size="10">usage_json = {llm_calls, total_tokens, steps（逐笔流水带 bot_id）, by_node 按节点累计, by_bot 按 bot 累计} · 实例摘要补 budget 字段 · 多 bot 接力每 bot 单独分账</text>
+    <text x="56" y="455" fill="#657187" font-size="10">预算耗尽 → 挂起 budget_exhausted + 回帖请求追加（budget_topup 恢复，既有语义不变）</text>
+  </g>
+
+  <!-- Row 4 · 记忆归属与证据纪律 -->
+  <g>
+    <rect x="40" y="496" width="560" height="76" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="522" fill="#e6ebf4" font-size="14" font-weight="600">多 bot 记忆归属不串（测试钉住）</text>
+    <text x="56" y="543" fill="#7c899d" font-size="10">bot_step 以该 bot 自身 persona/bot_id 执行；工作流步骤零触达</text>
+    <text x="56" y="561" fill="#7c899d" font-size="10">bot 跨会话现场（state 只在聊天路径刷新）；provenance 各归各 bot</text>
+  </g>
+  <g>
+    <rect x="640" y="496" width="560" height="76" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62"/>
+    <text x="656" y="522" fill="#e6ebf4" font-size="14" font-weight="600">顺带收口 · PG 唯一索引冲突回滚实测（阶段一遗留）</text>
+    <text x="656" y="543" fill="#7c899d" font-size="10">PG 行为代理连接实测 _append_event / _append_definition_event：</text>
+    <text x="656" y="561" fill="#7c899d" font-size="10">abort 后先 rollback 再重试，事件真实落库 seq 递增</text>
+  </g>
+
+  <!-- Row 5 · 存储（副标题变化） -->
+  <g>
+    <rect x="40" y="602" width="560" height="76" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="628" fill="#e6ebf4" font-size="14" font-weight="600">workflow_events（append-only 真相层）</text>
+    <text x="56" y="649" fill="#7c899d" font-size="10">新增事件类型：bot_step_dispatched（含 evidence 原始事实）·</text>
+    <text x="56" y="667" fill="#7c899d" font-size="10">bot_step_result（answer/citations/usage）· instance_resumed(bot_result)</text>
+  </g>
+  <g>
+    <rect x="640" y="602" width="560" height="76" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="656" y="628" fill="#e6ebf4" font-size="14" font-weight="600">workflow_instances</text>
+    <text x="656" y="649" fill="#7c899d" font-size="10">usage_json 扩展 by_node / by_bot 分账（新增键，向后兼容）；</text>
+    <text x="656" y="667" fill="#7c899d" font-size="10">表结构不变（JSON 字段内演进，SQLite/PG 同构无 DDL）</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="390" y1="154" x2="430" y2="154" stroke="#6ee7a0" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="392" y="146" fill="#6ee7a0" font-size="9">派发任务</text>
+  <line x1="605" y1="218" x2="605" y2="248" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="613" y="236" fill="#657187" font-size="9">结果事件回填后重入队 workflow_run</text>
+  <line x1="820" y1="154" x2="780" y2="154" stroke="#6ee7a0" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="786" y="146" fill="#6ee7a0" font-size="9">seam 入队</text>
+  <line x1="215" y1="248" x2="215" y2="218" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="390" y1="304" x2="430" y2="304" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="392" y="296" fill="#657187" font-size="9">拉取待审批</text>
+  <line x1="780" y1="304" x2="820" y2="304" stroke="#f4a3a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="784" y="296" fill="#f4a3a3" font-size="9">批准/驳回</text>
+  <line x1="620" y1="360" x2="620" y2="390" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="466" x2="620" y2="496" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="320" y1="572" x2="320" y2="602" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="920" y1="572" x2="920" y2="602" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <text x="40" y="740" fill="#657187" font-size="10">solid = 已实现并测试   green = 本次新增数据流（bot_step 平台队列闭环）   ·   历史图只追加不覆盖</text>
+  <text x="40" y="762" fill="#657187" font-size="10">dark launch 开关语义：settings.workflow_engine_enabled（默认 false）AND kb.config workflow.enabled；关闭时 API 全 403、workflow_* 任务死信、前端入口隐藏，主聊天流程零变化</text>
+  <text x="40" y="784" fill="#657187" font-size="10">已知边界：同实例跨进程并发依赖队列串行 + 实例锁；bot 任务崩溃窗口（bot 已调、事件未写）由任务重试重跑（LLM 调用无需确定性，journal 规则 4）；委托 handoff / subgraph / eval 场景门禁属后续批次</text>
+</svg>

@@ -1,13 +1,15 @@
 <article class="iteration">
   <header class="iteration-head">
-    <div class="eyebrow">LIVE ARCHITECTURE · 2027-01-01</div>
+    <div class="eyebrow">LIVE ARCHITECTURE · 2027-01-02</div>
     <h1>当前主架构与运行栈</h1>
     <p class="lede">
       这张图描述现在实际运行的星环 Chat：Web + PostgreSQL + Redis Worker + Apple Container。
-      本次更新覆盖 2026-12-23 以来的约 30 个提交：常驻 Bot 与脚本治理、SKILL.md、Pi 扩展、
+      本次更新覆盖 2026-12-23 以来的约 40 个提交：常驻 Bot 与脚本治理、SKILL.md、Pi 扩展、
       auto-compact、队列入口接线、执行级 checkpoint 与幂等写回；2026-12-31 起引擎框新增
       Code Mode（code_mode.run 回调编排，gate 默认关）；2027-01-01 起新增工作流引擎
-      （版本化 DSL + journal 前缀重放 + 审批挂起恢复，gate 默认关）。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
+      （版本化 DSL + journal 前缀重放 + 审批挂起恢复，gate 默认关）；2027-01-02 工作流
+      bot 业务化批次：bot_step 接平台 worker 队列（证据入 journal 可回放）+ 审批卡点接 UI
+      + 多 bot 接力（persona/记忆归属不串）+ per-bot 成本记账。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
     </p>
     <div class="meta-row">
       <span>运行栈：PG 16 + pgvector HNSW + Redis 8 + Worker</span>
@@ -39,7 +41,7 @@
         <tr><td>DeepSeek API</td><td>外部 HTTPS</td><td>回答模型；本地 hash embedding</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Tavily / Web</td><td>外部 HTTPS</td><td>web_search / web_fetch</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Corporate SSO</td><td>OIDC</td><td>企业身份源；内置开发 IdP 可本地演练</td><td><span class="status done">已接入</span></td></tr>
-        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat/worker 同工厂接线）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表 · 白名单冻结/幂等/seq 并发落地 · API + worker 队列进主流程</td><td><span class="status pending">已接线 · gate 默认关</span></td></tr>
+        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat/worker 同工厂接线）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表 · bot_step 平台队列二段式（证据入 journal）· 审批 UI 闭环 · 多 bot 接力 · per-bot 成本记账</td><td><span class="status pending">已接线 · gate 默认关</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -87,7 +89,14 @@ Workflow（阶段一已接线 · workflow_engine_enabled 默认 false，dark lau
   → 崩溃后前缀重放，已完成节点不重跑；崩溃窗口默认拒绝重放，force_side_effect 显式接管
   → approval_gate / form_slot / 预算耗尽 → 挂起（坐在 DB，不占线程）
   → resume 事件落库（record_resume）→ 再入队 → worker 执行；进度回帖到实例会话
-  → 全部状态流转 append-only 写 workflow_events（seq 进程内串行 + 唯一索引兑底）</pre>
+  → bot_step：派发事件带原始事实证据（8e5f859 raw-fact 直传）→ 挂起 bot_wait
+    → workflow_bot_step 入队 → worker execute_bot_step（幂等，同 input_hash 去重）
+    → bot_step_result 事件回填真相层 → 翻回 running → 重入队 workflow_run 续跑
+    （多 bot 接力 = 依赖序逐跳派发；persona/记忆归属不串，工作流不写 bot 现场）
+  → 审批卡点接 UI：GET /api/workflows/approvals 列待批卡点（可见性=发起人/admin，
+    can_approve 按事件快照 scope 分级）→ 批准/驳回走 resume 写回 journal + 触发恢复
+  → 全部状态流转 append-only 写 workflow_events（seq 进程内串行 + 唯一索引兑底）
+  → 实例成本记账（P8）：usage_json 含 by_node/by_bot 分账 + 逐笔流水带 bot_id</pre>
   </section>
 
   <section>
@@ -100,7 +109,7 @@ Workflow（阶段一已接线 · workflow_engine_enabled 默认 false，dark lau
         <tr><td>Object Store / 文件</td><td>artifacts、memory_media</td><td>是</td></tr>
         <tr><td>SQLite <code>webchat.sqlite3</code></td><td>迁移前控制面备份（KB SQLite 已删除）</td><td>否（回滚）</td></tr>
         <tr><td>pgvector</td><td>vector(256) + HNSW cosine 索引</td><td>是</td></tr>
-        <tr><td>workflow_* 四表</td><td>definitions / instances / events（append-only，seq 唯一索引）/ journal（含 started 哨兵）；白名单冻结列 + scope 快照列（PG 为 owner-led ALTER）</td><td>否（gate 默认关）</td></tr>
+        <tr><td>workflow_* 四表</td><td>definitions / instances / events（append-only，seq 唯一索引，含 bot_step 派发/结果证据事件）/ journal（含 started 哨兵）；白名单冻结列 + scope 快照列 + usage 分账键（PG 为 owner-led ALTER）</td><td>否（gate 默认关）</td></tr>
       </tbody>
     </table>
   </section>
@@ -137,10 +146,13 @@ pg_isready -h 127.0.0.1 -p 5432</pre>
       <li>Code Mode（code_mode.run 回调编排）默认关闭（<code>WEBCHAT_CODE_MODE_ENABLED</code>），
           回调仅 LocalSubprocessRunner 支持，Apple Container / Docker 是预留扩展点；</li>
       <li>工作流引擎（<code>WEBCHAT_WORKFLOW_ENGINE</code> + kb.config <code>workflow.enabled</code> 双开关）默认关闭（dark launch），
-          关闭时所有 API 入口 403、worker workflow_run 任务死信、聊天主流程零变化；阶段一已接线：
-          API + worker 队列消费 + 审批恢复端到端 + tool 白名单随审批冻结 + 实例级输入哈希幂等键
-          + 不可逆节点写前哨兵 + 事件 seq 唯一约束（见 architecture/2027-01-02-workflow-wiring.svg）；
-          会话内 pi 插件层（workflow_tools.ts）尚未实施；PG 两新列为 owner-led ALTER，部署前须手工执行。</li>
+          关闭时所有 API 入口 403、worker workflow_* 任务死信、聊天主流程零变化；前端工作流入口由
+          <code>/api/meta</code> 的 <code>workflow.enabled</code> 镜像显隐。阶段一已接线：API + worker 队列消费
+          + 审批恢复端到端 + tool 白名单随审批冻结 + 实例级输入哈希幂等键 + 不可逆节点写前哨兵
+          + 事件 seq 唯一约束（见 architecture/2027-01-02-workflow-wiring.svg）；bot 业务化批次已落地：
+          bot_step 平台队列二段式（证据入 journal 可回放）+ 审批卡点 UI + 多 bot 接力 + per-bot 成本记账
+          （见 architecture/2027-01-02-workflow-bot-biz.svg）；会话内 pi 插件层（workflow_tools.ts）、
+          委托 handoff、subgraph、eval 场景门禁尚未实施；PG 两新列为 owner-led ALTER，部署前须手工执行。</li>
     </ul>
   </section>
 
