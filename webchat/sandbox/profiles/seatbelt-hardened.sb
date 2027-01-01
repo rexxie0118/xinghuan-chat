@@ -1,0 +1,39 @@
+; LocalHardenedRunner · seatbelt 档（脚本执行，网络断）
+;
+; 语义对齐借用清单（docs/research/2027-01-02-agent-ecosystem-comparison.md §三-1，
+; 来源 @yandy0725/pi-sandbox 的声明式语义，只借设计不引代码）：
+;   - 可写面 = WORKSPACE / TMPSPACE / DATASPACE 三个参数路径（脚本档三者同为运行根）
+;   - 其余全盘只读；P_* 参数指向的宿主凭据路径显式不可读（P1）
+;   - 网络全断：(deny default) 兜底，网络相关操作未显式 allow 即拒绝
+;   - fail-closed：任何参数缺失 → sandbox-exec 直接报错退出，不会裸跑
+;
+; 所有参数由 webchat/sandbox/hardened.py 以 -D 传入；本 profile 随仓库版本化，
+; 改动须过 webchat/tests/test_sandbox_hardened.py 的 seatbelt 实测用例。
+
+(version 1)
+(deny default)
+
+;; 1) 全盘只读（「其余只读」；写仅限下面三个参数路径）
+(allow file-read*)
+(allow file-read-metadata)
+
+;; 2) 可写面：运行根 / 临时目录 / 数据目录（脚本档三者同为运行根）
+(allow file-write* (subpath (param "WORKSPACE")))
+(allow file-write* (subpath (param "TMPSPACE")))
+(allow file-write* (subpath (param "DATASPACE")))
+
+;; 3) 进程与运行时必需（python/bash/node 及其子进程）
+(allow process-exec*)
+(allow process-fork)
+(allow sysctl-read)
+(allow mach-lookup)
+
+;; 4) 宿主凭据不可读（P1：agent 脚本没有读取这些路径的正当场景）
+(deny file-read* (subpath (param "P_SSH")))
+(deny file-read* (subpath (param "P_GNUPG")))
+(deny file-read* (subpath (param "P_AWS")))
+(deny file-read* (subpath (param "P_GCLOUD")))
+(deny file-read* (subpath (param "P_KUBE")))
+(deny file-read* (literal (param "P_NETRC")))
+
+;; 网络：无 allow 规则 → (deny default) 全断（含 inbound/outbound/bind）

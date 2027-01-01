@@ -70,9 +70,43 @@ def _profiles_dir() -> Path:
     return Path(__file__).resolve().parent / "profiles"
 
 
+def _seatbelt_command(
+    *,
+    backend: _Backend,
+    command: list[str],
+    workspace: str,
+    tmp: str,
+    data: str,
+    network: bool,
+    chdir: str,
+) -> list[str]:
+    """macOS seatbelt：``sandbox-exec -f <profile> -D ... -- <command>``。
+
+    profile 随仓库版本化（profiles/seatbelt-hardened[-net].sb）；缺失即 fail-closed。
+    子进程 cwd 由 Popen（local 契约）负责，此处不需要 chdir。
+    """
+    del chdir  # seatbelt 不需要在 argv 里切目录
+    profile = _profiles_dir() / ("seatbelt-hardened-net.sb" if network else "seatbelt-hardened.sb")
+    if not profile.is_file():
+        raise HardenedSandboxError(f"seatbelt profile 缺失：{profile}（fail-closed）")
+    deny_params = credential_deny_params()
+    argv = [
+        backend.binary,
+        "-f", str(profile),
+        "-D", f"WORKSPACE={workspace}",
+        "-D", f"TMPSPACE={tmp}",
+        "-D", f"DATASPACE={data}",
+    ]
+    for key in _CREDENTIAL_PARAM_KEYS:
+        argv += ["-D", f"{key}={deny_params[key]}"]
+    argv += list(command)
+    return argv
+
+
 #: 后端注册表：key -> argv 包装器。包装器签名见 ``backend_command``。
-#: C1 仅框架（fail-closed 全拒）；seatbelt / bwrap 分属后续提交注册。
-_BACKENDS: dict[str, Callable[..., list[str]]] = {}
+_BACKENDS: dict[str, Callable[..., list[str]]] = {
+    "seatbelt": _seatbelt_command,
+}
 
 
 def backend_command(

@@ -1,0 +1,41 @@
+; LocalHardenedRunner · seatbelt 档（net 变体：仅供 pi 进程工厂使用）
+;
+; 与 seatbelt-hardened.sb 的唯一差别：放行出站网络（pi 子进程要调 LLM API）。
+; 不放行 inbound/bind：沙箱内进程只发起连接，不监听端口。
+; 可写面：WORKSPACE（selfiter worktree）+ TMPSPACE（系统临时目录，测试要写）
+;        + DATASPACE（data_dir/runs：pi session 与 agent 目录）。
+; 偏差说明（P2 如实）：pi 档比脚本档多放行「系统临时目录可写」——
+; unittest/pytest 在 worktree 外写临时文件是运行测试的硬需求，此偏差是有意的，
+; 详见 profiles/README.md 的「与借用清单的偏差」一节。
+;
+; 所有参数由 webchat/sandbox/hardened.py 以 -D 传入；随仓库版本化。
+
+(version 1)
+(deny default)
+
+;; 1) 全盘只读
+(allow file-read*)
+(allow file-read-metadata)
+
+;; 2) 可写面：worktree + 临时目录 + 数据目录
+(allow file-write* (subpath (param "WORKSPACE")))
+(allow file-write* (subpath (param "TMPSPACE")))
+(allow file-write* (subpath (param "DATASPACE")))
+
+;; 3) 进程与运行时必需
+(allow process-exec*)
+(allow process-fork)
+(allow sysctl-read)
+(allow mach-lookup)
+
+;; 4) 宿主凭据不可读（P1）
+(deny file-read* (subpath (param "P_SSH")))
+(deny file-read* (subpath (param "P_GNUPG")))
+(deny file-read* (subpath (param "P_AWS")))
+(deny file-read* (subpath (param "P_GCLOUD")))
+(deny file-read* (subpath (param "P_KUBE")))
+(deny file-read* (literal (param "P_NETRC")))
+
+;; 5) 出站网络放行（pi 调 LLM API / git 只读操作需要 DNS + TCP）
+(allow network-outbound)
+(allow system-socket)

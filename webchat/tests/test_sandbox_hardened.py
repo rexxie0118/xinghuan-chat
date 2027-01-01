@@ -70,9 +70,19 @@ class RegistryTest(unittest.TestCase):
 class FailClosedTest(unittest.TestCase):
     """P1：后端缺失/未实现/profile 缺失 → 拒绝执行，绝不静默回退无沙箱 local。"""
 
+    def _run_without_backend(self, tmp: str) -> object:
+        from unittest import mock
+
+        runner = LocalHardenedRunner(_settings(tmp))
+        out_dir = Path(tmp) / "out"
+        with mock.patch.object(hardened_mod, "_select_backend", return_value=None):
+            result = runner.run(_request(tmp, "print('should not run')"))
+        self.assertFalse(any(out_dir.glob("*")))  # 子进程从未启动（无任何产物）
+        return result
+
     def _run_with_backend(self, tmp: str, backend) -> object:
         runner = LocalHardenedRunner(_settings(tmp))
-        runner._backend = backend  # 直接钉住后端状态（None = 不可用）
+        runner._backend = backend  # 钉住非 None 后端状态
         out_dir = Path(tmp) / "out"
         result = runner.run(_request(tmp, "print('should not run')"))
         self.assertFalse(any(out_dir.glob("*")))  # 子进程从未启动（无任何产物）
@@ -80,7 +90,7 @@ class FailClosedTest(unittest.TestCase):
 
     def test_no_backend_rejects_without_running(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = self._run_with_backend(tmp, None)
+            result = self._run_without_backend(tmp)
             self.assertFalse(result.ran)
             self.assertIn("fail-closed", result.reason)
             self.assertIn("WEBCHAT_SANDBOX=local", result.reason)  # 指明显式回退开关
@@ -172,6 +182,219 @@ class LocalHookRegressionTest(unittest.TestCase):
         self.assertIsInstance(result, RunResult)
         self.assertFalse(result.ran)
         self.assertIn("node", result.reason)
+
+
+_PY_SEMANTICS = """
+import os, socket
+out = os.environ["AGENT_OUTPUT_DIR"]
+open(os.path.join(out, "artifact.txt"), "w").write("data")
+print("ARTIFACT_OK")
+try:
+    open(os.path.join(os.path.dirname(os.path.dirname(out)), "wc_hardened_outside_probe"), "w").write("x")
+    print("WRITE_OUTSIDE_ALLOWED_BAD")
+except PermissionError:
+    print("WRITE_OUTSIDE_DENIED")
+try:
+    socket.create_connection(("1.1.1.1", 80), timeout=3)
+    print("NETWORK_ALLOWED_BAD")
+except OSError:
+    print("NETWORK_DENIED")
+with open("/etc/passwd") as f:
+    print("READ_SYSTEM_OK", len(f.readlines()) > 0)
+print("DONE")
+"""
+
+
+_CALLBACK_PY = (
+    "import sys, json\n"
+    'sys.stdout.write("@@XH_TOOL_CALL@@" + json.dumps({"seq": 1, "tool": "xh-echo", "arguments": {}}) + "\\n")\n'
+    "sys.stdout.flush()\n"
+    "resp = json.loads(sys.stdin.readline())\n"
+    "print('## RESULT')\n"
+    "print('callback_ok=%s' % resp['result']['ok'])\n"
+)
+
+
+def _darwin_seatbelt_available() -> bool:
+    import shutil
+    import sys
+
+    return sys.platform == "darwin" and bool(shutil.which("sandbox-exec"))
+
+
+@unittest.skipUnless(_darwin_seatbelt_available(), "需要 macOS + sandbox-exec（本机实测档）")
+class SeatbeltLiveTest(unittest.TestCase):
+    """seatbelt 本机实测：profile 语义逐条验证（P2 如实，不跳过断言）。"""
+
+    def setUp(self) -> None:
+        import shutil as _shutil
+
+        self.tmp = tempfile.mkdtemp(prefix="wc_hardened_sb_")
+        self.addCleanup(_shutil.rmtree, self.tmp, ignore_errors=True)
+        self.runner = LocalHardenedRunner(_settings(self.tmp))
+
+    def _script(self, name: str, code: str) -> None:
+        Path(self.tmp, "in").mkdir(parents=True, exist_ok=True)
+        Path(self.tmp, "out").mkdir(parents=True, exist_ok=True)
+        Path(self.tmp, "in", name).write_text(code, encoding="utf-8")
+
+    def test_python_script_full_semantics(self):
+        """可写面在运行根内 / 越界写拒绝 / 网络断 / 系统文件只读可读。"""
+        self._script("main.py", _PY_SEMANTICS)
+        result = self.runner.run(_request(self.tmp, _PY_SEMANTICS, runtime="python"))
+        self.assertTrue(result.ran, result.reason)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertEqual(result.runner, "local-hardened")
+        stdout = result.stdout
+        self.assertIn("ARTIFACT_OK", stdout)
+        self.assertIn("WRITE_OUTSIDE_DENIED", stdout)
+        self.assertNotIn("WRITE_OUTSIDE_ALLOWED_BAD", stdout)
+        self.assertIn("NETWORK_DENIED", stdout)
+        self.assertNotIn("NETWORK_ALLOWED_BAD", stdout)
+        self.assertIn("READ_SYSTEM_OK True", stdout)
+        self.assertIn("DONE", stdout)
+        names = [a["name"] for a in result.artifacts]
+        self.assertIn("artifact.txt", names)
+        self.assertFalse(any(Path(self.tmp).parent.glob("wc_hardened_outside_probe")))
+
+    def test_bash_runtime_writes_artifact(self):
+        self._script(
+            "main.sh",
+            'echo bash-in-sandbox\necho "$AGENT_OUTPUT_DIR" > "$AGENT_OUTPUT_DIR/artifact.txt"\n',
+        )
+        result = self.runner.run(
+            _request(
+                self.tmp,
+                'echo bash-in-sandbox\necho "$AGENT_OUTPUT_DIR" > "$AGENT_OUTPUT_DIR/artifact.txt"\n',
+                runtime="bash",
+            )
+        )
+        self.assertTrue(result.ran, result.reason)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("bash-in-sandbox", result.stdout)
+        self.assertIn("artifact.txt", [a["name"] for a in result.artifacts])
+
+    def test_node_runtime_writes_artifact(self):
+        import shutil as _shutil
+
+        node = _shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        self._script(
+            "main.js",
+            'const fs = require("fs");\n'
+            'fs.writeFileSync(process.env.AGENT_OUTPUT_DIR + "/artifact.txt", "nd");\n'
+            'console.log("node-in-sandbox");\n',
+        )
+        result = self.runner.run(
+            _request(
+                self.tmp,
+                'const fs = require("fs");\n'
+                'fs.writeFileSync(process.env.AGENT_OUTPUT_DIR + "/artifact.txt", "nd");\n'
+                'console.log("node-in-sandbox");\n',
+                runtime="node",
+            )
+        )
+        self.assertTrue(result.ran, result.reason)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("node-in-sandbox", result.stdout)
+        self.assertIn("artifact.txt", [a["name"] for a in result.artifacts])
+
+    def test_code_mode_callback_under_sandbox(self):
+        """seatbelt 不阻断父子 pipe：code_mode 回调协议原样工作。"""
+        from webchat.sandbox import CodeModeSpec
+
+        spec = CodeModeSpec(
+            dispatch=lambda tool, args: {"ok": True, "content": "pong"},
+            allow_tools=("xh-echo",),
+            max_callbacks=4,
+        )
+        request = _request(self.tmp, _CALLBACK_PY, runtime="python")
+        object.__setattr__(request, "code_mode", spec)  # frozen dataclass：测试内补回调通道
+        result = self.runner.run(request)
+        self.assertTrue(result.ran, result.reason)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("callback_ok=True", result.stdout)
+        self.assertEqual(len(result.callbacks), 1)
+        self.assertTrue(result.callbacks[0]["ok"])
+
+    def test_credential_dir_denied(self):
+        """P1：宿主凭据路径（~/.ssh）在沙箱内不可读。"""
+        ssh_dir = Path.home() / ".ssh"
+        if not ssh_dir.exists():
+            self.skipTest("宿主没有 ~/.ssh，无法实测 deny 规则")
+        cred_py = (
+            "import os\n"
+            f"target = {str(ssh_dir)!r}\n"
+            "try:\n"
+            "    os.listdir(target)\n"
+            "    print('CRED_READ_ALLOWED_BAD')\n"
+            "except PermissionError:\n"
+            "    print('CRED_READ_DENIED')\n"
+        )
+        result = self.runner.run(_request(self.tmp, cred_py, runtime="python"))
+        self.assertTrue(result.ran, result.reason)
+        self.assertIn("CRED_READ_DENIED", result.stdout)
+        self.assertNotIn("CRED_READ_ALLOWED_BAD", result.stdout)
+
+    def test_net_variant_outbound_allowed_loopback(self):
+        """net 变体（pi 档）：出站放行；脚本档对照（同请求在 net 档下可连）。"""
+        import shutil as _shutil
+        import socket
+        import subprocess
+
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        srv.settimeout(10)
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+        self._script(
+            "main.py",
+            "import socket\n"
+            f"c = socket.create_connection(('127.0.0.1', {port}), timeout=5)\n"
+            "c.sendall(b'hi')\n"
+            "print('OUTBOUND_OK')\n"
+            "c.close()\n",
+        )
+        backend = self.runner._ensure_backend()
+        assert backend is not None
+        argv = hardened_mod.backend_command(
+            backend=backend,
+            command=[sys_executable(), "-I", "-B", "main.py"],
+            workspace=_canon(self.tmp),
+            tmp=_canon(self.tmp),
+            data=_canon(self.tmp),
+            network=True,
+            chdir=_canon(Path(self.tmp, "in")),
+        )
+        env = {
+            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            "HOME": self.tmp,
+            "TMPDIR": self.tmp,
+            "AGENT_INPUT_DIR": str(Path(self.tmp, "in")),
+            "AGENT_OUTPUT_DIR": str(Path(self.tmp, "out")),
+            "LANG": "C.UTF-8",
+        }
+        proc = subprocess.run(
+            argv, cwd=str(Path(self.tmp, "in")), env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OUTBOUND_OK", proc.stdout)
+        conn, _ = srv.accept()
+        with conn:
+            self.assertEqual(conn.recv(2), b"hi")
+
+
+def sys_executable() -> str:
+    import sys
+
+    return sys.executable
+
+
+def _canon(path) -> str:
+    return str(Path(path).expanduser().resolve())
 
 
 if __name__ == "__main__":
