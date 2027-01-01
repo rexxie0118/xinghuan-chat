@@ -1071,6 +1071,126 @@ class EventSeqConcurrencyTest(unittest.TestCase):
             conn.close()
         self.assertEqual(dup, [])
 
+    def test_pg_unique_conflict_rolls_back_whole_transaction_then_retries(self):
+        """PG 唯一索引冲突路径实测（阶段一遗留项）：撞 uq_workflow_events_seq
+        时 abort 的事务必须先 rollback 才能继续，同事务其他写随回滚丢弈，
+        重试后事件追加成功。
+
+        用代理连接模拟 PG：is_postgres=True，第一次 INSERT 命中唯一约束时
+        抛 IntegrityError 并置 aborted（PG abort 语义：后续语句全部报错，
+        直到 rollback）；未 rollback 就继续 execute 会响亮报错。
+        """
+        import sqlite3
+
+        class PgLikeConn:
+            """sqlite 连接的 PG 行为代理：唯一约束冲突 → abort → 需 rollback。"""
+
+            is_postgres = True
+
+            def __init__(self, inner, explode_on_sql):
+                self._inner = inner
+                self._explode_on_sql = explode_on_sql
+                self.aborted = False
+                self.rollback_count = 0
+                self.exploded = False
+
+            def execute(self, sql, args=()):
+                if self.aborted:
+                    raise sqlite3.OperationalError("模拟 PG：事务已 abort，需先 rollback")
+                if not self.exploded and self._explode_on_sql in sql:
+                    self.exploded = True
+                    self.aborted = True
+                    raise sqlite3.IntegrityError(
+                        "模拟 PG：uq_workflow_events_seq 唯一约束冲突"
+                    )
+                return self._inner.execute(sql, args)
+
+            def rollback(self):
+                self.rollback_count += 1
+                self.aborted = False
+                self._inner.rollback()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        conn = connect(self.db_path)
+        try:
+            proxy = PgLikeConn(conn, "INSERT INTO workflow_events")
+            event = self.engine._append_event(
+                proxy,
+                "wfi-pg-conflict",
+                "instance_started",
+                {"probe": "pg-rollback"},
+            )
+            self.assertEqual(event["seq"], 1)
+            self.assertTrue(proxy.exploded, "首次 INSERT 按模拟撞唯一约束")
+            self.assertGreaterEqual(proxy.rollback_count, 1, "PG abort 后必须 rollback 再重试")
+            # rollback 后重试成功：事件真实落库（含提交）
+            with conn:
+                pass  # _append_event 内部 execute 已在 engine 的调用方事务里；这里验证行已在
+            rows = conn.execute(
+                "SELECT seq, event_type FROM workflow_events WHERE instance_id=?",
+                ("wfi-pg-conflict",),
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["seq"], 1)
+            # 二次追加（不触发冲突）：seq 正常递增
+            second = self.engine._append_event(
+                proxy, "wfi-pg-conflict", "node_started", {"node_id": "n1"}
+            )
+            self.assertEqual(second["seq"], 2)
+        finally:
+            conn.close()
+
+    def test_pg_unique_conflict_definition_stream_same_path(self):
+        """定义级事件流（instance_id=''）走同一 rollback+重试路径。"""
+        import sqlite3
+
+        class PgLikeConn:
+            is_postgres = True
+
+            def __init__(self, inner):
+                self._inner = inner
+                self.aborted = False
+                self.rollback_count = 0
+                self.exploded = False
+
+            def execute(self, sql, args=()):
+                if self.aborted:
+                    raise sqlite3.OperationalError("模拟 PG：事务已 abort")
+                if not self.exploded and "INSERT INTO workflow_events" in sql:
+                    self.exploded = True
+                    self.aborted = True
+                    raise sqlite3.IntegrityError("模拟 PG：唯一约束冲突")
+                return self._inner.execute(sql, args)
+
+            def rollback(self):
+                self.rollback_count += 1
+                self.aborted = False
+                self._inner.rollback()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        conn = connect(self.db_path)
+        try:
+            proxy = PgLikeConn(conn)
+            self.engine._append_definition_event(
+                proxy, "wfd-pg-conflict", "definition_transition",
+                {"from_status": "", "to_status": "draft", "dsl_version": 1,
+                 "actor_id": MEMBER["id"], "diff": ""},
+                actor=MEMBER["id"],
+            )
+            self.assertTrue(proxy.exploded)
+            self.assertGreaterEqual(proxy.rollback_count, 1)
+            row = conn.execute(
+                "SELECT seq FROM workflow_events WHERE definition_id=? AND instance_id=''",
+                ("wfd-pg-conflict",),
+            ).fetchone()
+            self.assertIsNotNone(row, "rollback 后重试的事件真实落库")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
