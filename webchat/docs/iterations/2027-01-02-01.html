@@ -1,0 +1,135 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2027-01-02-01</div>
+    <h1>慢测试目录收尾（快套件 8m01s）· checkpoint 小修 · 弃答护栏诊断 · 工作流引擎阶段一</h1>
+    <p class="lede">
+      当日四项全部并入 main（origin/main = 0a301d5）：<strong>慢测试目录约定三批 + 收尾</strong>——
+      七个模块移入 <code>webchat/tests_slow/</code>，快套件 20+ 分钟 → 8m01s，根因是
+      PiBackendTrackGateTest 在 fixture 内跑完整闸门 4（≈11min）；<strong>checkpoint 小修批次</strong>
+      （0a301d5，57 项回归全绿）；<strong>弃答护栏违规诊断</strong>（97b008b，纯诊断文档，未改产品代码）；
+      <strong>工作流引擎阶段一后端核心</strong>（ae91883，gate 默认关，详细记录见
+      <a href="/docs/iterations/2027-01-01-01.html">2027-01-01-01</a>）。
+    </p>
+    <div class="meta-row">
+      <span>状态：四项均已并入 main（0a301d5）</span>
+      <span>测试：57 项回归 + test_workflow 28 例等全绿</span>
+      <span>架构：无新增框/箭头（工作流引擎架构图已随 ae91883 落地）</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>当日概览</h2>
+    <table class="todo-table">
+      <thead><tr><th>事项</th><th>commit</th><th>性质</th><th>结论</th></tr></thead>
+      <tbody>
+        <tr><td>慢测试目录约定三批 + 收尾</td><td><code>78b8427→4328742</code>（5 个提交）</td><td>test</td><td>快套件 20+min → 8m01s</td></tr>
+        <tr><td>checkpoint 小修批次</td><td><code>0a301d5</code>（cherry-pick 自 0548fd4）</td><td>fix</td><td>57 项回归全绿</td></tr>
+        <tr><td>弃答护栏违规诊断</td><td><code>97b008b</code></td><td>docs(research)</td><td>只诊断，未改产品代码</td></tr>
+        <tr><td>工作流引擎阶段一后端核心</td><td><code>ae91883</code></td><td>feat</td><td>gate 默认关；4 条未接线项留后续批次</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>慢测试目录约定三批 + 收尾（78b8427 → 4328742）</strong>：
+        test_api / test_selfiter / observability / user_profile / history_search / mini_agent /
+        test_selfiter_pi_backend 七个模块移入 <code>webchat/tests_slow/</code>
+        （目录即规则，不进 selfiter 闸门 4 快套件）。收尾提交补齐配套：
+        <code>selfiter.py</code> 的 <code>ACCEPTANCE_FILE_RE</code> 纳入
+        <code>webchat/tests_slow/test_*.py</code>（慢目录仍是可执行验收场景，只是不进快套件）；
+        night-runner 启动跑快 + 慢全量并记日志；README 验收清单加目录约定；
+        eval-gate 测试补慢目录断言。根因定位：PiBackendTrackGateTest 在 fixture 内
+        跑完整闸门 4（≈11min），属全门禁测试。</li>
+      <li><strong>checkpoint 小修批次（0a301d5）</strong>：
+        续跑 / 幂等测试转正——新增 <code>test_run_checkpoints</code> /
+        <code>test_worker_checkpoints</code>（phase 排序、save/load/clear 与序列化往返、
+        final_done 快速路径、jobmsg 幂等写与 IntegrityError 竞态、崩溃后从
+        sandbox_done 续跑且 sandbox 计数验证不重复执行）（P9）；
+        main.py enqueue 在 queue metrics() 抛异常 / 缺失时 fail-open（ready=0 放行 +
+        LOG.warning），ready&gt;max_queue 仍返回 429（P4：依赖失败不阻断入队，容量门禁保留）；
+        worker 的 refresh_bot_state 移到 queue.complete 之后、
+        _complete_from_checkpoint 补 best-effort 刷新；jobs.py
+        <code>fail(job, error, retryable=False)</code> 直达 dead，八处校验类失败改为不可重试
+        （校验失败重试只会重复烧 token）。</li>
+      <li><strong>弃答护栏违规诊断（97b008b，纯诊断文档）</strong>：
+        <code>docs/research/2027-01-01-abstention-regression.md</code> 两条结论——
+        12-24 基线按 0.03 阈值计、复跑按代码默认 0.02 计，口径不同不可比（P7 记分牌问题）；
+        <code>kb/retrieval.py</code> FTS 取数 LIMIT 无 ORDER BY，取哪 N 条不确定，
+        弃答指标运行间不稳定（10 次探针：1.0×2 / 0.8333×5 / 0.6667×3）。未改产品代码。</li>
+      <li><strong>工作流引擎阶段一后端核心（ae91883）</strong>：
+        DSL + journal 前缀重放（失败步永不重放为成功）+ 挂起恢复；workflow_* 四表
+        （SQLite/PG 同构）；<code>workflow_engine_enabled</code> 默认 false，关闭时聊天主流程零变化。
+        详细交付物与验证见 <a href="/docs/iterations/2027-01-01-01.html">2027-01-01-01</a>。
+        已知未接线项（后续批次）：引擎未接 main.py 路由与 worker 队列、
+        tool 白名单未随审批冻结、<code>idempotency_key</code> 占位符未展开、
+        事件 seq 用 max(seq)+1 生成存在并发竞争。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">checkpoint 小修（0a301d5）：57 项回归全绿
+  新增 test_run_checkpoints / test_worker_checkpoints / test_jobs / test_enqueue_gate
+
+工作流引擎（ae91883）：
+  test_workflow 28 + context_tree 10 + soft_delete 6 + eval_gate 8 + test_api 全绿（合计 86 例）
+
+快套件：8m01s（此前 20+ 分钟；tests_slow 七模块改由 night-runner 全量覆盖）
+
+弃答探针（诊断文档内）：10 次复跑 → 1.0×2 / 0.8333×5 / 0.6667×3（FTS 无 ORDER BY）
+
+main：origin/main = 0a301d5</pre>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>无新增组件框 / 箭头，本记录不动 architecture 文件：</p>
+    <ul>
+      <li>工作流引擎的新增组件框（WorkflowEngine + workflow_* 四表）已随 ae91883 在
+        <a href="/docs/iterations/2027-01-01-01.html">2027-01-01-01</a> 一并落地
+        （<code>architecture/2027-01-01-workflow-engine.svg</code> + current-architecture.html +
+        manifest），本日无新的架构面变化，不重复出图；</li>
+      <li>其余三项均为测试组织 / 既有组件小修 / 纯诊断文档——按判定口诀
+        「不多一个框、不多一条箭头、无副标题变化」，不触发动架构。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险 / 边界</h2>
+    <ul>
+      <li>快套件提速靠目录约定维持：新慢测试必须直接落 <code>tests_slow/</code>
+        （README「目录即规则」），否则闸门 4 快套件会重新膨胀；</li>
+      <li>快套件提速不改变生产闸门本身耗时——生产闸门 4 ≈ 11 分钟/个 selfiter 任务，
+        运营成本待窄化；</li>
+      <li>FTS ORDER BY 修复前，弃答指标不可作回归基线（阈值口径 0.03 vs 0.02 +
+        运行间不稳定两问题叠加，诊断文档已给修复方向）；</li>
+      <li>workflow 四条未接线项在接线前，引擎对聊天主流程零影响（gate 默认关）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>workflow 接线批次：main.py 路由 + worker 队列 + 进度回帖；
+        tool 白名单随定义审批冻结；idempotency 占位符展开；事件 seq 按实例串行化；</li>
+      <li>弃答指标修复：<code>kb/retrieval.py</code> FTS 取数加确定性 ORDER BY，
+        统一 abstention 阈值口径后重建基线；</li>
+      <li>生产闸门 4 耗时窄化（selfiter 单任务 ≈11min）。</li>
+    </ul>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">工作流引擎待办已登记于 2027-01-01-01 的 Todo 快照，此处只列今日新增。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>kb/retrieval.py FTS 取数加确定性 ORDER BY；统一 abstention 阈值口径并重建基线</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>生产闸门 4 耗时窄化（selfiter 单任务 ≈11min）</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">依据：域记事本 2027-01-02 日志回填 + git 78b8427..0a301d5；workflow 接线待办详见 2027-01-01-01.html。</p>
+  </section>
+</article>

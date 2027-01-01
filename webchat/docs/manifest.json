@@ -1,7 +1,14 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2027-01-01",
+  "updated_at": "2027-01-02",
   "iterations": [
+    {
+      "id": "2027-01-02-01",
+      "title": "慢测试目录收尾（快套件 8m01s）· checkpoint 小修 · 弃答护栏诊断 · 工作流引擎阶段一",
+      "date": "2027-01-02",
+      "summary": "慢测试目录约定三批+收尾：七模块移入 tests_slow，快套件 20+min→8m01s（根因 PiBackendTrackGateTest 在 fixture 内跑完整闸门4≈11min）；checkpoint 小修批次 0a301d5（续跑/幂等测试转正、429 门禁 fail-open、bot 刷新后置、校验失败不重试，57 项回归全绿）；弃答护栏违规诊断 97b008b（基线 0.03/复跑 0.02 口径不可比 + FTS LIMIT 无 ORDER BY 运行间不稳定，纯诊断未改代码）；工作流引擎阶段一 ae91883（gate 默认关，4 条未接线项）。无新增框/箭头：工作流引擎架构图已随 ae91883/2027-01-01-01 落地。",
+      "record": "iterations/2027-01-02-01.html"
+    },
     {
       "id": "2027-01-01-01",
       "title": "工作流引擎阶段一：平台后端核心（DSL + journal 前缀重放 + 挂起恢复）",
