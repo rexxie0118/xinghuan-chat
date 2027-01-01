@@ -181,7 +181,7 @@ class WorkflowTest(unittest.TestCase):
 
     # ------------------------------------------------------------- helpers
 
-    def engine(self, *, workflow_cfg=None, user=MEMBER, **settings_kw):
+    def engine(self, *, workflow_cfg=None, user=MEMBER, dispatcher=None, **settings_kw):
         return WorkflowEngine(
             self.db_path,
             settings=settings(**settings_kw),
@@ -193,6 +193,7 @@ class WorkflowTest(unittest.TestCase):
             sandbox=self.sandbox,
             progress_poster=lambda instance, message: self.progress.append(message),
             escalation_handler=lambda instance, event: self.escalations.append(event),
+            bot_step_dispatcher=dispatcher,
         )
 
     def seed_user(self, user=MEMBER):
@@ -693,6 +694,165 @@ class WorkflowTest(unittest.TestCase):
                 engine.list_journal(summary["instance_id"])[0].output, ensure_ascii=False
             ),
         )
+
+    # ------------------------------------------ bot_step 平台队列（第二跑）
+
+    def _seed_finance_bot(self) -> None:
+        self.seed_user()
+        self.bots._bots["bot-fin"] = {
+            "id": "bot-fin", "name": "finance-assistant", "persona": "你是财务专员",
+            "scope": "department", "scope_id": "财务部", "status": "active", "enabled": 1,
+        }
+
+    def _bot_flow_dsl(self, name: str) -> dict:
+        return {
+            "name": name,
+            "nodes": [
+                {"id": "collect", "type": "form_slot", "schema": {"invoice_no": "string"}},
+                {"id": "ask", "type": "bot_step", "bot": "bot-fin",
+                 "prompt": "汇总发票 {collect.invoice_no}", "capability": "erp.payment"},
+                {"id": "done", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [
+                {"from": "collect", "to": "ask"},
+                {"from": "ask", "to": "done"},
+            ],
+        }
+
+    @staticmethod
+    def _capturing_dispatcher():
+        dispatches: list[tuple[str, dict]] = []
+
+        def _dispatch(kind: str, payload: dict) -> None:
+            dispatches.append((kind, dict(payload)))
+
+        return _dispatch, dispatches
+
+    def test_bot_step_queue_dispatch_evidence_and_collect(self):
+        """bot_step 接平台 worker 队列：派发事件携带原始事实证据，实例挂起
+        bot_wait；worker 执行端写 bot_step_result 事件回填，重入队后完成。"""
+        dispatch, dispatches = self._capturing_dispatcher()
+        self._seed_finance_bot()
+        engine = self.engine(dispatcher=dispatch)
+        definition = self.approved_definition(engine, self._bot_flow_dsl("botqueue"))
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"invoice_no": "INV-9"},
+        })
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "bot_wait")
+        self.assertEqual(summary["current_node_id"], "ask")
+        # 派发任务载荷（workflow_bot_step）
+        bot_jobs = [p for kind, p in dispatches if kind == "workflow_bot_step"]
+        self.assertEqual(len(bot_jobs), 1)
+        job_payload = bot_jobs[0]
+        self.assertEqual(job_payload["instance_id"], instance_id)
+        self.assertEqual(job_payload["node_id"], "ask")
+        self.assertEqual(job_payload["user_id"], MEMBER["id"])
+        self.assertTrue(job_payload["input_hash"])
+        # 派发事件（真相层）携带原始事实证据：上游产物 + 渲染后 question，不做有损总结
+        events = engine.list_events(instance_id)
+        dispatched = [e for e in events if e["event_type"] == "bot_step_dispatched"]
+        self.assertEqual(len(dispatched), 1)
+        payload = dispatched[0]["payload"]
+        self.assertEqual(payload["bot_id"], "bot-fin")
+        self.assertEqual(payload["question"], "汇总发票 INV-9")
+        self.assertEqual(payload["input_hash"], job_payload["input_hash"])
+        self.assertEqual(payload["evidence"]["slots"], {"invoice_no": "INV-9"})
+        self.assertEqual(payload["capability"], "erp.payment")
+        self.assertEqual(
+            payload["bot_scope"], {"scope": "department", "scope_id": "财务部"}
+        )
+        # worker 执行端：幂等 + 事件回填 + 重入队 workflow_run
+        result_hash = job_payload["input_hash"]
+        engine.execute_bot_step(instance_id, "ask", result_hash)
+        engine.execute_bot_step(instance_id, "ask", result_hash)
+        self.assertEqual(len(self.kernel.calls), 1, "同 input_hash 重投递不重复调 bot（P9）")
+        kwargs = self.kernel.calls[0]
+        self.assertEqual(kwargs["persona"], "你是财务专员")
+        self.assertEqual(kwargs["user"]["id"], "bot:bot-fin")
+        self.assertEqual(kwargs["user"]["department"], "财务部")
+        run_jobs = [p for kind, p in dispatches if kind == "workflow_run"]
+        self.assertGreaterEqual(
+            len(run_jobs), 1, "bot 步完成后重入队 workflow_run（重复重入队无害，P9 幂等）"
+        )
+        self.assertTrue(all(p["instance_id"] == instance_id for p in run_jobs))
+        result_events = [
+            e for e in engine.list_events(instance_id) if e["event_type"] == "bot_step_result"
+        ]
+        self.assertEqual(len(result_events), 1)
+        self.assertEqual(result_events[0]["payload"]["answer"], "bot 已完成该步骤并附引用")
+        self.assertEqual(result_events[0]["payload"]["usage"]["llm_calls"], 1)
+        # 引擎续跑：凭事件回收产物
+        final = engine.run(instance_id)
+        self.assertEqual(final["status"], "completed")
+        journal = engine.list_journal(instance_id)
+        ask_entry = [e for e in journal if e.node_id == "ask"][0]
+        self.assertEqual(ask_entry.output["answer"], "bot 已完成该步骤并附引用")
+        provenance = ask_entry.output["provenance"]
+        self.assertEqual(provenance["bot_id"], "bot-fin")
+        self.assertEqual(provenance["input_hash"], result_hash[:8])
+        # 记账（P8）：bot 步花销计入实例预算 + 按 bot 分账
+        usage = engine.get_instance(instance_id)["usage"]
+        self.assertEqual(usage["llm_calls"], 1)
+        self.assertEqual(usage["by_bot"]["bot-fin"]["llm_calls"], 1)
+        self.assertEqual(usage["by_node"]["ask"]["llm_calls"], 1)
+        self.assertEqual(usage["steps"][0]["bot_id"], "bot-fin")
+
+    def test_bot_step_run_redispatches_lost_bot_job(self):
+        """挂起 bot_wait 的实例再次触达 run() 时重派发（任务丢失的死锁兑底），
+        派发事件不重复，未执行前不产生 bot 调用。"""
+        dispatch, dispatches = self._capturing_dispatcher()
+        self._seed_finance_bot()
+        engine = self.engine(dispatcher=dispatch)
+        dsl = self._bot_flow_dsl("botredispatch")
+        dsl["nodes"] = [n for n in dsl["nodes"] if n["id"] != "collect"]
+        dsl["edges"] = [{"from": "ask", "to": "done"}]
+        dsl["nodes"][0]["prompt"] = "直接汇总"
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["suspend_reason"], "bot_wait")
+        instance_id = summary["instance_id"]
+        self.assertEqual(len(self.kernel.calls), 0)
+        # run() 重入：重派发任务，事件不重复
+        again = engine.run(instance_id)
+        self.assertEqual(again["suspend_reason"], "bot_wait")
+        bot_jobs = [p for kind, p in dispatches if kind == "workflow_bot_step"]
+        self.assertEqual(len(bot_jobs), 2, "重派发任务（兑底丢失的 job）")
+        dispatched = [
+            e for e in engine.list_events(instance_id)
+            if e["event_type"] == "bot_step_dispatched"
+        ]
+        self.assertEqual(len(dispatched), 1, "同 input_hash 派发事件幂等")
+        # 补上执行端后完成
+        engine.execute_bot_step(instance_id, "ask", dispatched[0]["payload"]["input_hash"])
+        final = engine.run(instance_id)
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(len(self.kernel.calls), 1)
+
+    def test_bot_step_execute_rejects_blind_and_terminal_instances(self):
+        """执行端拒绝盲执行（无匹配派发事件）与终态实例（晚到任务不烧 token）。"""
+        dispatch, _ = self._capturing_dispatcher()
+        self._seed_finance_bot()
+        engine = self.engine(dispatcher=dispatch)
+        dsl = self._bot_flow_dsl("botguard")
+        dsl["nodes"] = [n for n in dsl["nodes"] if n["id"] != "collect"]
+        dsl["edges"] = [{"from": "ask", "to": "done"}]
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        with self.assertRaises(WorkflowError):
+            engine.execute_bot_step(instance_id, "ask", "deadbeef" * 8)
+        self.assertEqual(len(self.kernel.calls), 0)
+        # 取消后晚到的任务：直接返回，不执行
+        engine.cancel_instance(instance_id, MEMBER, "不需要了")
+        fresh = engine.get_instance(instance_id)
+        cancelled = engine.execute_bot_step(
+            instance_id, "ask", fresh["scope_snapshot"] and "deadbeef" * 8
+        )
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(len(self.kernel.calls), 0)
 
     # ------------------------------------------------------ script_step
 

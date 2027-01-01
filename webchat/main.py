@@ -661,6 +661,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.queue_url:
         job_queue = RedisJobQueue(settings.queue_url, name=settings.queue_name)
 
+    def _workflow_queue_dispatcher(kind: str, payload: dict[str, Any]) -> None:
+        """引擎队列派发 seam（web 进程形态）：workflow_run / workflow_bot_step。
+
+        实际执行只发生在 worker 进程（web 进程仅在无队列时内联跑引擎，那时
+        dispatcher 不注入）；有队列时 web 进程的引擎环不会运行，此处只是接线
+        对齐（worker 侧同参同行为）。
+        """
+        if job_queue is None:
+            return
+        job_queue.enqueue(
+            new_job(
+                str(payload.get("user_id") or ""),
+                str(payload.get("conversation_id") or ""),
+                kind=kind,
+                payload=payload,
+            )
+        )
+
     # Workflow engine（阶段一接线）：web 进程与 worker 同工厂同参；引擎门禁
     # （workflow_engine_enabled 默认 false）在引擎内兜底，未启用时 API 入口
     # 全部 403（dark launch，主聊天流程零变化）。
@@ -672,6 +690,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bots=BotStore(settings.db_path),
         tools=tools,
         sandbox=sandbox,
+        bot_step_dispatcher=_workflow_queue_dispatcher if job_queue is not None else None,
     )
 
     conn = connect(settings.db_path)
@@ -939,6 +958,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "selfiter": {
                 "backend": settings.selfiter_backend,
                 "max_total_tokens": settings.selfiter_max_total_tokens,
+            },
+            "workflow": {
+                # dark launch 开关镜像（前端据此显隐工作流入口）：双门禁
+                # settings.workflow_engine_enabled AND kb.config workflow.enabled。
+                "enabled": workflow_engine.enabled,
             },
             "pi_agent": pi_agent_manager.status(),
             "agent_enabled": settings.agent_enabled,
@@ -3253,6 +3277,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # 无队列部署（dark launch 单机）：内联执行，端到端仍可走通。
                 summary = _workflow_call(lambda: workflow_engine.run(summary["instance_id"]))
         return {"instance": summary, "job": job}
+
+    @app.get("/api/workflows/approvals")
+    def list_workflow_approvals(user: dict[str, Any] = User) -> dict[str, Any]:
+        """待审批门列表（审批 UI 数据源）：挂起在 approval_pending 的实例卡点。
+
+        可见性 = 实例发起人或 admin；can_approve 按事件快照上的 scope 分级
+        规则判定，无权限的卡点展示但不可操作（审批写回走 resume 接口，
+        服务端二次校验）。
+        """
+        _require_workflow_enabled()
+        return {"approvals": _workflow_call(lambda: workflow_engine.pending_approvals(user))}
 
     @app.get("/api/workflows/{definition_id}")
     def get_workflow(

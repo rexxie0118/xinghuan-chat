@@ -29,7 +29,7 @@ from .bots import BotStore, refresh_bot_state, skill_body
 from .config import Settings
 from .db import connect, init_db
 from .db import is_integrity_error
-from .jobs import RedisJobQueue
+from .jobs import Job, RedisJobQueue, new_job
 from .knowledge import KnowledgeRegistry
 from .run_checkpoints import (
     PHASE_FINAL,
@@ -71,6 +71,8 @@ class Worker:
         # Workflow engine（阶段一接线）：与 web 进程同参同行为；门禁在引擎内兜底
         # （workflow_engine_enabled 默认 false，未启用时 workflow_run 任务直接
         # 失败不重试，主 agent 路径零变化）。
+        # bot_step 派发 seam：worker 有队列，注入后 bot_step 走平台队列
+        # （挂起 bot_wait → workflow_bot_step 任务 → 事件回填 → 重入队续跑）。
         self.workflow_engine = wire_workflow_engine(
             settings,
             kb_cfg_service=self._primary_kb_service(),
@@ -79,6 +81,7 @@ class Worker:
             bots=self.bots,
             tools=tools,
             sandbox=sandbox,
+            bot_step_dispatcher=self._enqueue_engine_job,
         )
 
     def _primary_kb_service(self):
@@ -96,11 +99,27 @@ class Worker:
                 return service
         return None
 
+    def _enqueue_engine_job(self, kind: str, payload: dict) -> None:
+        """引擎队列派发 seam：workflow_run / workflow_bot_step 统一入队。"""
+        self.queue.enqueue(
+            new_job(
+                str(payload.get("user_id") or ""),
+                str(payload.get("conversation_id") or ""),
+                kind=kind,
+                payload=payload,
+            )
+        )
+
     def process(self, job) -> None:
         if job.kind == "workflow_run":
             # 工作流执行不走 agent 路径：无会话/KB 前置检查（实例自带
             # conversation_id 回帖；可见性已在 API 创建时校验过）。
             self._process_workflow_run(job)
+            return
+        if job.kind == "workflow_bot_step":
+            # bot_step 平台队列执行端（task-workflow-bots.md：bot_step 走平台
+            # worker 队列）；同样不做 agent 路径前置检查。
+            self._process_workflow_bot_step(job)
             return
         db = connect(self.settings.db_path)
         try:
@@ -307,6 +326,53 @@ class Worker:
                 "suspend_reason": summary.get("suspend_reason") or "",
                 "done_nodes": summary.get("done_nodes"),
                 "total_nodes": summary.get("total_nodes"),
+            },
+        )
+
+    def _process_workflow_bot_step(self, job) -> None:
+        """消费 workflow_bot_step 任务：execute_bot_step 幂等（重投递安全，P9）。
+
+        bot 已调、事件未写的崩溃窗口由任务重试重跑（LLM 调用无需确定性，
+        journal 规则 4）；审批驳回/取消后晚到的任务发现终态实例直接完成。
+        """
+        engine = self.workflow_engine
+        if not engine.enabled:
+            self.queue.fail(
+                job, "工作流引擎未启用（workflow_engine_enabled 默认关闭，dark launch）",
+                retryable=False,
+            )
+            return
+        payload = job.payload or {}
+        instance_id = str(payload.get("instance_id") or "")
+        node_id = str(payload.get("node_id") or "")
+        input_hash = str(payload.get("input_hash") or "")
+        missing = [
+            name
+            for name, value in (
+                ("instance_id", instance_id),
+                ("node_id", node_id),
+                ("input_hash", input_hash),
+            )
+            if not value
+        ]
+        if missing:
+            self.queue.fail(
+                job, f"workflow_bot_step 任务缺少字段：{missing}", retryable=False
+            )
+            return
+        try:
+            summary = engine.execute_bot_step(instance_id, node_id, input_hash)
+        except WorkflowError as exc:
+            # 引擎层校验/生命周期错误（无派发事件、bot 不存在等）不可重试。
+            self.queue.fail(job, f"工作流 bot 步任务永久失败：{exc}", retryable=False)
+            return
+        self.queue.complete(
+            job,
+            {
+                "instance_id": instance_id,
+                "node_id": node_id,
+                "status": summary.get("status") or "",
+                "suspend_reason": summary.get("suspend_reason") or "",
             },
         )
 

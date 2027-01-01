@@ -768,7 +768,14 @@ def _dsl_diff_summary(old_dsl: Any, new_dsl: Any) -> str:
 
 
 class InstanceBudget:
-    """实例级预算与累计记账；引擎把 WorkflowBudgetExceeded 转为挂起。"""
+    """实例级预算与累计记账；引擎把 WorkflowBudgetExceeded 转为挂起。
+
+    记账维度（P8 实例级成本字段，借用 quintinshaw per-agent usage 记账设计，
+    见 docs/research/2027-01-01-pi-workflow-packages-review.md 借用清单 #4）：
+    - ``steps``：逐笔流水（node_id + 本笔花销，bot_step 附 bot_id）；
+    - ``by_node``：按节点累计；
+    - ``by_bot``：按 bot 累计（多 bot 协作的每 bot 分账）。
+    """
 
     def __init__(self, budget: dict[str, Any], usage: dict[str, Any]) -> None:
         self.max_llm_calls = max(0, int(budget.get("max_llm_calls") or 0))
@@ -776,6 +783,12 @@ class InstanceBudget:
         self.llm_calls = max(0, int(usage.get("llm_calls") or 0))
         self.total_tokens = max(0, int(usage.get("total_tokens") or 0))
         self.steps: list[dict[str, Any]] = list(usage.get("steps") or [])
+        self.by_node: dict[str, dict[str, int]] = {
+            str(key): dict(value) for key, value in (usage.get("by_node") or {}).items()
+        }
+        self.by_bot: dict[str, dict[str, int]] = {
+            str(key): dict(value) for key, value in (usage.get("by_bot") or {}).items()
+        }
 
     def check_llm_headroom(self) -> None:
         if self.max_llm_calls and self.llm_calls >= self.max_llm_calls:
@@ -789,16 +802,44 @@ class InstanceBudget:
                 "恢复需注入 budget_topup 事件"
             )
 
-    def record(self, *, node_id: str, llm_calls: int = 0, total_tokens: int = 0) -> None:
-        if llm_calls or total_tokens:
-            self.llm_calls += int(llm_calls)
-            self.total_tokens += int(total_tokens)
-            self.steps.append(
-                {"node_id": node_id, "llm_calls": int(llm_calls), "total_tokens": int(total_tokens)}
+    def record(
+        self,
+        *,
+        node_id: str,
+        llm_calls: int = 0,
+        total_tokens: int = 0,
+        bot_id: str = "",
+    ) -> None:
+        if not (llm_calls or total_tokens):
+            return
+        self.llm_calls += int(llm_calls)
+        self.total_tokens += int(total_tokens)
+        entry: dict[str, Any] = {
+            "node_id": node_id,
+            "llm_calls": int(llm_calls),
+            "total_tokens": int(total_tokens),
+        }
+        if bot_id:
+            entry["bot_id"] = str(bot_id)
+        self.steps.append(entry)
+        node_bucket = self.by_node.setdefault(node_id, {"llm_calls": 0, "total_tokens": 0})
+        node_bucket["llm_calls"] = int(node_bucket.get("llm_calls") or 0) + int(llm_calls)
+        node_bucket["total_tokens"] = int(node_bucket.get("total_tokens") or 0) + int(total_tokens)
+        if bot_id:
+            bot_bucket = self.by_bot.setdefault(
+                str(bot_id), {"llm_calls": 0, "total_tokens": 0}
             )
+            bot_bucket["llm_calls"] = int(bot_bucket.get("llm_calls") or 0) + int(llm_calls)
+            bot_bucket["total_tokens"] = int(bot_bucket.get("total_tokens") or 0) + int(total_tokens)
 
     def usage_dict(self) -> dict[str, Any]:
-        return {"llm_calls": self.llm_calls, "total_tokens": self.total_tokens, "steps": self.steps}
+        return {
+            "llm_calls": self.llm_calls,
+            "total_tokens": self.total_tokens,
+            "steps": self.steps,
+            "by_node": self.by_node,
+            "by_bot": self.by_bot,
+        }
 
 
 # --------------------------------------------------------------------------
@@ -1208,6 +1249,62 @@ def _handle_condition(ctx: NodeContext) -> NodeResult:
     return NodeResult(status="done", output={"route": ""})
 
 
+def _bot_step_provenance(
+    node: NodeSpec,
+    ctx: NodeContext,
+    bot_id: str,
+    scope: str,
+    scope_id: str,
+) -> dict[str, Any]:
+    """产物 provenance：谁在哪个节点基于什么输入产出（输入摘要 = input_hash 前 8 位）。"""
+    return {
+        "bot_id": bot_id,
+        "node_id": node.id,
+        "input_hash": ctx.input_hash[:8],
+        "bot_scope": {"scope": scope, "scope_id": scope_id},
+        "capability": str(node.params.get("capability") or ""),
+    }
+
+
+def _run_bot_step_inline(
+    ctx: NodeContext,
+    bot: dict[str, Any],
+    bot_id: str,
+    scope: str,
+    scope_id: str,
+    question: str,
+) -> NodeResult:
+    """无队列部署（dark launch 单机 / 测试）的内联执行路径，语义与队列路径一致。"""
+    kernel = ctx.engine.kernel
+    bot_user = {
+        "id": f"bot:{bot_id}",
+        "username": f"bot-{bot.get('name') or bot_id}",
+        "role": "member",
+        "department": scope_id if scope == "department" else "",
+    }
+    result = kernel.run(
+        question=question,
+        mode="rag",
+        user=bot_user,
+        conversation={"id": f"workflow:{ctx.instance['id']}", "kb_id": ""},
+        history=[],
+        kb=ctx.engine._resolve_bot_kb(bot),
+        persona=str(bot.get("persona") or ""),
+        bot_id=bot_id,
+    )
+    answer = str(getattr(result, "answer", "") or "")
+    citations = getattr(result, "citations", None)
+    total_tokens = estimate_tokens(question) + estimate_tokens(answer)
+    ctx.budget.record(node_id=ctx.node.id, llm_calls=1, total_tokens=total_tokens, bot_id=bot_id)
+    output: dict[str, Any] = {
+        "answer": answer,
+        "provenance": _bot_step_provenance(ctx.node, ctx, bot_id, scope, scope_id),
+    }
+    if citations:
+        output["citations"] = _jsonable(citations)
+    return NodeResult(status="done", output=output)
+
+
 def _handle_bot_step(ctx: NodeContext) -> NodeResult:
     engine = ctx.engine
     kernel = engine.kernel
@@ -1229,41 +1326,73 @@ def _handle_bot_step(ctx: NodeContext) -> NodeResult:
     snapshot = (ctx.bot_snapshots or {}).get(node.id) or {}
     scope = str(snapshot.get("scope") or bot.get("scope") or "personal")
     scope_id = str(snapshot.get("scope_id") or bot.get("scope_id") or "")
-    bot_user = {
-        "id": f"bot:{bot.get('id')}",
-        "username": f"bot-{bot.get('name') or bot.get('id')}",
-        "role": "member",
-        "department": scope_id if scope == "department" else "",
-    }
+    bot_id = str(bot.get("id") or "")
     question = ctx.render(
         str(node.params.get("prompt") or node.params.get("question") or f"执行工作流步骤 {node.id}")
     )
-    result = kernel.run(
-        question=question,
-        mode="rag",
-        user=bot_user,
-        conversation={"id": f"workflow:{ctx.instance['id']}", "kb_id": ""},
-        history=[],
-        kb=engine._resolve_bot_kb(bot),
-        persona=str(bot.get("persona") or ""),
-        bot_id=str(bot.get("id") or ""),
+
+    # 队列结果回收（P9）：同 input_hash 的 bot_step_result 事件即该步的输出
+    # 证据（真相层 append-only，可回放）——worker 写完事件重入队后，引擎在
+    # 这里凭事件落地节点产物并记账。
+    result_event = ctx.latest_event("bot_step_result", node_id=node.id)
+    if (
+        result_event is not None
+        and str((result_event.get("payload") or {}).get("input_hash")) == ctx.input_hash
+    ):
+        payload = result_event.get("payload") or {}
+        usage = payload.get("usage") or {}
+        ctx.budget.record(
+            node_id=node.id,
+            bot_id=bot_id,
+            llm_calls=int(usage.get("llm_calls") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
+        )
+        output: dict[str, Any] = {
+            "answer": str(payload.get("answer") or ""),
+            "provenance": _bot_step_provenance(node, ctx, bot_id, scope, scope_id),
+        }
+        citations = payload.get("citations")
+        if citations:
+            output["citations"] = citations
+        return NodeResult(status="done", output=output)
+
+    if engine.bot_step_dispatcher is None:
+        # 无队列部署：内联同步执行（语义与队列路径一致，证据同样入 journal）。
+        return _run_bot_step_inline(ctx, bot, bot_id, scope, scope_id, question)
+
+    # 平台 worker 队列路径（bot_step 走平台队列，pi 只是执行后端之一）：
+    # 派发事件携带原始事实载体（8e5f859：上游 journal 产物原样直传，不做
+    # 有损总结——书面摘要实测丢失 53–61% 独占事实）；实例挂起 bot_wait，
+    # workflow_bot_step 任务由 worker 消费，结果以 bot_step_result 事件回填。
+    dispatched = ctx.latest_event("bot_step_dispatched", node_id=node.id)
+    if (
+        dispatched is None
+        or str((dispatched.get("payload") or {}).get("input_hash")) != ctx.input_hash
+    ):
+        ctx.emit_event(
+            "bot_step_dispatched",
+            {
+                "node_id": node.id,
+                "bot_id": bot_id,
+                "bot_name": str(bot.get("name") or ""),
+                "capability": str(node.params.get("capability") or ""),
+                "bot_scope": {"scope": scope, "scope_id": scope_id},
+                "input_hash": ctx.input_hash,
+                "question": question,
+                "evidence": {
+                    # 原始事实载体：上游产物 + 槽位原样入事件真相层。
+                    "inputs": _jsonable(ctx.inputs),
+                    "slots": _jsonable(ctx.slots),
+                },
+                "user_id": str(ctx.instance.get("created_by") or ""),
+                "conversation_id": str(ctx.instance.get("conversation_id") or ""),
+            },
+        )
+    return NodeResult(
+        status="suspend",
+        suspend_reason="bot_wait",
+        output={"node_id": node.id, "bot_id": bot_id, "input_hash": ctx.input_hash},
     )
-    answer = str(getattr(result, "answer", "") or "")
-    citations = getattr(result, "citations", None)
-    total_tokens = estimate_tokens(question) + estimate_tokens(answer)
-    ctx.budget.record(node_id=node.id, llm_calls=1, total_tokens=total_tokens)
-    # 产物 provenance：谁在哪个节点基于什么输入产出（输入摘要 = input_hash 前 8 位）。
-    provenance = {
-        "bot_id": str(bot.get("id") or ""),
-        "node_id": node.id,
-        "input_hash": ctx.input_hash[:8],
-        "bot_scope": {"scope": scope, "scope_id": scope_id},
-        "capability": str(node.params.get("capability") or ""),
-    }
-    output: dict[str, Any] = {"answer": answer, "provenance": provenance}
-    if citations:
-        output["citations"] = _jsonable(citations)
-    return NodeResult(status="done", output=output)
 
 
 NODE_HANDLERS: dict[str, Callable[[NodeContext], NodeResult]] = {
@@ -1306,6 +1435,7 @@ def _instance_summary(instance: dict[str, Any]) -> dict[str, Any]:
         "done_nodes": done,
         "total_nodes": len(states),
         "node_states": dict(states),
+        "budget": dict(instance.get("budget") or {}),
         "usage": (instance.get("usage") or {}),
         "scope_snapshot": dict(instance.get("scope_snapshot") or {}),
     }
@@ -1391,6 +1521,7 @@ class WorkflowEngine:
         bot_kb_resolver: Callable[[dict[str, Any]], Any] | None = None,
         escalation_handler: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
         progress_poster: Callable[[dict[str, Any], str], None] | None = None,
+        bot_step_dispatcher: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.settings = settings or SimpleNamespace()
@@ -1406,6 +1537,11 @@ class WorkflowEngine:
         self.bot_kb_resolver = bot_kb_resolver
         self.escalation_handler = escalation_handler
         self.progress_poster = progress_poster
+        # bot_step 的队列派发 seam（接线用）：``(kind, payload) -> None``，kind ∈
+        # {workflow_run, workflow_bot_step}。注入后 bot_step 走平台 worker 队列
+        # （挂起 bot_wait → worker 消费 → 事件回填 → 重入队续跑）；未注入（无
+        # 队列部署/测试）回退内联同步执行，语义与队列路径一致。
+        self.bot_step_dispatcher = bot_step_dispatcher
         # 同实例运行互斥（进程内，P9）：并发触发/恢复串行化，锁内重读状态。
         # 跨进程以 worker 队列串行消费 + journal 重放幂等兑顶。
         self._locks_guard = threading.Lock()
@@ -2055,6 +2191,68 @@ class WorkflowEngine:
         fresh = self.get_instance(instance_id)
         return _instance_summary(fresh or instance)
 
+    def pending_approvals(self, user: dict[str, Any]) -> list[dict[str, Any]]:
+        """当前用户可看到的待审批门列表（审批 UI 数据源）。
+
+        可见性 = 实例发起人本人或 admin（与实例详情接口同一套规则）；
+        ``can_approve`` 按 approval_requested 事件快照上的 scope 分级规则
+        （_can_approve_event）判定——无权限的卡点也展示（发起人需要知道
+        自己的流程卡在哪），但不可操作。
+        """
+        self._ensure_enabled()
+        user_id = str(user.get("id") or "")
+        role = str(user.get("role") or "member")
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workflow_instances WHERE status='suspended'"
+                " AND suspend_reason='approval_pending' ORDER BY created_at DESC LIMIT 200"
+            ).fetchall()
+            definition_names: dict[str, str] = {}
+            results: list[dict[str, Any]] = []
+            for row in rows:
+                instance = _row_to_instance(row)
+                is_owner = str(instance.get("created_by") or "") == user_id
+                if not is_owner and role != "admin":
+                    continue
+                events = self._load_events(conn, instance["id"])
+                requested: dict[str, dict[str, Any]] = {}
+                decided: set[str] = set()
+                for event in events:
+                    event_type = str(event.get("event_type"))
+                    payload = event.get("payload") or {}
+                    node_id = str(payload.get("node_id") or "")
+                    if event_type == "approval_requested":
+                        requested[node_id] = event
+                    elif event_type == "approval_decided":
+                        decided.add(node_id)
+                for node_id, event in requested.items():
+                    if node_id in decided:
+                        continue
+                    requirement = event.get("payload") or {}
+                    definition_id = str(instance.get("definition_id") or "")
+                    if definition_id not in definition_names:
+                        definition = self.get_definition(definition_id)
+                        definition_names[definition_id] = str((definition or {}).get("name") or "")
+                    results.append(
+                        {
+                            "instance_id": instance["id"],
+                            "definition_id": definition_id,
+                            "definition_name": definition_names[definition_id],
+                            "node_id": node_id,
+                            "approvers": str(requirement.get("approvers") or ""),
+                            "department": str(requirement.get("department") or ""),
+                            "requested_at": str(event.get("ts") or ""),
+                            "input_hash": str(requirement.get("input_hash") or ""),
+                            "can_approve": self._can_approve_event(requirement, user),
+                            "created_by": str(instance.get("created_by") or ""),
+                            "conversation_id": str(instance.get("conversation_id") or ""),
+                        }
+                    )
+            return results
+        finally:
+            conn.close()
+
     # ------------------------------------------------------------ events
 
     _EVENT_SEQ_RETRIES = 5
@@ -2280,6 +2478,7 @@ class WorkflowEngine:
                 return _instance_summary(instance)
             if instance["status"] == "suspended":
                 self._maybe_escalate_suspend_timeout(instance)
+                self._redispatch_bot_wait(self.get_instance(instance_id) or instance)
                 return _instance_summary(self.get_instance(instance_id) or instance)
             return self._run_loop(instance)
 
@@ -2297,8 +2496,219 @@ class WorkflowEngine:
             return _instance_summary(instance)
         if instance["status"] == "suspended":
             self._maybe_escalate_suspend_timeout(instance)
+            self._redispatch_bot_wait(self.get_instance(instance_id) or instance)
             return _instance_summary(self.get_instance(instance_id) or instance)
         return self._serialized_run(instance_id)
+
+    # -------------------------------------------------- bot_step queue seam
+
+    def _dispatch_bot_step_job(self, instance: dict[str, Any], node_id: str, input_hash: str) -> None:
+        """派发 workflow_bot_step 任务（best-effort，P4）：失败只记日志，实例
+
+        保持挂起 bot_wait；丢失的任务由 run() 的重派发兑底（幂等：任务处理端
+        凭 bot_step_result 事件去重，重复入队无害）。
+        """
+        if self.bot_step_dispatcher is None:
+            return
+        payload = {
+            "instance_id": str(instance.get("id") or ""),
+            "definition_id": str(instance.get("definition_id") or ""),
+            "node_id": str(node_id),
+            "input_hash": str(input_hash),
+            "user_id": str(instance.get("created_by") or ""),
+            "conversation_id": str(instance.get("conversation_id") or ""),
+        }
+        try:
+            self.bot_step_dispatcher("workflow_bot_step", payload)
+        except Exception as exc:  # noqa: BLE001 - 派发失败不阻断引擎（P4）
+            LOG.warning("workflow bot step dispatch failed: %s", exc)
+
+    def _dispatch_workflow_run(self, instance: dict[str, Any]) -> None:
+        """bot 步完成后重入队 workflow_run 续跑（best-effort，P4）。"""
+        if self.bot_step_dispatcher is None:
+            return
+        payload = {
+            "instance_id": str(instance.get("id") or ""),
+            "definition_id": str(instance.get("definition_id") or ""),
+            "user_id": str(instance.get("created_by") or ""),
+            "conversation_id": str(instance.get("conversation_id") or ""),
+        }
+        try:
+            self.bot_step_dispatcher("workflow_run", payload)
+        except Exception as exc:  # noqa: BLE001 - 派发失败不阻断引擎（P4）
+            LOG.warning("workflow run redispatch failed: %s", exc)
+
+    def _redispatch_bot_wait(self, instance: dict[str, Any]) -> None:
+        """挂起在 bot_wait 的实例重派发 bot 任务（任务丢失的死锁兑底，幂等）。
+
+        run() 对挂起实例的每次触达都会走到这里：派发是幂等的（任务处理端凭
+        bot_step_result 事件去重），不会产生重复 bot 调用。
+        """
+        if self.bot_step_dispatcher is None:
+            return
+        if instance.get("status") != "suspended" or instance.get("suspend_reason") != "bot_wait":
+            return
+        node_id = str(instance.get("current_node_id") or "")
+        if not node_id:
+            return
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT payload_json FROM workflow_events WHERE instance_id=?"
+                " AND event_type='bot_step_dispatched' ORDER BY seq DESC LIMIT 1",
+                (instance["id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return
+        payload = load_json(row["payload_json"], {})
+        if str(payload.get("node_id") or "") != node_id:
+            return
+        input_hash = str(payload.get("input_hash") or "")
+        if input_hash:
+            self._dispatch_bot_step_job(instance, node_id, input_hash)
+
+    def execute_bot_step(self, instance_id: str, node_id: str, input_hash: str) -> dict[str, Any]:
+        """worker 消费 workflow_bot_step 任务的执行端（P9 幂等）。
+
+        - 凭 bot_step_dispatched 事件取证（question/evidence/bot 快照）：拒绝
+          无派发事件的盲执行；
+        - 同 input_hash 的 bot_step_result 事件已存在时不再调 bot（任务重投递
+          安全），直接重入队 workflow_run；
+        - 崩溃窗口（bot 已调、事件未写）由任务重试重跑——LLM 调用无需确定性
+          （journal 规则 4），无重复业务副作用。
+        """
+        self._ensure_enabled()
+        instance = self.get_instance(instance_id)
+        if instance is None:
+            raise WorkflowError("工作流实例不存在")
+        with self._instance_lock(instance_id):
+            instance = self.get_instance(instance_id)
+            if instance is None:
+                raise WorkflowError("工作流实例不存在")
+            if instance["status"] in {"completed", "failed", "cancelled"}:
+                # 终态实例不再执行（审批驳回/取消后晚到的任务不烧 token）。
+                return _instance_summary(instance)
+            conn = self._conn()
+            try:
+                events = self._load_events(conn, instance_id)
+                dispatch_payload: dict[str, Any] = {}
+                for event in reversed(events):
+                    if str(event.get("event_type")) != "bot_step_dispatched":
+                        continue
+                    payload = event.get("payload") or {}
+                    if str(payload.get("node_id")) != node_id:
+                        continue
+                    if str(payload.get("input_hash")) != input_hash:
+                        continue
+                    dispatch_payload = payload
+                    break
+                if not dispatch_payload:
+                    raise WorkflowError(
+                        f"节点 {node_id} 没有匹配 input_hash={input_hash[:8]} 的"
+                        "bot_step_dispatched 事件（拒绝盲执行）"
+                    )
+                has_result = any(
+                    str(event.get("event_type")) == "bot_step_result"
+                    and str((event.get("payload") or {}).get("node_id")) == node_id
+                    and str((event.get("payload") or {}).get("input_hash")) == input_hash
+                    for event in events
+                )
+                if not has_result:
+                    self._execute_bot_step_payload(conn, instance, node_id, dispatch_payload)
+                # bot 结果已回填真相层：挂起在 bot_wait 的实例翻回 running，
+                # 随后的 workflow_run 凭事件回收产物并续跑（与 approval 恢复
+                # 同一形态：事件先落库，状态翻转在后，P5/P9）。其他挂起原因
+                # （如审批卡点）不被晚到的 bot 任务错误恢复。
+                if (
+                    instance["status"] == "suspended"
+                    and instance.get("suspend_reason") == "bot_wait"
+                ):
+                    with conn:
+                        conn.execute(
+                            "UPDATE workflow_instances SET status='running',"
+                            " suspend_reason='' WHERE id=?",
+                            (instance["id"],),
+                        )
+                        self._append_event(
+                            conn,
+                            instance["id"],
+                            "instance_resumed",
+                            {
+                                "event": "bot_result",
+                                "from_status": "suspended",
+                                "force_side_effect": False,
+                                "node_id": node_id,
+                            },
+                        )
+                # 续跑：重入队 workflow_run（best-effort；派发失败由任务重试兜底）。
+                self._dispatch_workflow_run(instance)
+                return _instance_summary(self.get_instance(instance_id) or instance)
+            finally:
+                conn.close()
+
+    def _execute_bot_step_payload(
+        self,
+        conn: Any,
+        instance: dict[str, Any],
+        node_id: str,
+        dispatch_payload: dict[str, Any],
+    ) -> None:
+        """以 bot 自身身份执行一步（权限不继承，P1）并写 bot_step_result 事件。"""
+        kernel = self.kernel
+        bots = self.bots
+        if kernel is None or bots is None:
+            raise WorkflowError("bot_step 需要 AgentKernel 与 BotStore（引擎未配置 bot 服务）")
+        bot_id = str(dispatch_payload.get("bot_id") or "")
+        getter = getattr(bots, "get", None)
+        bot = getter(bot_id) if callable(getter) and bot_id else None
+        if bot is None or not bool(bot.get("enabled", True)):
+            raise WorkflowError(f"目标 bot {bot_id or '?'} 不存在或未启用")
+        if str(bot.get("status") or "active") != "active":
+            raise WorkflowError(f"目标 bot {bot.get('name') or bot_id} 不是 active 状态")
+        bot_scope = dispatch_payload.get("bot_scope") or {}
+        scope = str(bot_scope.get("scope") or bot.get("scope") or "personal")
+        scope_id = str(bot_scope.get("scope_id") or bot.get("scope_id") or "")
+        question = str(dispatch_payload.get("question") or "")
+        if not question:
+            raise WorkflowError(f"节点 {node_id} 的派发事件缺 question（拒绝盲执行）")
+        bot_user = {
+            "id": f"bot:{bot_id}",
+            "username": f"bot-{bot.get('name') or bot_id}",
+            "role": "member",
+            "department": scope_id if scope == "department" else "",
+        }
+        result = kernel.run(
+            question=question,
+            mode="rag",
+            user=bot_user,
+            conversation={"id": f"workflow:{instance['id']}", "kb_id": ""},
+            history=[],
+            kb=self._resolve_bot_kb(bot),
+            persona=str(bot.get("persona") or ""),
+            bot_id=bot_id,
+        )
+        answer = str(getattr(result, "answer", "") or "")
+        citations = getattr(result, "citations", None)
+        total_tokens = estimate_tokens(question) + estimate_tokens(answer)
+        with conn:
+            self._append_event(
+                conn,
+                instance["id"],
+                "bot_step_result",
+                {
+                    "node_id": node_id,
+                    "input_hash": str(dispatch_payload.get("input_hash") or ""),
+                    "bot_id": bot_id,
+                    "bot_scope": {"scope": scope, "scope_id": scope_id},
+                    "capability": str(dispatch_payload.get("capability") or ""),
+                    "answer": answer,
+                    "citations": _jsonable(citations) if citations else [],
+                    "usage": {"llm_calls": 1, "total_tokens": total_tokens},
+                },
+                actor=f"bot:{bot_id}",
+            )
 
     def record_resume(
         self, instance_id: str, event_payload: dict[str, Any] | None = None
@@ -2924,6 +3334,12 @@ class WorkflowEngine:
                             instance,
                             f"工作流挂起（{result.suspend_reason}，节点 {node.id}），等待外部事件恢复",
                         )
+                        if result.suspend_reason == "bot_wait":
+                            # bot_step 已派发事件入真相层，这里补发队列任务
+                            #（best-effort，P4）；丢失由 run() 重派发兑底。
+                            self._dispatch_bot_step_job(
+                                instance, node.id, str((result.output or {}).get("input_hash") or "")
+                            )
                         instance["status"] = "suspended"
                         instance["suspend_reason"] = result.suspend_reason
                         instance["node_states"] = node_states
@@ -3084,6 +3500,7 @@ def wire_workflow_engine(
     bots: Any = None,
     tools: Any = None,
     sandbox: Any = None,
+    bot_step_dispatcher: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> WorkflowEngine:
     """把引擎接进主流程的统一工厂（web 进程与 worker 进程同参同行为）。
 
@@ -3108,6 +3525,7 @@ def wire_workflow_engine(
         bot_kb_resolver=_make_bot_kb_resolver(kb_registry),
         progress_poster=poster,
         escalation_handler=_make_escalation_notifier(poster),
+        bot_step_dispatcher=bot_step_dispatcher,
     )
 
 

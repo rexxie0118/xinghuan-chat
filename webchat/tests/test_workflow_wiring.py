@@ -359,6 +359,146 @@ class WorkerWorkflowRunTest(unittest.TestCase):
         self.assertEqual(job.result["suspend_reason"], "form_slot_pending")
 
 
+class WorkerBotStepQueueTest(unittest.TestCase):
+    """bot_step 接平台 worker 队列（第二跑范围 1）：派发 → worker 消费
+    workflow_bot_step → 事件回填 → 重入队 workflow_run → 完成（端到端）。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-botstep-queue-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self.queue = InMemoryJobQueue()
+        self.kernel = FakeKernel()
+        self.bots = FakeBotsForWiring(
+            {
+                "bot-finance": {
+                    "id": "bot-finance",
+                    "name": "finance-assistant",
+                    "persona": "财务助手",
+                    "scope": "department",
+                    "scope_id": "产品部",
+                    "status": "active",
+                    "enabled": True,
+                }
+            }
+        )
+        self.worker = Worker.__new__(Worker)
+        self.worker.settings = SimpleNamespace(db_path=self.db_path)
+        self.worker.queue = self.queue
+        self.engine = WorkflowEngine(
+            self.db_path,
+            settings=settings(),
+            kb=FakeKB({"enabled": True}),
+            chat=FakeChat(),
+            tools=FakeTools(),
+            kernel=self.kernel,
+            bots=self.bots,
+            sandbox=FakeSandbox(),
+            # 同真实 Worker 接线：派发 seam 指向 worker 的入队方法。
+            bot_step_dispatcher=self.worker._enqueue_engine_job,
+        )
+        self.worker.workflow_engine = self.engine
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (MEMBER["id"], MEMBER["username"], MEMBER["username"], "x",
+                     MEMBER["department"], MEMBER["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _bot_flow(self) -> dict:
+        dsl = _dsl(7)
+        dsl["name"] = "botstep-queue-e2e"
+        dsl["nodes"] = [
+            {"id": "ask", "type": "bot_step", "bot": "finance-assistant",
+             "capability": "erp.payment"},
+            {"id": "done", "type": "tool_step", "tool": "test.echo"},
+        ]
+        dsl["edges"] = [{"from": "ask", "to": "done"}]
+        return dsl
+
+    def _job(self, payload: dict, *, kind: str = "workflow_bot_step", job_id: str = "job_wf_bot") -> Job:
+        return Job(
+            id=job_id,
+            user_id=MEMBER["id"],
+            conversation_id="",
+            kind=kind,
+            payload=payload,
+        )
+
+    def test_worker_consumes_bot_step_job_end_to_end(self):
+        definition = self.engine.create_definition(MEMBER, self._bot_flow())
+        self.engine.approve_definition(definition["id"], MEMBER)
+        summary = self.engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "bot_wait")
+        instance_id = summary["instance_id"]
+        # 派发已入队：取 workflow_bot_step 任务交给 worker
+        job = self.queue.dequeue()
+        self.assertIsNotNone(job)
+        self.assertEqual(job.kind, "workflow_bot_step")
+        self.worker.process(job)
+        self.assertEqual(job.status, "completed", job.error)
+        self.assertEqual(len(self.kernel.calls), 1)
+        self.assertEqual(self.kernel.calls[0]["user"]["id"], "bot:bot-finance")
+        # 引擎重入队 workflow_run → worker 消费 → 实例完成
+        run_job = self.queue.dequeue()
+        self.assertIsNotNone(run_job)
+        self.assertEqual(run_job.kind, "workflow_run")
+        self.worker.process(run_job)
+        self.assertEqual(run_job.status, "completed", run_job.error)
+        final = self.engine.get_instance(instance_id)
+        self.assertEqual(final["status"], "completed")
+        journal = self.engine.list_journal(instance_id)
+        ask_entry = [e for e in journal if e.node_id == "ask"][0]
+        self.assertEqual(ask_entry.output["answer"], "bot 已完成该步骤并附引用")
+        usage = final["usage"]
+        self.assertEqual(usage["by_bot"]["bot-finance"]["llm_calls"], 1)
+        # 任务重投递安全：同一载荷再投一次，bot 不重复调用
+        self.worker.process(self._job(dict(job.payload), job_id="job_wf_bot_retry"))
+        self.assertEqual(len(self.kernel.calls), 1, "bot_step_result 事件去重（P9）")
+
+    def test_worker_bot_step_job_validation_fails_without_retry(self):
+        cases = [
+            {},
+            {"instance_id": "wfi-x", "node_id": "ask"},
+        ]
+        for index, payload in enumerate(cases):
+            job = self._job(payload, job_id=f"job_wf_bad_{index}")
+            self.worker.process(job)
+            self.assertEqual(job.status, "failed")
+            self.assertIn("缺少字段", job.error)
+        self.assertEqual(self.queue.metrics()["dead"], len(cases))
+
+    def test_worker_bot_step_unknown_instance_fails_without_retry(self):
+        job = self._job(
+            {"instance_id": "wfi-ghost", "node_id": "ask", "input_hash": "a" * 64},
+            job_id="job_wf_ghost",
+        )
+        self.worker.process(job)
+        self.assertEqual(job.status, "failed")
+        self.assertIn("永久失败", job.error)
+
+    def test_disabled_engine_fails_bot_step_job_without_retry(self):
+        engine = WorkflowEngine(
+            self.db_path,
+            settings=settings(workflow_engine_enabled=False),
+            kb=FakeKB({"enabled": True}),
+        )
+        self.worker.workflow_engine = engine
+        job = self._job({"instance_id": "wfi-x", "node_id": "ask", "input_hash": "a"})
+        self.worker.process(job)
+        self.assertEqual(job.status, "failed")
+        self.assertIn("未启用", job.error)
+
+
 class WhitelistFreezeTest(unittest.TestCase):
     """接线项 2：tool 白名单随审批冻结，scope 快照随实例持久化。"""
 
