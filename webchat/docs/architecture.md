@@ -18,12 +18,23 @@ FastAPI (webchat/main.py)
        ├─ AgentRunner 组装 trace / citations / meta
        └─ SandboxRunner.run(RunRequest) → RunResult
             │
-            └─ LocalSubprocessRunner（当前）
-               DockerSandboxRunner（未来）
-               K8sJobRunner（未来）
+            └─ LocalHardenedRunner（默认 · seatbelt/bwrap）
+               LocalSubprocessRunner（dev-only · WEBCHAT_SANDBOX=local 显式回退）
+               AppleContainerRunner（apple-container）
+               DockerSandboxRunner / K8sJobRunner（未来）
 ```
 
 **关键约束：AgentRunner 不直接调用 `subprocess`**。它只依赖 `SandboxRunner` 协议。这样换执行后端时，Agent 编排、数据库、SSE、UI 都不用改。
+
+**默认沙箱档（2027-01-02 起）**：`WEBCHAT_SANDBOX=local-hardened`——OS 原语沙箱
+（macOS seatbelt / Linux bwrap，profile 与语义见
+[architecture/2027-01-02-sandbox-local-hardened.svg](architecture/2027-01-02-sandbox-local-hardened.svg)
+与 [sandbox/profiles/README.md](../sandbox/profiles/README.md)）。语义：可写面
+（in/out 运行根；pi 档 = worktree + 系统临时目录 + data_dir/runs）、其余只读、
+宿主凭据路径拒读、网络默认断（pi 档出站放行）、fail-closed（后端/profile 缺失
+即拒绝执行，绝不静默回退无沙箱档）。无沙箱 `local` 降级为显式 dev-only。
+selfiter pi 后端另接 `HardenedPiProcessFactory`（进程工厂适配器，不走
+SandboxRunner；`WEBCHAT_PI_SANDBOX_HARDENED=0` 一键回退）。
 
 ## 1. SandboxRunner
 
@@ -160,13 +171,16 @@ class ArtifactStore(Protocol):
 - 不实现 Docker/K8s runner
 - 不持久化生成文件
 - 不做 per-user 执行配额/队列
-- 不做强沙箱
+- OS 原语沙箱档已落地（local-hardened 默认）；容器档的「文件系统不可见性」仍不做
 
 但接口、目录语义、`RunResult.artifacts` 和注册表已经留好，后续接入时不需要重写 Agent 编排或前端触发逻辑。
 
 ## 5. 相关文件
 
 - [sandbox/__init__.py](../sandbox/__init__.py)
+- [sandbox/hardened.py](../sandbox/hardened.py)
+- [sandbox/hardened_pi.py](../sandbox/hardened_pi.py)
+- [sandbox/profiles/](../sandbox/profiles/README.md)
 - [sandbox/local.py](../sandbox/local.py)
 - [agent.py](../agent.py)
 - [agent_defs.py](../agent_defs.py)

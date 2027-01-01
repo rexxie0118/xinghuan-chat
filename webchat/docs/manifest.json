@@ -1308,6 +1308,13 @@
       "date": "2027-01-02",
       "src": "architecture/2027-01-02-workflow-bot-biz.svg",
       "note": "bot_step 二段式接平台 worker 队列（派发事件携带原始事实证据、workflow_bot_step 幂等执行、结果事件回填、bot_wait 挂起/重派发兑底）；审批 UI 闭环（approvals 列表 + 批准/驳回写回 journal）；per-bot 成本分账（usage by_bot/by_node）；多 bot 接力依赖序。"
+    },
+    {
+      "id": "2027-01-02-sandbox-local-hardened",
+      "label": "2027-01-02 · Sandbox LocalHardened（OS 原语沙箱档）",
+      "date": "2027-01-02",
+      "src": "architecture/2027-01-02-sandbox-local-hardened.svg",
+      "note": "SandboxRunner 注册表新增 local-hardened（默认）：seatbelt（本机实测）/ bwrap（未实测，landlock 仅文档）+ 借用清单语义（可写面/只读+凭据拒读/断网/fail-closed）；无沙箱 local 降级 dev-only（WEBCHAT_SANDBOX=local 一键回退）；selfiter pi 后端接 HardenedPiProcessFactory（net 档，WEBCHAT_PI_SANDBOX_HARDENED=0 回退）；协议零改动（P6）。"
     }
   ]
 }

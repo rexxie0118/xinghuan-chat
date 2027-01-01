@@ -9,7 +9,9 @@
       Code Mode（code_mode.run 回调编排，gate 默认关）；2027-01-01 起新增工作流引擎
       （版本化 DSL + journal 前缀重放 + 审批挂起恢复，gate 默认关）；2027-01-02 工作流
       bot 业务化批次：bot_step 接平台 worker 队列（证据入 journal 可回放）+ 审批卡点接 UI
-      + 多 bot 接力（persona/记忆归属不串）+ per-bot 成本记账。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
+      + 多 bot 接力（persona/记忆归属不串）+ per-bot 成本记账。2027-01-02 新增 OS 原语沙箱档
+      LocalHardenedRunner（macOS seatbelt / Linux bwrap，脚本档默认；无沙箱 local 降级 dev-only）
+      + selfiter pi 后端 hardened 进程工厂。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
     </p>
     <div class="meta-row">
       <span>运行栈：PG 16 + pgvector HNSW + Redis 8 + Worker</span>
@@ -22,7 +24,7 @@
     <h2>主架构图</h2>
     <figure class="diagram">
       <img src="/docs/architecture/2026-12-31-code-mode.svg" alt="星环 Chat 当前主架构" />
-      <figcaption>Browser → FastAPI(闸门/队列) → AgentKernel(检查点) → Sandbox → Worker/Redis/PostgreSQL；Pi 常驻引擎与外部 ReAct 并列；Tool Registry 引擎框新增 code_run 回调编排（Local subprocess stdio 通道，gate 默认关）</figcaption>
+      <figcaption>Browser → FastAPI(闸门/队列) → AgentKernel(检查点) → Sandbox（默认 local-hardened：seatbelt/bwrap，见 architecture/2027-01-02-sandbox-local-hardened.svg） → Worker/Redis/PostgreSQL；Pi 常驻引擎与外部 ReAct 并列；Tool Registry 引擎框新增 code_run 回调编排（Local subprocess stdio 通道，gate 默认关）</figcaption>
     </figure>
   </section>
 
@@ -37,6 +39,7 @@
         <tr><td>Worker</td><td>独立 Python 进程</td><td>消费队列，执行 AgentRunner；bot 解析、checkpoint 续跑、幂等写回</td><td><span class="status done">运行中</span></td></tr>
         <tr><td>Bot / 脚本目录</td><td><code>webchat/data/bot_scripts</code> 或 admin 配置（含 .git 则只读）</td><td>常驻 Bot 人设 / 现场 / 脚本审批门禁</td><td><span class="status done">运行中</span></td></tr>
         <tr><td>Apple Container</td><td><code>xh-isolated</code></td><td>导入 Agent / Skill / Bot 脚本执行</td><td><span class="status done">运行中</span></td></tr>
+        <tr><td>OS 原语沙箱档</td><td><code>webchat/sandbox/hardened.py</code>（默认 <code>WEBCHAT_SANDBOX=local-hardened</code>）</td><td>脚本执行默认档：seatbelt（macOS，本机已实测）/ bwrap（Linux，未实测）；无沙箱 local 降级 dev-only；selfiter pi 后端另接 hardened 进程工厂（net 档）</td><td><span class="status done">运行中</span></td></tr>
         <tr><td>对象存储 / 文件</td><td><code>webchat/data</code></td><td>artifacts、memory_media、控制面备份</td><td><span class="status done">本地</span></td></tr>
         <tr><td>DeepSeek API</td><td>外部 HTTPS</td><td>回答模型；本地 hash embedding</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Tavily / Web</td><td>外部 HTTPS</td><td>web_search / web_fetch</td><td><span class="status done">已配置</span></td></tr>
@@ -144,7 +147,14 @@ pg_isready -h 127.0.0.1 -p 5432</pre>
       <li>执行池 Phase B-1（PG 队列 + Executor daemon + NOTIFY/SSE）协议已冻结、尚未实施；</li>
       <li>常驻 Bot 的「常驻」指持久身份与现场记忆，不含定时/自主触发；</li>
       <li>Code Mode（code_mode.run 回调编排）默认关闭（<code>WEBCHAT_CODE_MODE_ENABLED</code>），
-          回调仅 LocalSubprocessRunner 支持，Apple Container / Docker 是预留扩展点；</li>
+          回调仅 local 系 runner 支持（LocalSubprocessRunner 及其沙箱子类 LocalHardenedRunner），
+          Apple Container / Docker 是预留扩展点；</li>
+      <li>OS 原语沙箱档（<code>WEBCHAT_SANDBOX=local-hardened</code> 默认）：seatbelt profile 随仓库版本化，
+          语义 = 可写面（运行根/worktree+临时目录+data_dir/runs）+ 其余只读 + 凭据路径拒读 + 网络默认断
+          （pi 档出站放行）+ fail-closed（后端/profile 缺失即拒绝执行，绝不静默回退无沙箱 local，
+          见 architecture/2027-01-02-sandbox-local-hardened.svg 与 profiles/README.md）；
+          无沙箱 <code>local</code> 降级为显式 dev-only（<code>WEBCHAT_SANDBOX=local</code> 一键回退，非 dev 禁用）；
+          bwrap 档为桩测试未实测（P2 如实标注），上线 Linux 前须在真实宿主复跑语义用例；</li>
       <li>工作流引擎（<code>WEBCHAT_WORKFLOW_ENGINE</code> + kb.config <code>workflow.enabled</code> 双开关）默认关闭（dark launch），
           关闭时所有 API 入口 403、worker workflow_* 任务死信、聊天主流程零变化；前端工作流入口由
           <code>/api/meta</code> 的 <code>workflow.enabled</code> 镜像显隐。阶段一已接线：API + worker 队列消费
