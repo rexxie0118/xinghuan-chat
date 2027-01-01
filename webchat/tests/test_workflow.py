@@ -437,9 +437,10 @@ class WorkflowTest(unittest.TestCase):
         })
         self.assertEqual(summary["status"], "completed")
         self.assertGreater(self.chat.calls, chat_calls, "失配之后的 llm 步必须真实执行")
+        # 不可逆 submit 节点写前哨兵占两个条目（started+done），其余四步各一个。
         self.assertEqual(
-            len(engine.list_journal(instance_id)), journal_len + 6,
-            "全部六步重新入 journal（旧条目保留，P5）",
+            len(engine.list_journal(instance_id)), journal_len + 7,
+            "全部六步重新入 journal（submit 含写前哨兵两条；旧条目保留，P5）",
         )
 
     # ------------------------------------------------ approval_gate 挂起恢复

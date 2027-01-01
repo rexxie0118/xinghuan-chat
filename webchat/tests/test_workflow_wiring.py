@@ -565,5 +565,234 @@ class WhitelistFreezeTest(unittest.TestCase):
         self.assertEqual(bot_call["user"]["department"], "产品部", "scope 按快照执行，不漂移")
 
 
+class IdempotencyTest(unittest.TestCase):
+    """接线项 3：实例级幂等键（输入哈希）+ 副作用节点重跑不重复执行。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-idem-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self._seed_user(MEMBER)
+        self._seed_user(MANAGER)
+        self.chat = FakeChat()
+        self.tools = FakeTools()
+        self.kernel = FakeKernel()
+        self.bots = FakeBotsForWiring()
+        self.sandbox = FakeSandbox()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _seed_user(self, user: dict) -> None:
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (user["id"], user["username"], user["username"], "x",
+                     user["department"], user["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def engine(self) -> WorkflowEngine:
+        return WorkflowEngine(
+            self.db_path,
+            settings=settings(),
+            kb=FakeKB({"enabled": True}),
+            chat=self.chat,
+            tools=self.tools,
+            kernel=self.kernel,
+            bots=self.bots,
+            sandbox=self.sandbox,
+        )
+
+    def approved_definition(self, engine: WorkflowEngine, dsl=None) -> dict:
+        definition = engine.create_definition(MEMBER, dsl or _dsl(1))
+        engine.approve_definition(definition["id"], MEMBER)
+        return engine.get_definition(definition["id"])
+
+    def _stored_key(self, instance_id: str) -> str:
+        conn = connect(self.db_path)
+        try:
+            return str(
+                conn.execute(
+                    "SELECT idempotency_key FROM workflow_instances WHERE id=?",
+                    (instance_id,),
+                ).fetchone()["idempotency_key"]
+            )
+        finally:
+            conn.close()
+
+    def test_auto_key_from_input_hash_dedupes(self):
+        """无显式幂等键 → definition 身份 + 输入哈希自动键（journal 双键同源）。"""
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        first = engine.create_instance(definition["id"], user=MEMBER, inputs={"period": "2027-01"})
+        second = engine.create_instance(definition["id"], user=MEMBER, inputs={"period": "2027-01"})
+        self.assertEqual(first["instance_id"], second["instance_id"], "同定义同输入命中同一实例")
+        self.assertTrue(self._stored_key(first["instance_id"]).startswith("auto:"))
+        other = engine.create_instance(definition["id"], user=MEMBER, inputs={"period": "2027-02"})
+        self.assertNotEqual(first["instance_id"], other["instance_id"], "不同输入是新实例")
+
+    def test_dsl_idempotency_template_renders_inputs(self):
+        """DSL 幂等键模板 {inputs.x} 占位符按初始输入渲染（替换占位符）。"""
+        engine = self.engine()
+        dsl = _dsl(2)
+        dsl["idempotency_key"] = "expense:{inputs.user_id}:{inputs.period}"
+        definition = self.approved_definition(engine, dsl)
+        first = engine.create_instance(
+            definition["id"], user=MEMBER, inputs={"user_id": "u-1", "period": "2027-01"}
+        )
+        self.assertEqual(self._stored_key(first["instance_id"]), "expense:u-1:2027-01")
+        second = engine.create_instance(
+            definition["id"], user=MEMBER, inputs={"user_id": "u-1", "period": "2027-01"}
+        )
+        self.assertEqual(first["instance_id"], second["instance_id"])
+
+    def test_concurrent_same_key_creates_single_instance(self):
+        """并发同键提交：唯一索引裁决，全部拿到同一实例（P9）。"""
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        results: list[dict] = []
+        lock = threading.Lock()
+
+        def _create():
+            summary = engine.create_instance(
+                definition["id"], user=MEMBER, inputs={"period": "2027-01"}
+            )
+            with lock:
+                results.append(summary)
+
+        threads = [threading.Thread(target=_create) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        ids = {item["instance_id"] for item in results}
+        self.assertEqual(len(ids), 1, f"并发同键收敛到同一实例：{ids}")
+        conn = connect(self.db_path)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM workflow_instances"
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+
+    def _run_to_gate_approved(self, engine: WorkflowEngine, definition: dict) -> str:
+        instance_id = engine.create_instance(definition["id"], user=MEMBER)["instance_id"]
+        engine.record_resume(
+            instance_id,
+            {
+                "type": "slot_fill",
+                "node_id": "collect",
+                "values": {"invoice_no": "INV-1", "amount": "300.00"},
+            },
+        )
+        engine.run(instance_id)
+        engine.record_resume(
+            instance_id,
+            {"type": "approval", "node_id": "gate", "decision": "approved", "actor": MANAGER},
+        )
+        return instance_id
+
+    def test_irreversible_crash_window_blocks_replay_until_forced(self):
+        """崩溃窗口（副作用已执行、done 未落）：默认拒绝重放，force 显式接管。"""
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id = self._run_to_gate_approved(engine, definition)
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        submit_calls = len([c for c in self.tools.calls if c[0] == "test.submit"])
+        self.assertEqual(submit_calls, 1)
+        # 模拟崩溃窗口：副作用已发生但 done 条目没来得及写（删 done 条目 +
+        # 实例状态回 running）——白盒构造，语义同「进程死于工具返回之后」。
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "DELETE FROM workflow_journal WHERE instance_id=? AND node_id='submit'"
+                    " AND status='done'",
+                    (instance_id,),
+                )
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}', completed_at='' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        # 恢复（等价 worker 重投递）：started 哨兵拦截，不重放副作用。
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "failed")
+        events = engine.list_events(instance_id)
+        node_failed = [e for e in events if e["event_type"] == "node_failed"]
+        self.assertTrue(node_failed)
+        self.assertIn(
+            "副作用结果未知",
+            str(node_failed[-1]["payload"].get("error")),
+            "拦截语义进 node_failed 事件（真相层，P5）",
+        )
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls,
+            "未 force 前不得重执行不可逆节点",
+        )
+        # 再来一次普通 retry：依然拦截（决定权在人）。
+        summary = engine.resume(instance_id, {"type": "retry", "actor": MANAGER})
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls,
+        )
+        # force 显式接管：真实重执行一次，记审计事件。
+        summary = engine.resume(
+            instance_id,
+            {"type": "retry", "force_side_effect": True, "actor": MANAGER},
+        )
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls + 1,
+            "force 后恰好重执行一次",
+        )
+        events = engine.list_events(instance_id)
+        self.assertTrue(
+            any(e["event_type"] == "side_effect_forced_retry" for e in events),
+            "强制重试记审计事件",
+        )
+
+    def test_started_then_done_pair_replays_without_reexecution(self):
+        """started+done 成对条目：重放复用 done，不重执行副作用（哨兵透明）。"""
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id = self._run_to_gate_approved(engine, definition)
+        engine.run(instance_id)
+        submit_calls = len([c for c in self.tools.calls if c[0] == "test.submit"])
+        journal = engine.list_journal(instance_id)
+        statuses = [entry.status for entry in journal if entry.node_id == "submit"]
+        self.assertEqual(statuses, ["started", "done"], "不可逆节点留写前哨兵")
+        # 进程死亡模拟：状态丢失，journal 完整。
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls,
+            "重放复用 done 条目，不重执行副作用",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

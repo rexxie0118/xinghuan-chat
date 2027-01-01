@@ -45,7 +45,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from .db import connect
+from .db import connect, is_integrity_error
 from .util import dump_json, iso, load_json, new_id, utcnow
 
 try:  # pragma: no cover - kb is always importable inside the checkout
@@ -1311,6 +1311,30 @@ def _instance_summary(instance: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _derive_instance_key(
+    definition_id: str, dsl_version: int, inputs: dict[str, Any] | None
+) -> str:
+    """实例级幂等键（输入哈希，journal 双键设计同源，P9）。
+
+    双键 = 身份（definition_id + dsl_version）+ 内容（规范化 initial_inputs）。
+    同定义同版本的相同输入重复提交命中同一实例——重复提交不得重放副作用
+    （spec §2：报销的重复提交 = 重复打款是 P9 反面案例）。显式幂等键
+    （调用参数或 DSL idempotency_key 模板）优先于自动键。
+    """
+    canonical = json.dumps(
+        {
+            "definition_id": str(definition_id),
+            "dsl_version": int(dsl_version),
+            "inputs": _jsonable(dict(inputs or {})),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return "auto:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
 def _compute_tool_whitelist(spec: WorkflowSpec) -> list[str]:
     """版本工具白名单：该版本 DSL 里 tool_step 引用的全部工具名（排序去重）。
 
@@ -1888,7 +1912,18 @@ class WorkflowEngine:
                 f"只有 approved/promoted 的定义可以生产运行（当前 {status}；"
                 "draft 请走 dry-run，见阶段一会话内插件层）"
             )
-        key = (idempotency_key or definition.get("dsl", {}).get("idempotency_key") or "").strip()
+        key = (idempotency_key or "").strip()
+        dsl_key = str(definition.get("dsl", {}).get("idempotency_key") or "").strip()
+        if not key and dsl_key:
+            # DSL 幂等键模板按 initial_inputs 渲染占位符（{inputs.x}）；
+            # 未命中的占位符原样保留（软失败 P4）。
+            key = render_template(
+                dsl_key, {"inputs": _jsonable(inputs or {}), "slots": {}}
+            ).strip()
+        if not key:
+            key = _derive_instance_key(
+                definition_id, int(definition.get("version") or 0), inputs
+            )
         if key:
             existing = self._find_by_idempotency_key(key)
             if existing is not None:
@@ -1902,49 +1937,57 @@ class WorkflowEngine:
         conn = self._conn()
         try:
             creator = self._load_user(conn, str(user.get("id") or ""))
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO workflow_instances(
-                        id, definition_id, definition_version, status, current_node_id,
-                        node_states_json, suspend_reason, budget_json, usage_json,
-                        idempotency_key, dsl_json, scope_snapshot_json, created_by,
-                        conversation_id, created_at, started_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO workflow_instances(
+                            id, definition_id, definition_version, status, current_node_id,
+                            node_states_json, suspend_reason, budget_json, usage_json,
+                            idempotency_key, dsl_json, scope_snapshot_json, created_by,
+                            conversation_id, created_at, started_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            instance_id,
+                            definition_id,
+                            int(definition.get("version") or spec.version),
+                            "running",
+                            "",
+                            dump_json(node_states),
+                            "",
+                            dump_json(budget),
+                            dump_json({}),
+                            key,
+                            dump_json(dsl),  # 版本钉住快照（P9：恢复重放不换输入）
+                            dump_json(snapshot),  # 权限/白名单快照（恢复/重放不漂移）
+                            str(user.get("id") or ""),
+                            str(conversation_id or ""),
+                            iso(),
+                            iso(),
+                        ),
+                    )
+                    self._append_event(
+                        conn,
                         instance_id,
-                        definition_id,
-                        int(definition.get("version") or spec.version),
-                        "running",
-                        "",
-                        dump_json(node_states),
-                        "",
-                        dump_json(budget),
-                        dump_json({}),
-                        key,
-                        dump_json(dsl),  # 版本钉住快照（P9：恢复重放不换输入）
-                        dump_json(snapshot),  # 权限/白名单快照（恢复/重放不漂移）
-                        str(user.get("id") or ""),
-                        str(conversation_id or ""),
-                        iso(),
-                        iso(),
-                    ),
-                )
-                self._append_event(
-                    conn,
-                    instance_id,
-                    "instance_started",
-                    {
-                        "definition_id": definition_id,
-                        "definition_version": int(definition.get("version") or 0),
-                        "created_by": str(user.get("id") or ""),
-                        "idempotency_key": key,
-                        "initial_inputs": _jsonable(inputs or {}),
-                        "definition_scope": str(definition.get("scope") or ""),
-                    },
-                    actor=str(user.get("id") or ""),
-                )
+                        "instance_started",
+                        {
+                            "definition_id": definition_id,
+                            "definition_version": int(definition.get("version") or 0),
+                            "created_by": str(user.get("id") or ""),
+                            "idempotency_key": key,
+                            "initial_inputs": _jsonable(inputs or {}),
+                            "definition_scope": str(definition.get("scope") or ""),
+                        },
+                        actor=str(user.get("id") or ""),
+                    )
+            except Exception as exc:
+                if is_integrity_error(exc) and key:
+                    # 并发同键提交：唯一索引裁决，胜者实例返回给双方（P9 幂等）。
+                    existing = self._find_by_idempotency_key(key)
+                    if existing is not None:
+                        return _instance_summary(existing)
+                raise
         finally:
             conn.close()
         instance = self.get_instance(instance_id)
@@ -2099,6 +2142,25 @@ class WorkflowEngine:
         finally:
             conn.close()
 
+    @staticmethod
+    def _unresolved_started(
+        conn: Any, instance_id: str, node_id: str, input_hash: str
+    ) -> bool:
+        """该（节点，输入）最近一次尝试是否停在 started（崩溃窗口，结果未知）。
+
+        done/failed 总是紧随其 started 之后落库，故只看末条：started 为末条
+        即副作用已执行但终态未写——默认拒绝重放（P9 防重复副作用），由
+        force_side_effect 显式接管。实例级意图标记，与重放游标无关
+        （node_states 保留时游标不会走到旧条目）。
+        """
+        row = conn.execute(
+            "SELECT status FROM workflow_journal WHERE instance_id=? AND node_id=?"
+            " AND input_hash=? AND status IN ('started','done','failed')"
+            " ORDER BY position DESC LIMIT 1",
+            (instance_id, node_id, input_hash),
+        ).fetchone()
+        return bool(row) and str(row["status"]) == "started"
+
     def _latest_event_value(self, conn: Any, instance_id: str, event_type: str) -> dict[str, Any] | None:
         row = conn.execute(
             "SELECT payload_json FROM workflow_events WHERE instance_id=? AND event_type=?"
@@ -2252,7 +2314,11 @@ class WorkflowEngine:
                     conn,
                     instance_id,
                     "instance_resumed",
-                    {"event": event_type, "from_status": instance["status"]},
+                    {
+                        "event": event_type,
+                        "from_status": instance["status"],
+                        "force_side_effect": bool(payload.get("force_side_effect")),
+                    },
                     actor=str(actor.get("id") or ""),
                 )
         finally:
@@ -2507,16 +2573,21 @@ class WorkflowEngine:
         失败条目匹配当前步时被透明消费——若其后紧随同哈希的成功重试条目，
         则复用该重试结果（它是一次真实执行的成功记录，不是把失败重放为成功）；
         若无重试记录，则真实重执行（恢复就是为了重跑失败步）。
+
+        写前 started 条目（不可逆节点副作用哨兵）不在此处理：它属于实例级
+        意图标记而非前缀游标（node_states 保留时游标不会走到它），由
+        ``_unresolved_started`` 在每步真实执行前直接查库裁决。
         """
         if not cursor["alive"]:
             return (False, None)
-        # 透明跳过与当前步匹配的失败条目（它们永不被重放为成功）。
+        # 透明跳过与当前步匹配的失败条目（它们永不被重放为成功）；
+        # 写前 started 哨兵同样透明——副作用结果看紧随其后的 done/failed 条目。
         while cursor["i"] < len(entries):
             entry = entries[cursor["i"]]
             if (
                 entry.node_id == node.id
                 and entry.input_hash == input_hash
-                and entry.status == "failed"
+                and entry.status in {"failed", "started"}
             ):
                 cursor["i"] += 1
                 continue
@@ -2561,8 +2632,19 @@ class WorkflowEngine:
             for entry in entries:
                 if entry.status == "done":
                     outputs[entry.node_id] = entry.output
-            cursor: dict[str, Any] = {"i": 0, "alive": True}
+            cursor: dict[str, Any] = {"i": 0, "alive": True, "force": False}
             events = self._load_events(conn, instance_id)
+            # force_side_effect 随 instance_resumed 事件持久化（P5/P9）：跨进程
+            # 生效（worker 路径 run() 也读得到），且只作用于最近一次恢复。
+            resumed = [
+                event
+                for event in events
+                if str(event.get("event_type")) == "instance_resumed"
+            ]
+            if resumed:
+                cursor["force"] = bool(
+                    (resumed[-1].get("payload") or {}).get("force_side_effect")
+                )
             slots = self._latest_slots(events)
             visited: set[str] = set()
             step_guard = 0
@@ -2636,12 +2718,49 @@ class WorkflowEngine:
                             )
                         continue
 
+                    irreversible = bool(node.params.get("irreversible"))
+                    unresolved = (
+                        self._unresolved_started(conn, instance_id, node.id, input_hash)
+                        if irreversible
+                        else False
+                    )
+                    if unresolved and not cursor.get("force"):
+                        # 崩溃窗口哨兵（P9）：副作用已执行但结果未知——拒绝自动
+                        # 重放。不追加 journal failed 条目（保持 started 为该输入
+                        # 的末条），下一次重试仍被拦截，直到显式 force 接管。
+                        return self._fail_instance(
+                            conn, instance, node_states, node.id,
+                            f"不可逆节点 {node.id} 的副作用结果未知（上次运行在副作用后"
+                            "中断，崩溃恢复窗口）：拒绝自动重放以防重复副作用；人工核对"
+                            "后用 resume(type='retry', force_side_effect=true) 显式重试",
+                            budget,
+                        )
                     with conn:
                         node_states[node.id] = "running"
                         self._save_instance(
                             conn, instance_id, node_states=node_states,
                             current_node_id=node.id,
                         )
+                        if irreversible:
+                            if unresolved:
+                                # force 显式接管：强制动作先进审计真相层（P5）。
+                                self._append_event(
+                                    conn, instance_id, "side_effect_forced_retry",
+                                    {"node_id": node.id, "input_hash": input_hash[:8]},
+                                )
+                            # 写前哨兵（P9，borrow DBOS/Temporal 的 intent 思想）：
+                            # 副作用执行前先落 journal started——崩溃后恢复时若
+                            # 结果未知，默认拒绝自动重放（防重复副作用），须
+                            # force_side_effect 显式接管。
+                            journal.append(
+                                instance_id,
+                                position=next_position,
+                                node_id=node.id,
+                                input_hash=input_hash,
+                                output={"started": True},
+                                status="started",
+                            )
+                            next_position += 1
                     events = self._load_events(conn, instance_id)
                     scope_snapshot = instance.get("scope_snapshot") or {}
                     ctx = NodeContext(
