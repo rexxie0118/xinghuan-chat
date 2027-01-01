@@ -14,7 +14,7 @@ from webchat.cost_guard import (
     fetch_deepseek_balance,
 )
 from webchat.mini_agent import MiniAgentConfig, MiniAgentRunner
-from webchat.tests.test_mini_agent import FakeSandbox
+from webchat.tests_slow.test_mini_agent import FakeSandbox
 
 
 class FakeProviderChat:

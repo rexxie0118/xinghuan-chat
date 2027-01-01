@@ -14,7 +14,7 @@ from webchat.tests.test_pi_agent_routing import (
     FakeMiniKB,
     SequenceChat,
 )
-from webchat.tests.test_mini_agent import FakeSandbox
+from webchat.tests_slow.test_mini_agent import FakeSandbox
 
 
 class AgentDispatchTest(unittest.TestCase):

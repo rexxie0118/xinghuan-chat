@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from webchat.agent import AgentRunner
 from webchat.pi_agent import PiRunResult, PiUsage
-from webchat.tests.test_mini_agent import FakeSandbox
+from webchat.tests_slow.test_mini_agent import FakeSandbox
 
 
 class FakePiManager:
