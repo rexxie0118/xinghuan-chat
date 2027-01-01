@@ -1,0 +1,57 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-11-19-01</div>
+    <h1>起点日：星环 Chat demo 首日（8 commits）</h1>
+    <p class="lede">
+      项目起点日：初始 demo 落地，随后当天连续补上 Agent / Prompt Skill 子菜单与
+      GitHub 导入（大仓库走 archive fallback）、导入预检 + 测试面板、Agent 脚本产物
+      持久化与下载、Prompt Skill 内容链入 scaffold 产物，以及两个小修
+      （grounded 回答带会话历史、Prompt Skill 需真实 LLM 的说明）。
+    </p>
+    <div class="meta-row">
+      <span>状态：起点日，全部已并入主线</span>
+      <span>测试：当时无测试套件（回填不补测）</span>
+      <span>架构：v0 基线图已补录</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳。</p>
+
+  <section>
+    <h2>当日提交（ee883c7 → ad27b87）</h2>
+    <table class="todo-table">
+      <thead><tr><th>commit</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>ee883c7</code></td><td>feat: initial 星环 Chat demo（项目初始 demo）</td></tr>
+        <tr><td><code>4f12fa8</code></td><td>feat: Agent/Skill 子菜单与 GitHub 导入</td></tr>
+        <tr><td><code>d4cb163</code></td><td>feat: 大体量 GitHub skill 经 archive fallback 导入</td></tr>
+        <tr><td><code>7a23fae</code></td><td>fix: 说明 Prompt Skill 需要真实 LLM</td></tr>
+        <tr><td><code>c8cbf0a</code></td><td>fix: grounded 回答纳入会话历史</td></tr>
+        <tr><td><code>38c3dd0</code></td><td>feat: Agent 脚本产物持久化与下载</td></tr>
+        <tr><td><code>10baea9</code></td><td>feat: Prompt Skill 内容链入 scaffold 产物</td></tr>
+        <tr><td><code>ad27b87</code></td><td>feat: 导入预检与测试面板</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>要点归纳</h2>
+    <ul>
+      <li><strong>基线能力</strong>：聊天 demo 起步，同日即带上 Agent 模式与
+        Prompt Skill 的菜单入口，形成「对话 + Agent + Skill」的第一版信息架构；</li>
+      <li><strong>GitHub 导入链路</strong>：子菜单 → GitHub 导入 → 大仓库 archive
+        fallback → 导入预检与测试面板，一天内闭环；</li>
+      <li><strong>产物链路</strong>：Agent 脚本产物可持久化、可下载，Prompt Skill
+        内容链入 scaffold 产物；</li>
+      <li><strong>早期修复</strong>：grounded 回答漏会话历史；Prompt Skill 在无真实
+        LLM 时的行为说明。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-11-19-v0-baseline.svg" alt="v0 baseline" />
+      <figcaption>v0 基线（MCP / Apple Container / AgentKernel 之前的起点，2026-11-20 补录保留演进历史，manifest architecture 已登记）。</figcaption>
+    </figure>
+  </section>
+</article>

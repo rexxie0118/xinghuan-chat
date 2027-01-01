@@ -30,6 +30,41 @@
       ]
     },
     {
+      "id": "2026-12-29-01",
+      "title": "常驻 Bot + SKILL.md + RAG 开关修复（3 commits）",
+      "date": "2026-12-29",
+      "summary": "常驻 Bot：persona + 跨会话现场记忆 + 持续学习 + 脚本审批门禁，脚本 personal/department/org 分目录、admin 运行时配置、含 .git 只读禁上传，persona 注入 system prompt，字体设置（新增 app_settings/AppSettingsStore/ScriptStore）；bot 支持 SKILL.md（frontmatter entrypoint/runtime/timeout，persona+skill_md 合并注入）；RAG 开关修复：env 未设时尊重 kb.config、策略抑制需 policy 标题匹配、跨库 RRF tiebreak 0.02→1e-4（+27 用例）。",
+      "record": "iterations/2026-12-29-01.html"
+    },
+    {
+      "id": "2026-12-26-01",
+      "title": "自主与上下文日：pi 扩展 + auto-compact + 聊天触发 selfiter（12 commits）",
+      "date": "2026-12-26",
+      "summary": "pi 扩展三件套：permission_gate（危险 bash/受保护路径拦截）+ audit_bridge（JSONL→audit_events）+ xinghuan_tools 工具桥（容器实测，WEBCHAT_PI_EXTENSIONS 开关）；auto-compact 滚动摘要（threshold 1200/keep 6/watermark 幂等/LLM 失败降级，历史窗口 8→40）与 context tree+graph v2 规格；/selfiter 聊天触发（文件队列 + host worker + 结果回帖，仅 admin），首跑 xh-time-weekday-tests gate 599 OK；SSE 10s keep-alive、URL 问题跳过 skill 匹配等修复。",
+      "record": "iterations/2026-12-26-01.html"
+    },
+    {
+      "id": "2026-12-25-01",
+      "title": "工具面日：skill-router 自动匹配 + xh-* CLI 工具 + vault 工具（11 commits）",
+      "date": "2026-12-25",
+      "summary": "skill-router 自动匹配 Prompt Skill（≈2ms keyword+embedding、playbook 注入、未命中零回归）；xh-kb/xh-time/xh-gh 薄 CLI 工具（RLS-scoped 检索、域名白名单 GitHub fetch）；xh-vault/xh-note Obsidian 工具（path-escape 守卫）；天气关键词特判退役，建议统一通用 LLM；嵌入器 ONNX Run 周围释放模型锁（8 用户压测不再 ≈48 次串行嵌入）。",
+      "record": "iterations/2026-12-25-01.html"
+    },
+    {
+      "id": "2026-12-24-01",
+      "title": "延迟与答案质量日：本地向量 + 检索提速 + 流式合成 + 生成式引用回答（27 commits）",
+      "date": "2026-12-24",
+      "summary": "fastembed bge-small-zh 本地向量（recall 0.69→0.92、personal 0.55→0.89，可断点续跑 backfill）；检索延迟（vocab 扫描移除 + PG FTS 批处理 + retriever 缓存，personal 4.9s→185ms、all-KB 5.0s→274ms）；latency phase-2（SSE flush + 流式合成 + 并行检索 476ms，首字 delta 1.3–2.3s，evals 0.9417）；生成式引用回答（5–6 句 + soft grounding，grounding 1.0、evals 0.9333/弃答 1.0）；KB 正确性修复（退化标题版本抑制家族、策略抑制误伤、chat_model 错配 400 静默降级）与测试卫生（mock provider 钉住、fixture 隔离、闸门超时 900→2400s）。",
+      "record": "iterations/2026-12-24-01.html"
+    },
+    {
+      "id": "2026-12-23-01",
+      "title": "RAG 质量日：corrective 重排 + 评测 v2 + 跨库 RRF + 四分支合流（25 commits）",
+      "date": "2026-12-23",
+      "summary": "RAG 演进 spec + 有界 corrective 评分/查询改写 + JSON pointwise 重排（strong-RRF 平手保护）+ web fallback，前后对比落盘（126 例 hit_rate/MRR 0.8667、弃答 1.0）；多 KB 检索评测 v2 基线（evals_v2.json 2286 行 + baseline-v2.json）；会话级 all-KB RRF 检索（可见性=权限、引用标注来源 KB、个人库 private）；句级 grounding；图社区摘要 + provider 可配置；语义查询缓存（精确 + trigram ≥0.92，25 用例）；四信号分层路由规格 + 审计；中坚层 tool loop 退役 + xh-web CLI；526 篇个人语料入库；pi 重试看门狗当日加当日撤（前提不成立）。",
+      "record": "iterations/2026-12-23-01.html"
+    },
+    {
       "id": "2026-12-22-04",
       "title": "复杂度路由并发化 + Curator 账本收紧 + 评测集端到端补齐",
       "date": "2026-12-22",
@@ -176,6 +211,13 @@
       "diagrams": [
         "architecture/2026-12-21-mini-agent.svg"
       ]
+    },
+    {
+      "id": "2026-12-13-01",
+      "title": "安全基线落地（v54）（1 commit）",
+      "date": "2026-12-13",
+      "summary": "2574aa2 安全基线：登录/注册滑动窗口限速、会话 Cookie 强制 Secure、HSTS/Permissions-Policy/COOP（新增 webchat/ratelimit.py，150 项通过）。完整记录在 2026-12-11-03——该提交当日连同迭代记录一并入库、沿用 12-11 系列编号，本页为缺口占位与指针。",
+      "record": "iterations/2026-12-13-01.html"
     },
     {
       "id": "2026-12-11-03",
@@ -726,6 +768,13 @@
       "diagrams": [
         "architecture/2026-11-20-agent-kernel.svg"
       ]
+    },
+    {
+      "id": "2026-11-19-01",
+      "title": "起点日：星环 Chat demo 首日（8 commits）",
+      "date": "2026-11-19",
+      "summary": "项目起点：初始 demo；Agent/Skill 子菜单与 GitHub 导入（大仓库 archive fallback、导入预检与测试面板）；Agent 脚本产物持久化与下载；Prompt Skill 内容链入 scaffold 产物；修复 grounded 回答漏会话历史、Prompt Skill 需真实 LLM 说明。当时无测试套件；v0 基线图补录为 architecture/2026-11-19-v0-baseline.svg。",
+      "record": "iterations/2026-11-19-01.html"
     }
   ],
   "architecture": [

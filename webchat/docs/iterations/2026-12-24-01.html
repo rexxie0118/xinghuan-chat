@@ -1,0 +1,93 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-24-01</div>
+    <h1>延迟与答案质量日：本地向量 + 检索提速 + 流式合成 + 生成式引用回答（27 commits）</h1>
+    <p class="lede">
+      当日四个专项并进并合流：<strong>本地向量</strong>（fastembed bge-small-zh 替换 mock
+      向量，recall 0.69→0.92）；<strong>检索延迟</strong>（vocab 扫描移除 + PG FTS 批处理 +
+      retriever 缓存，personal 4.9s→185ms、all-KB 5.0s→274ms）；<strong>延迟 phase-2</strong>
+      （SSE flush + 流式合成 + 并行检索，首字 delta 1.3–2.3s，evals 0.9417）；
+      <strong>答案合成</strong>（生成式 5–6 句引用回答替换抽取式片段，grounding 1.0、
+      evals 0.9333 / 弃答 1.0）。另落一批 KB 正确性修复（退化标题版本抑制家族、策略抑制
+      误伤、chat_model 与 base_url 错配）与测试卫生（mock provider 钉住、fixture 隔离、
+      闸门超时 900→2400s 校准）。
+    </p>
+    <div class="meta-row">
+      <span>状态：全部已并入主线（含 4 个 worker 分支 merge）</span>
+      <span>评测：evals 0.9417 / 0.9333 · 弃答 1.0 · grounding 1.0</span>
+      <span>延迟：personal 185ms · all-KB 274ms · 首字 1.3–2.3s</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳，规格细节引用 backlog 原文路径不复制。</p>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>本地 fastembed 向量</strong>：规格
+        <code>webchat/docs/backlog/task-local-embedding.md</code>（462aee2）——fastembed
+        bge-small-zh 替换 mock 向量、脱离云配额；实现本地 embedding + 可断点续跑的
+        backfill（16b0157）；向量报告刷新（74bff3d，<code>webchat/docs/evals/embedding-report.json</code>）；
+        merge 849183c。<strong>recall 0.69→0.92，personal 0.55→0.89</strong>。</li>
+      <li><strong>检索延迟专项</strong>：规格
+        <code>webchat/docs/backlog/task-retrieval-latency.md</code>（03fad96，12s→&lt;2s）；
+        vocab 扫描移除 + PG FTS 批量取数（a5a4cce）；retriever 缓存 + 模型不匹配跳过
+        向量扫描（d26fe58）；merge 6bb6948。
+        <strong>personal 4.9s→185ms，all-KB 5.0s→274ms</strong>。</li>
+      <li><strong>延迟 phase-2</strong>：规格
+        <code>webchat/docs/backlog/task-latency-phase2.md</code>（eb304cc，SSE flush /
+        流式合成 / 并行检索）；实现流式 RAG 合成 + 并行检索（8d87b6f，merge dc971d1）：
+        <strong>首字 delta 1.3–2.3s，并行检索 476ms，evals 0.9417</strong>。</li>
+      <li><strong>生成式答案合成</strong>：规格
+        <code>webchat/docs/backlog/task-answer-composition.md</code>（305d792）——生成式
+        引用回答替换抽取式片段；fragments → 5–6 句带引用回答 + soft grounding
+        （3bd92cb，merge 20aa9d5）：grounding 1.0、evals 0.9333 / 弃答 1.0；
+        追修：拒绝话术不再吞掉引用答案，prompt 直答先行、未覆盖笔记降级为收尾一句
+        （e435fb1）。</li>
+      <li><strong>KB 正确性修复</strong>：
+        退化标题文档族（frontmatter '---'）不再形成版本抑制家族——此前合并几十篇无关文档、
+        随机清掉 top 向量命中（d0a3db7）；策略抑制只在多版本策略族激活（e791fad）；
+        策略抑制需 policy 味查询、跨库门禁保留强向量命中、激活本地 fastembed 并关 KB 层
+        web fallback（e031cbf）；hit payload 暴露 vector_score、跨库混合用它做平手裁决
+        （1d1f1a2）；KB provider chat_model 必须匹配 base_url（deepseek-flash，doubao
+        默认名 400 后静默跌落到抽取式），开 LLM 合成、关摄取期 LLM 抽取保 bootstrap 提速
+        （7706288）。</li>
+      <li><strong>测试 / 运维卫生</strong>：base 配置即测试配置——恢复 mock provider
+        （LLM-free 测试）保留 fastembed embedding（c321db8），测试配置恢复抽取（d94e4c8）；
+        套件运行钉住 mock-embedding（fastembed CPU 摄取使嵌套闸门套件慢 3 倍，c96c1c2）；
+        all-KB fixture 与个人语料隔离（b2d20d5、f560127）；selfiter 闸门超时 900→2400s
+        校准——全套件涨到 ≈21min，嵌套闸门按构造超时（4ff8a2f）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">embedding-report.json：recall 0.69→0.92 · personal 0.55→0.89
+检索延迟：personal 4.9s→185ms · all-KB 5.0s→274ms
+latency phase-2：首字 delta 1.3–2.3s · 并行检索 476ms · evals 0.9417
+answer composition：grounding 1.0 · evals 0.9333 · 弃答 1.0
+回填说明：以上为当日 merge/eval 记录在案数据，未补跑。</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>fastembed 本地推理在 CPU 上，摄取期比 mock 慢——测试套件钉 mock、生产可切；</li>
+      <li>并行检索超时降级保留 RRF 原序（P4），fallback 路径不缓存；</li>
+      <li>闸门超时 2400s 是随套件体积的权宜校准，后来 2027-01-02 由 tests_slow 目录约定根治。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>向量/检索/合成均在既有 KB 与 agent 组件内优化，无新增框/箭头；组件面随 12-23
+      以来的批量变化由 <code>architecture/2026-12-30-current-architecture.svg</code>
+      （12e7e4a）汇总，回填不另出图。</p>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>12-25 接力：skill-router 自动匹配、xh-* CLI 工具面、嵌入器并发修复。</li>
+    </ul>
+  </section>
+</article>

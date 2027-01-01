@@ -1,0 +1,79 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-29-01</div>
+    <h1>常驻 Bot + SKILL.md + RAG 开关修复（3 commits）</h1>
+    <p class="lede">
+      当日三个提交：<strong>常驻 Bot</strong>——persona 人设 + 跨会话现场记忆 + 持续学习
+      （记忆按 bot 归属）+ 脚本审批门禁，脚本按 personal/department/org 分目录、admin
+      运行时配置目录（含 .git 即只读禁上传），persona 注入回答 system prompt，另带字体
+      调节设置（新增 app_settings / AppSettingsStore / ScriptStore）；<strong>bot 支持
+      SKILL.md</strong>——frontmatter entrypoint/runtime/timeout 覆盖脚本配置；<strong>RAG
+      开关修复</strong>——kb.config 开关不再被 env 缺省静默覆盖、策略抑制需 policy 标题
+      匹配、跨库 RRF 平手权重 0.02→1e-4（+27 用例）。
+    </p>
+    <div class="meta-row">
+      <span>状态：全部已并入主线</span>
+      <span>测试：+27 用例（test_rag_evolution / test_policy_priority / test_cross_kb_retrieval）</span>
+      <span>架构：由 2026-12-30-current-architecture.svg 汇总</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳。</p>
+
+  <section>
+    <h2>当日提交</h2>
+    <table class="todo-table">
+      <thead><tr><th>commit</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>da27ebc</code></td><td>feat: resident bots + font size setting（常驻 Bot + 字体设置）</td></tr>
+        <tr><td><code>ea68cf5</code></td><td>feat: bot 支持 SKILL.md（frontmatter 声明脚本配置）</td></tr>
+        <tr><td><code>c0d0932</code></td><td>fix(rag): env 未设时尊重 kb.config 开关；策略门禁需 policy 标题匹配；跨库 RRF tiebreak 0.02→1e-4</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>要点归纳</h2>
+    <ul>
+      <li><strong>常驻 Bot（da27ebc）</strong>：persona 人设 + 跨会话现场记忆 + 持续学习
+        （记忆按 bot 归属）+ 脚本审批门禁；脚本从服务器专有目录选择（personal/department/org
+        分目录，个人只看自己的）；脚本目录由 admin 运行时配置（本地测试 / 受控 repo），
+        目录含 .git 时只读禁上传；创建 bot 时脚本测试 API + UI；persona 注入 RAG/general
+        回答的 system prompt；字体调节（较小/标准/大/特大，默认「大」=1.1x）；
+        新增 <code>app_settings</code> 表 + AppSettingsStore + ScriptStore。
+        规格见 <code>webchat/docs/backlog/task-resident-bots.md</code>。</li>
+      <li><strong>bot SKILL.md（ea68cf5）</strong>：bots 表新增 skill_md 字段（可选
+        markdown 指令）；frontmatter entrypoint/runtime/timeout 覆盖脚本配置，裸文件名
+        按 scope 目录解析为 script_path；persona 保留做人设，执行/回答时 persona +
+        skill_md 正文合并注入；UI 新建 Bot 增加 SKILL.md 输入框。</li>
+      <li><strong>RAG 开关修复（c0d0932）</strong>：WEBCHAT_RAG_* env 仍优先，但 env 未设时
+        kb.config.json 的 use_web_fallback / use_rerank / use_corrective=false 不再被
+        静默覆盖为 true；prefer_latest_policies 只在查询真正命中 policy 标题时抑制
+        （版本化策略族不再清掉语义相关的非 policy 命中）；retrieve_multi 的向量加成变成
+        真平手裁决（权重小于一个 RRF rank 步）；test_rag_evolution / test_policy_priority /
+        test_cross_kb_retrieval 共 +27 用例。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">+27 用例：test_rag_evolution / test_policy_priority / test_cross_kb_retrieval
+脚本门禁：目录含 .git → 只读禁上传（admin 配置生效）
+回填说明：以上为当日 commit 记录在案数据，未补跑。</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>脚本审批门禁 + 分目录只读是脚本治理的最小权限边界（P1）：个人只见个人目录、
+        受控 repo 目录不可上传；</li>
+      <li>常驻 Bot 的记忆按 bot 归属，与用户画像/全局记忆互不污染。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>常驻 Bot / 脚本治理 / SKILL.md 是 12-23 以来架构面变化的组成部分，已由
+      <code>architecture/2026-12-30-current-architecture.svg</code>（12e7e4a，
+      次日落盘）汇总并同步 current-architecture.html，回填不另出图。</p>
+  </section>
+</article>

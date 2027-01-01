@@ -1,0 +1,88 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-26-01</div>
+    <h1>自主与上下文日：pi 扩展 + auto-compact + 聊天触发 selfiter（12 commits）</h1>
+    <p class="lede">
+      当日三线并进：<strong>pi 扩展</strong>——permission gate（危险 bash + 受保护路径
+      拦截）、audit bridge（JSONL 事件入 audit_events）、xinghuan 工具桥，容器运行时
+      实测通过；<strong>上下文防线</strong>——auto-compact 滚动摘要（threshold 1200 /
+      保留 6 轮 / watermark 幂等 / LLM 失败降级，历史窗口 8→40）与 context tree+graph
+      v2 规格入库；<strong>selfiter 入口</strong>——/selfiter 命令 + 文件队列 + host
+      worker + 结果回帖，当天即跑通首个自动任务（xh-time weekday 边界测试，gate 599 OK）。
+      另修 SSE 长静默断流、URL 问题误触 skill 匹配等。
+    </p>
+    <div class="meta-row">
+      <span>状态：全部已并入主线</span>
+      <span>测试：test_selfiter_queue 10 例等全绿</span>
+      <span>首跑：xh-time-weekday-tests 自动任务 gate 599 OK</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳，规格细节引用 backlog 原文路径不复制。</p>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>pi 扩展</strong>：规格
+        <code>webchat/docs/backlog/task-pi-extensions.md</code>（b25919c，--no-extensions
+        下显式 -e、local + container 运行时）；实现 <code>webchat/pi_extensions/*.ts</code>
+        三件套（eadaebd）——permission_gate（拦危险 bash + 受保护路径）、audit_bridge
+        （tool_call/tool_result/agent_end JSONL，manager 增量入 audit_events/pi_tool）、
+        xinghuan_tools（xh-vault/xh-kb/xh-time 桥，仅 local runtime）；
+        <code>WEBCHAT_PI_EXTENSIONS</code> 开关；容器运行时实测：echo 工具调用入审计、
+        sudo 拦截带原因与 blocked 审计行。</li>
+      <li><strong>auto-compact 滚动摘要</strong>：规格
+        <code>webchat/docs/backlog/task-auto-compact.md</code>（c7065a6，S3 缺口）；实现
+        HistoryCompactor（a7d6b90）——旧轮次摘要进 per-conversation 滚动摘要
+        （conversation_compacts 表），covered_until watermark 防重复摘要、增量合并，
+        LLM 失败降级（P4）；kb.config 阈值（threshold 1200 / keep_turns 6）；
+        历史窗口 8→40 条让长对话可触发压缩。</li>
+      <li><strong>context tree+graph v2 规格</strong>：DAG 摘要树 + 分支图 + 下钻工具
+        （d44579c，<code>webchat/docs/backlog/task-context-tree-graph.md</code>，吸收
+        lossless-hermes-py / hermes-lcm / H-Mem）。</li>
+      <li><strong>聊天触发 selfiter</strong>：<code>webchat/selfiter_queue.py</code> 文件
+        队列（queued/running/done/specs）+ 命令解析；agent.py 识别 /selfiter /
+        自我迭代：/ 你自己迭代一下 前缀入队（仅 admin）；admin API
+        POST/GET /api/selfiter/jobs；host worker 子进程跑 webchat.selfiter 并回帖结果
+        （e5601f5，10 用例）。当天即完成首个自动任务：xh-time-weekday-tests
+        （df022ea，selfiter mini，gate 599 OK；源任务 eb2fe99）。</li>
+      <li><strong>修复</strong>：SSE 静默 10s 发 keep-alive 注释，移动端/代理不再
+        「Load failed」掉流（67fdc69）；带外部 URL 的问题跳过 auto-skill 匹配（防
+        Prompt-Skill KB-only 劫持），mini agent 白名单加 xh-gh/xh-kb/xh-time + GitHub
+        链接指引（1e49391）；selfiter 内 L2 implementer 关闭 mini 升级阈值——20k
+        TokenThresholdReached 会中断任务且无处升级（f3d9e5e）；pi 会话树自持历史，不再
+        把平台历史复制进 pi prompt（9cc94a3）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">test_selfiter_queue 10 用例
+容器实测：bash echo tool_call 入审计；sudo 拦截 + blocked 审计行
+首个自动任务：xh-time-weekday-tests（selfiter mini）gate 599 OK
+回填说明：以上为当日 commit 记录在案数据，未补跑。</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>xinghuan 工具桥仅 local runtime；容器内工具注入待后续；</li>
+      <li>auto-compact 的摘要是派生层（P5）：原始 L1 日志不动，watermark 只推进覆盖点；</li>
+      <li>selfiter host worker 此时尚无租约/死信，幂等恢复在 12-30/12-31 之后的队列接线批次补齐。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>pi 扩展 / auto-compact / 队列接线等当日组件面变化已由
+      <code>architecture/2026-12-30-current-architecture.svg</code>（12e7e4a）明确汇总
+      （其提交说明列有「常驻 Bot/脚本治理、SKILL.md、Pi 扩展、auto-compact、队列接线、
+      执行 checkpoint、幂等写回」），回填不另出图。</p>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>12-29 接力：常驻 Bot 人设与脚本治理、bot SKILL.md、RAG 开关修复。</li>
+    </ul>
+  </section>
+</article>

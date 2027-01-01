@@ -1,0 +1,98 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-23-01</div>
+    <h1>RAG 质量日：corrective 重排 + 评测 v2 + 跨库 RRF + 四条 worker 并发合流（25 commits）</h1>
+    <p class="lede">
+      当日是检索质量与评测体系密集交付日：RAG 演进规格入库并落地 corrective loop +
+      pointwise 重排 + web fallback，v2 前后对比报告落盘；多 KB 检索评测 v2 建基线；
+      会话级「全部可见库」RRF 融合检索按规格实现；句级 grounding 校验、图社区摘要、
+      语义查询缓存、四信号分层路由审计、中坚层 tool loop 退役（xh-web CLI）经四个
+      worker 分支合流；另入 526 篇个人知识库语料。当天还短命地加过 pi 重试看门狗并
+      当日撤下（前提不成立：GLM 窗口重置已自愈，DeepSeek 余额才是瓶颈）。
+    </p>
+    <div class="meta-row">
+      <span>状态：全部已并入主线（含 4 个 worker 分支 merge）</span>
+      <span>评测：v2 基线 126 例，hit_rate/MRR 0.8667 · 弃答 1.0</span>
+      <span>范围：检索/评测/路由；未动队列与执行层</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳，规格细节引用 backlog 原文路径不复制。</p>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>RAG 演进（spec → 实现 → 评测）</strong>：规格入库
+        <code>webchat/docs/backlog/task-rag-evolution.md</code>（0bbe32c，P1+P2 约束、
+        evals-v2 门禁）；实现有界 corrective 评分/查询改写、去重 web 证据、JSON 重排
+        （strong-RRF + 平手保护）、部署开关与软审计（07adada），并把 corrective 判定与
+        pointwise 分数合并（94ab41b）；前后对比与延迟对比落盘
+        <code>webchat/docs/evals/rag-evolution-report.json</code>（2bfd175）：
+        126 例 hit_rate / MRR 0.8667，弃答准确率 1.0（P7 记分牌首份完整报告）。</li>
+      <li><strong>评测 v2 基线</strong>：multi-KB 检索评测 v2（402002a，merge 0a7a1d3）——
+        <code>evals_v2.json</code>（2286 行）/ <code>evals_v2.py</code> /
+        <code>evals_v2_generate.py</code> / 基线
+        <code>webchat/docs/evals/baseline-v2.json</code>（1883 行）+ 203 行测试，
+        成为后续检索改动的门禁基准。</li>
+      <li><strong>个人知识库语料</strong>：526 篇 Obsidian 笔记入库并注册进
+        <code>kbs.json</code>（bae87dc，KB 计数测试同步）；部门过滤补「个人库对产品部可见」
+        用例（1c1c891）；个人语料移出测试 fixture 路径（82f2704）。</li>
+      <li><strong>跨库检索</strong>：规格
+        <code>webchat/docs/backlog/task-cross-kb-retrieval.md</code>（4d54548）——会话级
+        「全部可见库」RRRF 融合 + 严格可见性 scope；实现 session all-KB RRF 检索
+        （cfd3ce8）：按可见性融合用户可见 KB、单查询证据预算不变、引用标注来源 KB、
+        图社区合并、all 模式缓存键隔离；个人库显式 private（产品用户只见 product + common）。</li>
+      <li><strong>句级 grounding</strong>：答案句子级证据校验（38aa9af，merge 31e2f9d），
+        为 12-24 生成式引用回答铺路。</li>
+      <li><strong>图社区摘要</strong>：组织库图社区摘要（847207b）+ 摘要 provider 可配置
+        （0ebb2f2，merge 930c9d7）。</li>
+      <li><strong>语义查询缓存（P6）</strong>：<code>webchat/semantic_cache.py</code>
+        query_cache 表惰性建表；精确归一化 + trigram 相似度 ≥0.92（PG pg_trgm /
+        SQLite 三元组 Jaccard 同构）；命中跳过检索+LLM 并 SSE 标注「缓存命中」，仅缓存
+        有引用且全 KB 的成功回答；reindex/增删按 kb_id 失效；25 用例（2fa0174，merge 8eaa611）。</li>
+      <li><strong>信号分层路由</strong>：规格两连发（44d6b41：mode 降级为 override、
+        四信号直分层门禁；734b902：两段式——规则先行、低置信 LLM 复核，飞轮调阈值）→
+        实现 four-signal 分层路由审计（b236319）。规格见
+        <code>webchat/docs/backlog/task-signal-routing.md</code>。</li>
+      <li><strong>中坚层收敛</strong>：规格
+        <code>webchat/docs/backlog/task-middle-tier-convergence.md</code>（a473e29）→
+        退役中坚层 tool loop、新增 xh-web CLI（22558e1），demo 连接器清理。</li>
+      <li><strong>ops 往返</strong>：pi worker 重试看门狗上午入库（ab90f30），当日撤下
+        （60a17c4）——前提不成立：GLM 编码计划窗口重置已自愈，真正瓶颈是 DeepSeek 余额。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">rag-evolution-report.json（2bfd175）：126 例 / 120 检索例
+  hit_rate 0.8667 · mrr 0.8667 · abstention_accuracy 1.0
+  分库：common 1.0 / hr 1.0 / product 1.0 / engineering 0.9 / personal 0.8125
+评测 v2：evals_v2.json 2286 行 + baseline-v2.json 1883 行 + test_evals_v2 203 行
+语义缓存：test_semantic_cache 25 用例（精确/trgm/TTL/失效/agent 不缓存/audit）
+回填说明：以上为当日报告落盘数据，未补跑。</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>跨库「全部」模式可见性 = 权限、绝不放宽（P1），个人库对产品用户不可见由测试钉住；</li>
+      <li>语义缓存只缓存全 KB 引用的成功回答，agent 模式 / 弃答 / 记忆·会话·联网引用一律不缓存；</li>
+      <li>corrective / 重排 / web fallback 均带部署开关，默认行为可回退；</li>
+      <li>pi 看门狗当日加当日撤，无残留。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>检索/评测/路由均为既有组件内聚改动，无新增框/箭头；当日四个 worker 分支合流的
+      组件面随 12-23 以来的批量变化由
+      <code>architecture/2026-12-30-current-architecture.svg</code>（12e7e4a）汇总，
+      回填不另出图。</p>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>12-24 接力：本地 fastembed 向量、检索延迟专项、SSE 流式合成、生成式引用回答。</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,38 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-13-01</div>
+    <h1>安全基线落地（v54）</h1>
+    <p class="lede">
+      当日唯一提交 <code>2574aa2</code>：公网暴露后的安全基线——登录/注册滑动窗口限速、
+      会话 Cookie 强制 Secure、HSTS / Permissions-Policy / COOP 响应头补齐
+      （新增 <code>webchat/ratelimit.py</code> 与 155 行测试，v54）。
+      完整记录（含 TLS/密钥基线现状、边界与验证）在
+      <a href="/docs/iterations/2026-12-11-03.html">2026-12-11-03</a>——该提交当日
+      连同其迭代记录一并入库，记录沿用 12-11 系列编号，本页只作当日缺口占位与指针。
+    </p>
+    <div class="meta-row">
+      <span>状态：已完成（已并入主线）</span>
+      <span>测试：150 项通过（新增 6）</span>
+      <span>架构：v54（2026-12-11-security-baseline.svg）</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳；详情见 2026-12-11-03，不重复展开。</p>
+
+  <section>
+    <h2>当日提交</h2>
+    <table class="todo-table">
+      <thead><tr><th>commit</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>2574aa2</code></td><td>feat: security baseline — auth rate limiting, secure cookie, HSTS (v54)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2026-12-11-security-baseline.svg" alt="v54 security baseline" />
+      <figcaption>v54：限速 + Secure Cookie + 安全响应头（已有图，随 2026-12-11-03 记录入库）。</figcaption>
+    </figure>
+  </section>
+</article>

@@ -1,0 +1,73 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2026-12-25-01</div>
+    <h1>工具面日：skill-router 自动匹配 + xh-* CLI 工具 + vault 工具（11 commits）</h1>
+    <p class="lede">
+      当日把 agent 的工具面补齐：skill-router 让问题自动匹配 Prompt Skill（2ms，
+      keyword+embedding，未命中零回归）；xh-kb（RLS-scoped 检索）/ xh-time / xh-gh
+      （域名白名单 GitHub 抓取）三个薄 CLI 工具入库；xh-vault / xh-note 提供 Obsidian
+      库检索/读/链接/写并带 path-escape 守卫；天气关键词特判退役，建议生成统一走通用
+      LLM。另修嵌入器并发：ONNX Run 周围释放模型锁，8 用户压测不再串行。
+    </p>
+    <div class="meta-row">
+      <span>状态：全部已并入主线（含 3 个 worker 分支 merge）</span>
+      <span>测试：skill-router 未命中零回归</span>
+      <span>安全：xh-vault path-escape 守卫、xh-gh 域名白名单</span>
+    </div>
+  </header>
+  <p class="muted">回填记录，写于 2027-01-02：内容依据当日 git log 逐条归纳，规格细节引用 backlog 原文路径不复制。</p>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>skill-router</strong>：规格
+        <code>webchat/docs/backlog/task-skill-router.md</code>（a2794f3）——问题自动匹配
+        skill，不换分层；实现 keyword+embedding 缓存路由、route audit 装饰、RAG skill
+        prompt 注入、agent 模式导入 skill 接线、启动向量预热、部门级 skill 启停
+        （2a4ba22，merge 9b6236d）。匹配 ≈2ms，未命中零回归面（P3）。</li>
+      <li><strong>薄 CLI 工具</strong>：规格
+        <code>webchat/docs/backlog/task-cli-tools.md</code>（53ad08e）；xh-kb（RLS-scoped
+        KB 检索）+ xh-time + xh-gh（域名白名单 GitHub fetch）（39c59e0，merge 7531d9c）。</li>
+      <li><strong>vault 工具</strong>：规格
+        <code>webchat/docs/backlog/task-vault-tools.md</code>（53ad08e）；xh-vault /
+        xh-note——Obsidian 库 search/read/links/write，path-escape 守卫（b2681f2，
+        merge 2b5883b，P1）。</li>
+      <li><strong>天气特判退役</strong>：建议生成不再关键词特判天气，统一走通用 LLM；
+        web-lookup 上下文提示指向 xh-web 工具而非硬编码 Open-Meteo URL（726746a）。</li>
+      <li><strong>嵌入器并发修复</strong>：ONNX Run 周围释放 embedder 锁——8 用户压测曾
+        ≈48 次串行嵌入；session 线程安全，模型加载仍 double-check lock（020fa5e）；
+        套件期改进收编：模块级模型锁（跨实例）+ 可移植 repo_root 脚本解释器（545451f）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">skill-router：匹配 ≈2ms（keyword+embedding 缓存）；未命中零回归
+嵌入并发：8 用户压测 ≈48 次串行嵌入 → ONNX Run 期间释放锁
+回填说明：以上为当日 commit 记录在案数据，未补跑。</pre>
+  </section>
+
+  <section>
+    <h2>边界 / 风险</h2>
+    <ul>
+      <li>xh-gh 域名白名单、xh-vault path-escape 守卫是最小权限边界（P1）；vault 写操作
+        仍受 bot 脚本审批门禁约束；</li>
+      <li>skill-router 只注入 prompt playbook，不改变问题分层与引擎选择。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <p>CLI 工具挂进既有 tool registry，无新增框/箭头；组件面随 12-23 以来的批量变化由
+      <code>architecture/2026-12-30-current-architecture.svg</code>（12e7e4a）汇总，
+      回填不另出图。</p>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>12-26 接力：pi 扩展（permission gate / audit bridge / 工具桥）、auto-compact、
+        聊天触发 selfiter。</li>
+    </ul>
+  </section>
+</article>
