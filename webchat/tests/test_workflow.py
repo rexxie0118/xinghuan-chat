@@ -56,10 +56,21 @@ class FakeKB:
 
 
 class FakeTools:
-    def __init__(self, fail=frozenset(), responses=None):
+    # known：审批白名单校验视为已注册的工具全集（覆盖本文件历史用例引用的
+    # 名称；新用例引用新工具时显式传 known=）。
+    DEFAULT_KNOWN = frozenset(
+        {"test.echo", "test.submit", "test.parse", "test.small", "test.large", "test.never"}
+    )
+
+    def __init__(self, fail=frozenset(), responses=None, *, known=None):
         self.fail = set(fail)
         self.responses = dict(responses or {})
         self.calls: list[tuple[str, dict]] = []
+        self.known = set(known) if known is not None else set(self.DEFAULT_KNOWN)
+
+    def list_tools(self):
+        names = self.known | set(self.responses) | set(self.fail)
+        return [SimpleNamespace(name=name) for name in sorted(names)]
 
     def call(self, name, arguments):
         self.calls.append((name, dict(arguments or {})))

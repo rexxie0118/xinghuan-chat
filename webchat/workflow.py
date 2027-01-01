@@ -938,6 +938,10 @@ class NodeContext:
     input_hash: str
     events: list[dict[str, Any]]
     budget: InstanceBudget
+    # 实例冻结的 scope 快照（工具白名单 + bot 身份/scope）：随实例持久化，
+    # 挂起恢复/重放按快照执行，不随当前审批态漂移（P1）。
+    tool_whitelist: frozenset[str] = frozenset()
+    bot_snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
     conn: Any = None
 
     def render(self, text: str) -> str:
@@ -1008,6 +1012,16 @@ def _handle_tool_step(ctx: NodeContext) -> NodeResult:
         return NodeResult(status="failed", error="tool_step 需要 ToolRegistry（引擎未配置工具服务）")
     node = ctx.node
     tool = str(node.params.get("tool") or "")
+    # 白名单随审批冻结（P1 fail-closed，403 语义）：不在快照白名单内的工具
+    # 一律拒绝——挂起恢复/重放不随当前审批态漂移；空白名单（含接线前旧实例）
+    # 同样拒绝，须重新走审批冻结流程。
+    if tool not in ctx.tool_whitelist:
+        return NodeResult(
+            status="failed",
+            error=f"工具 {tool!r} 不在本实例冻结的白名单内"
+            f"（{sorted(ctx.tool_whitelist)}）：白名单随 definition 审批冻结，"
+            "执行不随当前审批态漂移（P1 fail-closed）",
+        )
     raw_args = node.params.get("arguments") or {}
     if not isinstance(raw_args, dict):
         return NodeResult(status="failed", error=f"节点 {node.id} 的 arguments 必须是对象")
@@ -1210,8 +1224,11 @@ def _handle_bot_step(ctx: NodeContext) -> NodeResult:
     if str(bot.get("status") or "active") != "active":
         return NodeResult(status="failed", error=f"目标 bot {bot.get('name') or bot.get('id')} 不是 active 状态")
     # 权限不继承：以 bot 自身 scope/RBAC 执行（实例发起人权限不传导给 bot）。
-    scope = str(bot.get("scope") or "personal")
-    scope_id = str(bot.get("scope_id") or "")
+    # scope 优先取实例冻结的快照：挂起恢复/重放按快照执行，不随当前审批态
+    # 漂移（权限要求随实例持久化，评审六节 #2）；无快照回退 bot 当前值。
+    snapshot = (ctx.bot_snapshots or {}).get(node.id) or {}
+    scope = str(snapshot.get("scope") or bot.get("scope") or "personal")
+    scope_id = str(snapshot.get("scope_id") or bot.get("scope_id") or "")
     bot_user = {
         "id": f"bot:{bot.get('id')}",
         "username": f"bot-{bot.get('name') or bot.get('id')}",
@@ -1272,6 +1289,7 @@ def _row_to_instance(row: Any) -> dict[str, Any]:
     item["budget"] = load_json(item.pop("budget_json"), {})
     item["usage"] = load_json(item.pop("usage_json"), {})
     item["dsl"] = load_json(item.pop("dsl_json"), {})
+    item["scope_snapshot"] = load_json(item.pop("scope_snapshot_json", "{}"), {})
     return item
 
 
@@ -1289,7 +1307,24 @@ def _instance_summary(instance: dict[str, Any]) -> dict[str, Any]:
         "total_nodes": len(states),
         "node_states": dict(states),
         "usage": (instance.get("usage") or {}),
+        "scope_snapshot": dict(instance.get("scope_snapshot") or {}),
     }
+
+
+def _compute_tool_whitelist(spec: WorkflowSpec) -> list[str]:
+    """版本工具白名单：该版本 DSL 里 tool_step 引用的全部工具名（排序去重）。
+
+    随审批冻结进定义版本（spec §3：工具白名单随 definition 审批一起冻结），
+    实例启动时快照进 scope_snapshot_json——挂起恢复/重放按快照执行，
+    不随当前审批态漂移（P1 fail-closed）。
+    """
+    return sorted(
+        {
+            str(node.params.get("tool") or "")
+            for node in spec.nodes
+            if node.type == "tool_step"
+        }
+    )
 
 
 def _definition_summary(definition: dict[str, Any]) -> dict[str, Any]:
@@ -1514,7 +1549,7 @@ class WorkflowEngine:
                 cur = conn.execute(
                     "UPDATE workflow_definitions SET version=?, dsl_json=?, status='draft',"
                     " approved_by='', approved_at='', promoted_by='', promoted_at='',"
-                    " updated_at=? WHERE id=? AND version=?",
+                    " tool_whitelist_json='[]', updated_at=? WHERE id=? AND version=?",
                     (spec.version, dump_json(data), iso(), definition_id, definition["version"]),
                 )
                 if cur.rowcount != 1:
@@ -1662,8 +1697,41 @@ class WorkflowEngine:
             conn.close()
         return self.get_definition(definition_id) or {}
 
+    def _validate_tool_whitelist(self, whitelist: list[str]) -> None:
+        """审批时校验白名单（P1 fail-closed）：每个冻结工具必须在注册表中可用。
+
+        注册表不可枚举（无 list_tools，如测试 fake 未实现）时跳过校验并在
+        事件里如实记录 unvalidated=true——不伪造可用性声明（P2）。
+        """
+        if not whitelist:
+            return
+        lister = getattr(self.tools, "list_tools", None)
+        if not callable(lister):
+            LOG.warning(
+                "workflow approve: tool registry not enumerable; whitelist %s unvalidated",
+                whitelist,
+            )
+            return
+        try:
+            known = {str(getattr(item, "name", "")) for item in lister()}
+        except Exception as exc:  # noqa: BLE001 - 枚举失败按 fail-closed 处理
+            raise WorkflowError(
+                f"工具注册表枚举失败（{type(exc).__name__}），拒绝批准：白名单冻结前"
+                f"须逐个确认可用性（P1 fail-closed）"
+            ) from exc
+        unknown = [tool for tool in whitelist if tool not in known]
+        if unknown:
+            raise WorkflowError(
+                f"工具 {unknown} 不在工具注册表中：白名单随审批冻结须可见可用，"
+                "请先注册工具或改用已注册工具（P1 fail-closed）"
+            )
+
     def approve_definition(self, definition_id: str, actor: dict[str, Any]) -> dict[str, Any]:
-        """draft → approved（作者自批；personal 即生效的对齐 BotStore 先例）。"""
+        """draft → approved（作者自批；personal 即生效的对齐 BotStore 先例）。
+
+        审批同时冻结版本工具白名单（spec §3）：白名单写入定义版本并随实例
+        快照持久化；未注册工具拒绶批准（P1 fail-closed）。
+        """
         self._ensure_enabled()
         definition = self.get_definition(definition_id)
         if definition is None:
@@ -1672,13 +1740,20 @@ class WorkflowEngine:
         is_owner = str(actor.get("id") or "") == str(definition.get("owner_id") or "")
         if not (is_owner or role == "admin"):
             raise WorkflowError("只有定义作者或管理员可以批准（draft → approved）")
+        spec = parse_dsl(definition.get("dsl") or {}, max_nodes=self.cfg.get("max_nodes", 200))
+        whitelist = _compute_tool_whitelist(spec)
+        self._validate_tool_whitelist(whitelist)
         return self._transition_definition(
             definition_id,
             expected="draft",
             target="approved",
             actor=actor,
-            extra_columns={"approved_by": str(actor.get("id") or ""), "approved_at": iso()},
-            payload={"diff": ""},
+            extra_columns={
+                "approved_by": str(actor.get("id") or ""),
+                "approved_at": iso(),
+                "tool_whitelist_json": dump_json(whitelist),
+            },
+            payload={"diff": "", "tool_whitelist": whitelist},
         )
 
     def promote_definition(self, definition_id: str, actor: dict[str, Any]) -> dict[str, Any]:
@@ -1694,13 +1769,20 @@ class WorkflowEngine:
                 "没有 eval 场景的 definition 不可 promoted（机械门禁："
                 "dry-run 输入 → 期望节点路径 / 产物断言，见 task-selfiter-eval-gate）"
             )
+        spec = parse_dsl(definition.get("dsl") or {}, max_nodes=self.cfg.get("max_nodes", 200))
+        whitelist = _compute_tool_whitelist(spec)
+        self._validate_tool_whitelist(whitelist)
         return self._transition_definition(
             definition_id,
             expected="approved",
             target="promoted",
             actor=actor,
-            extra_columns={"promoted_by": str(actor.get("id") or ""), "promoted_at": iso()},
-            payload={"scope": str(definition.get("scope") or "")},
+            extra_columns={
+                "promoted_by": str(actor.get("id") or ""),
+                "promoted_at": iso(),
+                "tool_whitelist_json": dump_json(whitelist),
+            },
+            payload={"scope": str(definition.get("scope") or ""), "tool_whitelist": whitelist},
         )
 
     def reject_definition(self, definition_id: str, actor: dict[str, Any]) -> dict[str, Any]:
@@ -1748,6 +1830,39 @@ class WorkflowEngine:
             return summary  # 幂等命中既有实例：不重入执行循环（P9）。
         return self._serialized_run(str(summary["instance_id"]))
 
+    def _build_scope_snapshot(
+        self, spec: WorkflowSpec, definition: dict[str, Any]
+    ) -> dict[str, Any]:
+        """实例启动时的权限/白名单快照（挂起恢复/重放按快照执行，不漂移）。
+
+        - tools：定义版本冻结的工具白名单（审批时写入；空则按当前 DSL 推导，
+          兼容接线前的旧定义）；
+        - bots：bot_step 的 bot 身份 + scope/scope_id 快照（权限要求随实例
+          持久化，借用 po-workflow recovery 思想，评审六节 #2）。
+        """
+        tools = list(definition.get("tool_whitelist") or []) or _compute_tool_whitelist(spec)
+        bots: dict[str, dict[str, Any]] = {}
+        for node in spec.nodes:
+            if node.type != "bot_step":
+                continue
+            bot = self._find_bot(str(node.params.get("bot") or ""))
+            if bot is None:
+                continue  # 执行期 live 检查会给出明确错误
+            bots[node.id] = {
+                "bot_id": str(bot.get("id") or ""),
+                "name": str(bot.get("name") or ""),
+                "scope": str(bot.get("scope") or "personal"),
+                "scope_id": str(bot.get("scope_id") or ""),
+                "capability": str(node.params.get("capability") or ""),
+            }
+        return {
+            "tools": tools,
+            "bots": bots,
+            "definition_scope": str(definition.get("scope") or ""),
+            "approved_by": str(definition.get("approved_by") or ""),
+            "frozen_at": iso(),
+        }
+
     def create_instance(
         self,
         definition_id: str,
@@ -1781,6 +1896,7 @@ class WorkflowEngine:
         dsl = dict(definition.get("dsl") or {})
         spec = parse_dsl(dsl, max_nodes=self.cfg.get("max_nodes", 200))
         budget = {**self.cfg.get("default_budget", {}), **spec.budget}
+        snapshot = self._build_scope_snapshot(spec, definition)
         instance_id = new_id("wfi")
         node_states = {node.id: "pending" for node in spec.nodes}
         conn = self._conn()
@@ -1792,9 +1908,9 @@ class WorkflowEngine:
                     INSERT INTO workflow_instances(
                         id, definition_id, definition_version, status, current_node_id,
                         node_states_json, suspend_reason, budget_json, usage_json,
-                        idempotency_key, dsl_json, created_by, conversation_id,
-                        created_at, started_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        idempotency_key, dsl_json, scope_snapshot_json, created_by,
+                        conversation_id, created_at, started_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         instance_id,
@@ -1808,6 +1924,7 @@ class WorkflowEngine:
                         dump_json({}),
                         key,
                         dump_json(dsl),  # 版本钉住快照（P9：恢复重放不换输入）
+                        dump_json(snapshot),  # 权限/白名单快照（恢复/重放不漂移）
                         str(user.get("id") or ""),
                         str(conversation_id or ""),
                         iso(),
@@ -2526,6 +2643,7 @@ class WorkflowEngine:
                             current_node_id=node.id,
                         )
                     events = self._load_events(conn, instance_id)
+                    scope_snapshot = instance.get("scope_snapshot") or {}
                     ctx = NodeContext(
                         engine=self,
                         instance=instance,
@@ -2536,6 +2654,10 @@ class WorkflowEngine:
                         input_hash=input_hash,
                         events=events,
                         budget=budget,
+                        tool_whitelist=frozenset(
+                            str(tool) for tool in (scope_snapshot.get("tools") or [])
+                        ),
+                        bot_snapshots=dict(scope_snapshot.get("bots") or {}),
                         conn=conn,
                     )
                     with conn:

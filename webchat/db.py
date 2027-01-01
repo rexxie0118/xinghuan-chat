@@ -386,6 +386,7 @@ SCHEMA = [
         approved_at     TEXT NOT NULL DEFAULT '',
         promoted_by     TEXT NOT NULL DEFAULT '',
         promoted_at     TEXT NOT NULL DEFAULT '',
+        tool_whitelist_json TEXT NOT NULL DEFAULT '[]',
         created_at      TEXT NOT NULL,
         updated_at      TEXT NOT NULL
     )
@@ -407,6 +408,7 @@ SCHEMA = [
         usage_json         TEXT NOT NULL DEFAULT '{}',
         idempotency_key    TEXT NOT NULL DEFAULT '',
         dsl_json           TEXT NOT NULL DEFAULT '{}',
+        scope_snapshot_json TEXT NOT NULL DEFAULT '{}',
         created_by         TEXT NOT NULL DEFAULT '',
         conversation_id    TEXT NOT NULL DEFAULT '',
         created_at         TEXT NOT NULL,
@@ -708,6 +710,28 @@ def init_db(path: Path | str) -> None:
                 conn,
                 "bots",
                 {"skill_md": "TEXT NOT NULL DEFAULT ''"},
+            )
+            # Workflow 白名单冻结（阶段一接线项 2）：tool 白名单随审批冻结进定义
+            # 版本，scope 快照随实例持久化（挂起恢复/重放按快照执行，不随当前
+            # 审批态漂移）。SQLite has no IF NOT EXISTS on ADD COLUMN; this is
+            # the idempotent equivalent.
+            #
+            # PostgreSQL owner migration (NOT runtime DDL): the app role is
+            # non-owner/non-DDL, so the database owner runs once by hand before
+            # rollout:
+            #   ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS
+            #     tool_whitelist_json TEXT NOT NULL DEFAULT '[]';
+            #   ALTER TABLE workflow_instances ADD COLUMN IF NOT EXISTS
+            #     scope_snapshot_json TEXT NOT NULL DEFAULT '{}';
+            _ensure_columns(
+                conn,
+                "workflow_definitions",
+                {"tool_whitelist_json": "TEXT NOT NULL DEFAULT '[]'"},
+            )
+            _ensure_columns(
+                conn,
+                "workflow_instances",
+                {"scope_snapshot_json": "TEXT NOT NULL DEFAULT '{}'"},
             )
             _ensure_columns(
                 conn,

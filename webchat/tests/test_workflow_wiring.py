@@ -22,6 +22,7 @@ from webchat.db import connect, init_db
 from webchat.jobs import InMemoryJobQueue, Job
 from webchat.workflow import (
     WorkflowEngine,
+    WorkflowError,
     make_conversation_progress_poster,
     wire_workflow_engine,
 )
@@ -356,6 +357,212 @@ class WorkerWorkflowRunTest(unittest.TestCase):
         self.assertEqual(job.result["instance_id"], summary["instance_id"])
         self.assertEqual(job.result["status"], "suspended")
         self.assertEqual(job.result["suspend_reason"], "form_slot_pending")
+
+
+class WhitelistFreezeTest(unittest.TestCase):
+    """接线项 2：tool 白名单随审批冻结，scope 快照随实例持久化。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-whitelist-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self._seed_user(MEMBER)
+        self.chat = FakeChat()
+        self.kernel = FakeKernel()
+        self.sandbox = FakeSandbox()
+        self.tools = FakeTools()
+        self.bots = FakeBotsForWiring(
+            {
+                "bot-finance": {
+                    "id": "bot-finance",
+                    "name": "finance-assistant",
+                    "scope": "department",
+                    "scope_id": "产品部",
+                    "status": "active",
+                    "enabled": True,
+                    "persona": "财务助手",
+                }
+            }
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _seed_user(self, user: dict) -> None:
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (user["id"], user["username"], user["username"], "x",
+                     user["department"], user["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def engine(self, *, tools=None, bots=None) -> WorkflowEngine:
+        return WorkflowEngine(
+            self.db_path,
+            settings=settings(),
+            kb=FakeKB({"enabled": True}),
+            chat=self.chat,
+            tools=tools if tools is not None else self.tools,
+            kernel=self.kernel,
+            bots=bots if bots is not None else self.bots,
+            sandbox=self.sandbox,
+        )
+
+    def _dsl_with_bot(self) -> dict:
+        dsl = _dsl(3)
+        dsl["nodes"].append(
+            {"id": "advise", "type": "bot_step", "bot": "finance-assistant",
+             "capability": "erp.payment"}
+        )
+        dsl["edges"].append({"from": "gate", "to": "advise"})
+        dsl["edges"].append({"from": "advise", "to": "parse"})
+        return dsl
+
+    def test_approval_freezes_whitelist_into_definition_and_event(self):
+        engine = self.engine()
+        definition = engine.create_definition(MEMBER, _dsl(1))
+        self.assertEqual(definition.get("tool_whitelist"), [], "draft 无白名单")
+        engine.approve_definition(definition["id"], MEMBER)
+        definition = engine.get_definition(definition["id"])
+        self.assertEqual(definition["tool_whitelist"], ["test.echo", "test.submit"])
+        events = engine.list_events("")  # definition 事件查不到实例级——直接查表
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT payload_json FROM workflow_events WHERE definition_id=?"
+                " AND event_type='definition_transition' AND instance_id=''"
+                " ORDER BY seq DESC LIMIT 1",
+                (definition["id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        payload = json.loads(rows[0]["payload_json"])
+        self.assertEqual(payload.get("tool_whitelist"), ["test.echo", "test.submit"])
+
+    def test_approval_rejects_unregistered_tool(self):
+        engine = self.engine(tools=FakeTools(known={"test.echo"}))
+        definition = engine.create_definition(MEMBER, _dsl(2))
+        with self.assertRaises(WorkflowError) as ctx:
+            engine.approve_definition(definition["id"], MEMBER)
+        self.assertIn("不在工具注册表", str(ctx.exception))
+        self.assertEqual(
+            engine.get_definition(definition["id"])["status"], "draft", "拒绝后停留 draft"
+        )
+
+    def test_instance_snapshots_tools_and_bot_scope(self):
+        engine = self.engine()
+        definition = engine.create_definition(MEMBER, self._dsl_with_bot())
+        engine.approve_definition(definition["id"], MEMBER)
+        summary = engine.create_instance(definition["id"], user=MEMBER)
+        snapshot = summary["scope_snapshot"]
+        self.assertEqual(snapshot["tools"], ["test.echo", "test.submit"])
+        self.assertEqual(
+            snapshot["bots"]["advise"],
+            {
+                "bot_id": "bot-finance",
+                "name": "finance-assistant",
+                "scope": "department",
+                "scope_id": "产品部",
+                "capability": "erp.payment",
+            },
+        )
+
+    def test_tool_step_fails_closed_without_frozen_whitelist(self):
+        """快照白名单缺失/为空 → tool_step 一律拒绝（P1 fail-closed，403 语义）。"""
+        engine = self.engine()
+        definition = engine.create_definition(MEMBER, _dsl(4))
+        engine.approve_definition(definition["id"], MEMBER)
+        instance_id = engine.create_instance(definition["id"], user=MEMBER)["instance_id"]
+        engine.record_resume(
+            instance_id,
+            {
+                "type": "slot_fill",
+                "node_id": "collect",
+                "values": {"invoice_no": "INV-1", "amount": "300.00"},
+            },
+        )
+        engine.run(instance_id)  # 推进到 gate（审批请求事件由执行循环产生）
+        engine.record_resume(
+            instance_id,
+            {"type": "approval", "node_id": "gate", "decision": "approved", "actor": MANAGER},
+        )
+        # 模拟接线前的旧实例（无快照）：快照置空。
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE workflow_instances SET scope_snapshot_json='{}' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "failed")
+        events = engine.list_events(instance_id)
+        node_failed = [e for e in events if e["event_type"] == "node_failed"]
+        self.assertTrue(node_failed)
+        self.assertIn("白名单", str(node_failed[-1]["payload"].get("error")))
+
+    def test_new_version_whitelist_does_not_touch_running_instance(self):
+        """新版本批准新白名单只影响新实例；运行中实例按旧快照执行。"""
+        engine = self.engine()
+        dsl_v1 = _dsl(5)
+        definition = engine.create_definition(MEMBER, dsl_v1)
+        engine.approve_definition(definition["id"], MEMBER)
+        summary = engine.create_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["scope_snapshot"]["tools"], ["test.echo", "test.submit"])
+        # 新 draft 版本追加未冻结的新工具并批准。
+        dsl_v2 = json.loads(json.dumps(dsl_v1))
+        dsl_v2["nodes"].append(
+            {"id": "enrich", "type": "tool_step", "tool": "test.other"}
+        )
+        dsl_v2["edges"].append({"from": "parse", "to": "enrich"})
+        dsl_v2["edges"].append({"from": "enrich", "to": "total"})
+        engine.new_definition_version(definition["id"], MEMBER, dsl_v2)
+        engine.tools.known.add("test.other")  # 注册面先扩容，再批准新版本
+        engine.approve_definition(definition["id"], MEMBER)
+        self.assertEqual(
+            engine.get_definition(definition["id"])["tool_whitelist"],
+            ["test.echo", "test.other", "test.submit"],
+        )
+        fresh = engine.get_instance(summary["instance_id"])
+        self.assertEqual(
+            fresh["scope_snapshot"]["tools"],
+            ["test.echo", "test.submit"],
+            "运行中实例按旧快照执行，不随新审批漂移",
+        )
+
+    def test_bot_scope_change_after_start_does_not_drift(self):
+        engine = self.engine()
+        definition = engine.create_definition(MEMBER, self._dsl_with_bot())
+        engine.approve_definition(definition["id"], MEMBER)
+        instance_id = engine.create_instance(definition["id"], user=MEMBER)["instance_id"]
+        engine.record_resume(
+            instance_id,
+            {
+                "type": "slot_fill",
+                "node_id": "collect",
+                "values": {"invoice_no": "INV-1", "amount": "300.00"},
+            },
+        )
+        engine.run(instance_id)  # 推进到 gate
+        engine.record_resume(
+            instance_id,
+            {"type": "approval", "node_id": "gate", "decision": "approved", "actor": MANAGER},
+        )
+        # 挂起恢复前改 bot 的 scope（模拟审批态漂移源）。
+        self.bots._bots["bot-finance"]["scope"] = "org"
+        self.bots._bots["bot-finance"]["scope_id"] = ""
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        kernel_calls = self.kernel.calls
+        bot_call = next(call for call in kernel_calls if call.get("bot_id") == "bot-finance")
+        self.assertEqual(bot_call["user"]["department"], "产品部", "scope 按快照执行，不漂移")
 
 
 if __name__ == "__main__":
