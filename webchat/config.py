@@ -167,6 +167,10 @@ class Settings:
     complexity_timeout: float = 0.5
     complexity_cache_seconds: int = 300
     complexity_cache_max_entries: int = 256
+    # Workflow engine (task-workflow-bots.md 阶段一)——gate 默认 false（P3 零回归）。
+    workflow_engine_enabled: bool = False
+    workflow_suspend_timeout_hours: int = 48
+    workflow_max_nodes: int = 200
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -382,6 +386,13 @@ class Settings:
             ),
             complexity_cache_max_entries=max(
                 1, int(os.getenv("WEBCHAT_COMPLEXITY_CACHE_MAX_ENTRIES", "256"))
+            ),
+            workflow_engine_enabled=_env_bool("WEBCHAT_WORKFLOW_ENGINE", False),
+            workflow_suspend_timeout_hours=max(
+                0, int(os.getenv("WEBCHAT_WORKFLOW_SUSPEND_TIMEOUT_HOURS", "48"))
+            ),
+            workflow_max_nodes=max(
+                1, int(os.getenv("WEBCHAT_WORKFLOW_MAX_NODES", "200"))
             ),
         )
         settings.ensure_dirs()

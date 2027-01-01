@@ -1,12 +1,13 @@
 <article class="iteration">
   <header class="iteration-head">
-    <div class="eyebrow">LIVE ARCHITECTURE · 2026-12-31</div>
+    <div class="eyebrow">LIVE ARCHITECTURE · 2027-01-01</div>
     <h1>当前主架构与运行栈</h1>
     <p class="lede">
       这张图描述现在实际运行的星环 Chat：Web + PostgreSQL + Redis Worker + Apple Container。
       本次更新覆盖 2026-12-23 以来的约 30 个提交：常驻 Bot 与脚本治理、SKILL.md、Pi 扩展、
       auto-compact、队列入口接线、执行级 checkpoint 与幂等写回；2026-12-31 起引擎框新增
-      Code Mode（code_mode.run 回调编排，gate 默认关）。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
+      Code Mode（code_mode.run 回调编排，gate 默认关）；2027-01-01 起新增工作流引擎
+      （版本化 DSL + journal 前缀重放 + 审批挂起恢复，gate 默认关）。历史架构图只追加、不覆盖；这里是最新的一张“当前视图”。
     </p>
     <div class="meta-row">
       <span>运行栈：PG 16 + pgvector HNSW + Redis 8 + Worker</span>
@@ -38,6 +39,7 @@
         <tr><td>DeepSeek API</td><td>外部 HTTPS</td><td>回答模型；本地 hash embedding</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Tavily / Web</td><td>外部 HTTPS</td><td>web_search / web_fetch</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Corporate SSO</td><td>OIDC</td><td>企业身份源；内置开发 IdP 可本地演练</td><td><span class="status done">已接入</span></td></tr>
+        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat 进程内置模块）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表</td><td><span class="status pending">已实现 · gate 默认关</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -74,7 +76,15 @@ Conversation history (v2 · context_tree.enabled 默认 false)
   关闭时沿用 auto-compact v1；开启后 leaf pass（fresh tail 外分块 → depth0 摘要）
   + condensed pass（同支线同层 → depth+1 摘要，每次最多提升 1 层）
   → 支线检测（embedding 相似度 <0.35 持续 2 轮开新支线，栈式切回）+ 跨支线实体边
-  → [主线摘要] / [支线] / [最近对话] fresh tail 装配</pre>
+  → [主线摘要] / [支线] / [最近对话] fresh tail 装配
+
+Workflow（阶段一引擎核心 · workflow_engine_enabled 默认 false）
+  定义 draft → approved → promoted（条件 UPDATE + 事件追加）
+  → 实例钉住 DSL 版本 → 拓扑推进（节点经 workflow_node capability 派发）
+  → 每步 input_hash 入 workflow_journal → 崩溃后前缀重放，已完成节点不重跑
+  → approval_gate / form_slot / 预算耗尽 → 挂起（坐在 DB，不占线程）
+  → resume(instance_id, event) → 重入执行循环
+  → 全部状态流转 append-only 写 workflow_events</pre>
   </section>
 
   <section>
@@ -87,6 +97,7 @@ Conversation history (v2 · context_tree.enabled 默认 false)
         <tr><td>Object Store / 文件</td><td>artifacts、memory_media</td><td>是</td></tr>
         <tr><td>SQLite <code>webchat.sqlite3</code></td><td>迁移前控制面备份（KB SQLite 已删除）</td><td>否（回滚）</td></tr>
         <tr><td>pgvector</td><td>vector(256) + HNSW cosine 索引</td><td>是</td></tr>
+        <tr><td>workflow_* 四表</td><td>definitions / instances / events（append-only）/ journal（SQLite/PG 同构）</td><td>否（gate 默认关）</td></tr>
       </tbody>
     </table>
   </section>
@@ -121,7 +132,10 @@ pg_isready -h 127.0.0.1 -p 5432</pre>
       <li>执行池 Phase B-1（PG 队列 + Executor daemon + NOTIFY/SSE）协议已冻结、尚未实施；</li>
       <li>常驻 Bot 的「常驻」指持久身份与现场记忆，不含定时/自主触发；</li>
       <li>Code Mode（code_mode.run 回调编排）默认关闭（<code>WEBCHAT_CODE_MODE_ENABLED</code>），
-          回调仅 LocalSubprocessRunner 支持，Apple Container / Docker 是预留扩展点。</li>
+          回调仅 LocalSubprocessRunner 支持，Apple Container / Docker 是预留扩展点；</li>
+      <li>工作流引擎（<code>WEBCHAT_WORKFLOW_ENGINE</code> + kb.config <code>workflow.enabled</code> 双开关）默认关闭，
+          关闭时所有入口拒绝、聊天主流程零变化；API / worker 队列接线与会话内 pi 插件层尚未实施，
+          当前只经 <code>WorkflowEngine</code> Python API 驱动。</li>
     </ul>
   </section>
 

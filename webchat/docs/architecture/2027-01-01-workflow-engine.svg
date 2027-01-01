@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="940" viewBox="0 0 1240 940">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">工作流引擎（阶段一 · 平台后端核心）· webchat/workflow.py</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2027-01-01 · 版本化 JSON DSL · journal 前缀重放 · 挂起 = 等外部事件 · 四表 SQLite/PG 同构 · workflow_engine_enabled 默认 false</text>
+
+  <!-- Row 1 · 定义与入口 -->
+  <g>
+    <rect x="40" y="90" width="360" height="84" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="56" y="117" fill="#e6ebf4" font-size="15" font-weight="600">WorkflowSpec（DSL 解析 / 校验）</text>
+    <text x="56" y="138" fill="#7c899d" font-size="10">name · version · budget · idempotency_key · nodes · edges</text>
+    <text x="56" y="157" fill="#7c899d" font-size="10">结构校验 + 环检测 · 不可逆节点须 approval_gate 前置</text>
+  </g>
+  <g>
+    <rect x="440" y="90" width="360" height="84" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="456" y="117" fill="#e6ebf4" font-size="15" font-weight="600">定义生命周期</text>
+    <text x="456" y="138" fill="#7c899d" font-size="10">draft → approved（作者）→ promoted（manager/admin）</text>
+    <text x="456" y="157" fill="#7c899d" font-size="10">条件 UPDATE + 事件追加 · 无 eval 场景不可 promoted</text>
+  </g>
+  <g>
+    <rect x="840" y="90" width="360" height="84" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="856" y="117" fill="#e6ebf4" font-size="15" font-weight="600">配置门禁（双开关，默认关闭）</text>
+    <text x="856" y="138" fill="#7c899d" font-size="10">settings.workflow_engine_enabled=false AND</text>
+    <text x="856" y="157" fill="#7c899d" font-size="10">kb.config workflow.enabled=false · 关闭时入口全部拒绝</text>
+  </g>
+
+  <!-- Row 2 · 执行循环 -->
+  <g>
+    <rect x="40" y="210" width="1160" height="104" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="237" fill="#e6ebf4" font-size="15" font-weight="600">WorkflowEngine._run_loop（拓扑推进 + journal 前缀重放）</text>
+    <text x="56" y="258" fill="#7c899d" font-size="10">就绪 = 前置全部 done/skipped（condition 分支即有效边；未选分支剪枝）· 每步先算 input_hash = SHA-256(上游产物 + 节点参数 + 槽位 + DSL 版本)</text>
+    <text x="56" y="277" fill="#7c899d" font-size="10">重放四规则：位置+哈希双键顺序匹配，首个失配即停其后真实执行 · failed 条目只跳过不复用 · 残留 running 状态回到真实执行</text>
+    <text x="56" y="296" fill="#7c899d" font-size="10">运行期环防御（visited / 步数上限）· 实例预算（LLM 次数 / token）超限 → 挂起 budget_exhausted</text>
+  </g>
+
+  <!-- Row 3 · 节点 handler（capability） -->
+  <g>
+    <rect x="40" y="340" width="560" height="60" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="365" fill="#e6ebf4" font-size="15" font-weight="600">PluginHost · Capability(kind="workflow_node")</text>
+    <text x="56" y="386" fill="#7c899d" font-size="10">引擎只面向 capability 协议派发；新增节点类型 = 注册一个 capability</text>
+  </g>
+  <g>
+    <rect x="640" y="340" width="560" height="60" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="656" y="365" fill="#e6ebf4" font-size="15" font-weight="600">挂起 / 恢复（waitForExternalEvent 语义）</text>
+    <text x="656" y="386" fill="#7c899d" font-size="10">resume(instance_id, event) → 事件落库 → 重入执行循环 · 挂起坐在 DB 里不占线程</text>
+  </g>
+
+  <!-- Row 4 · 八种节点 -->
+  <g>
+    <rect x="40" y="430" width="280" height="92" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="56" y="457" fill="#e6ebf4" font-size="14" font-weight="600">llm_step · bot_step</text>
+    <text x="56" y="478" fill="#7c899d" font-size="10">LLM 提供方 / AgentKernel</text>
+    <text x="56" y="497" fill="#7c899d" font-size="10">以目标 bot 的 persona + scope 执行</text>
+  </g>
+  <g>
+    <rect x="333" y="430" width="280" height="92" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="349" y="457" fill="#e6ebf4" font-size="14" font-weight="600">tool_step · script_step</text>
+    <text x="349" y="478" fill="#7c899d" font-size="10">ToolRegistry / SandboxRunner</text>
+    <text x="349" y="497" fill="#7c899d" font-size="10">既有执行面 · irreversible 须有人审前置</text>
+  </g>
+  <g>
+    <rect x="626" y="430" width="280" height="92" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="642" y="457" fill="#e6ebf4" font-size="14" font-weight="600">transform · condition</text>
+    <text x="642" y="478" fill="#7c899d" font-size="10">Decimal + sum/min/max/round/abs/len</text>
+    <text x="642" y="497" fill="#7c899d" font-size="10">禁 eval · 白名单是确定性边界</text>
+  </g>
+  <g>
+    <rect x="919" y="430" width="281" height="92" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="935" y="457" fill="#e6ebf4" font-size="14" font-weight="600">form_slot · approval_gate</text>
+    <text x="935" y="478" fill="#7c899d" font-size="10">缺槽位 → form_slot_pending</text>
+    <text x="935" y="497" fill="#7c899d" font-size="10">人审 → approval_pending（按 scope 分级）</text>
+  </g>
+
+  <!-- Row 5 · 外部事件 -->
+  <g>
+    <rect x="40" y="550" width="1160" height="66" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62" stroke-dasharray="7 5"/>
+    <text x="56" y="575" fill="#e6ebf4" font-size="15" font-weight="600">外部事件（resume 注入）：approval · slot_fill · budget_topup · retry · cancel</text>
+    <text x="56" y="596" fill="#7c899d" font-size="10">挂起超时（默认 48h，kb.config 可配）→ suspend_timeout_escalated 事件 + 升级钩子；策略 notify / cancel 由配置决定</text>
+  </g>
+
+  <!-- Row 6 · 存储 -->
+  <g>
+    <rect x="40" y="650" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="677" fill="#e6ebf4" font-size="14" font-weight="600">workflow_definitions</text>
+    <text x="56" y="698" fill="#7c899d" font-size="10">name+version 唯一 · dsl_json · status</text>
+    <text x="56" y="717" fill="#7c899d" font-size="10">eval_scenarios · 跃迁审计冗余列</text>
+  </g>
+  <g>
+    <rect x="333" y="650" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="349" y="677" fill="#e6ebf4" font-size="14" font-weight="600">workflow_instances</text>
+    <text x="349" y="698" fill="#7c899d" font-size="10">版本钉住的 DSL 快照 · node_states</text>
+    <text x="349" y="717" fill="#7c899d" font-size="10">budget / usage · idempotency_key UNIQUE</text>
+  </g>
+  <g>
+    <rect x="626" y="650" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="642" y="677" fill="#e6ebf4" font-size="14" font-weight="600">workflow_events</text>
+    <text x="642" y="698" fill="#7c899d" font-size="10">append-only 真相层 · 实例内单调 seq</text>
+    <text x="642" y="717" fill="#7c899d" font-size="10">只追加不更新 · 回放与审计都读这张表</text>
+  </g>
+  <g>
+    <rect x="919" y="650" width="281" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="935" y="677" fill="#e6ebf4" font-size="14" font-weight="600">workflow_journal</text>
+    <text x="935" y="698" fill="#7c899d" font-size="10">position + input_hash 双键</text>
+    <text x="935" y="717" fill="#7c899d" font-size="10">load_prefix / append / mark_failed</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="220" y1="174" x2="220" y2="210" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="174" x2="620" y2="210" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="1020" y1="174" x2="1020" y2="210" stroke="#566276" stroke-width="1.5" marker-dasharray="6 4" marker-end="url(#arrow)"/>
+  <text x="1024" y="198" fill="#657187" font-size="9">门禁</text>
+
+  <line x1="320" y1="314" x2="320" y2="340" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="920" y1="314" x2="920" y2="340" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="400" x2="620" y2="430" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <line x1="620" y1="522" x2="620" y2="550" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="180" y1="616" x2="180" y2="650" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="473" y1="616" x2="473" y2="650" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="766" y1="616" x2="766" y2="650" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="1059" y1="616" x2="1059" y2="650" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <text x="40" y="790" fill="#657187" font-size="10">solid = 已实现（阶段一引擎核心）   dashed = 配置门禁 / 外部事件入口   ·   引擎本体为内置可信模块，不开放第三方替换调度器 / 重放器 / 状态机</text>
+  <text x="40" y="812" fill="#657187" font-size="10">本图不含：会话内 pi 插件层（workflow_tools.ts，第二批）、报销域 form_slot 附件管线、worker 队列接线与回帖 UI</text>
+  <text x="40" y="834" fill="#657187" font-size="10">挂起 → 外部事件 → 恢复的调用方（API / worker）尚未接线；当前只经 WorkflowEngine 的 Python API 驱动</text>
+</svg>

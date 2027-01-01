@@ -1,0 +1,129 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2027-01-01-01</div>
+    <h1>工作流引擎阶段一：平台后端核心（DSL + journal 前缀重放 + 挂起恢复）</h1>
+    <p class="lede">
+      按 task-workflow-bots.md 阶段一的平台后端核心交付：四张表（SQLite/PG 同构、惰性建表）
+      + 内置引擎模块 <code>webchat/workflow.py</code>——版本化 JSON DSL 的解析与校验、
+      八种节点 handler 注册为 <code>workflow_node</code> capability、位置 + 输入哈希双键的
+      journal 前缀重放（失败步永不重放为成功）、approval_gate / form_slot / 预算耗尽统一为
+      「等外部事件」的挂起与 <code>resume</code> 恢复、实例预算与挂起超时升级钩子。
+      开关 <code>workflow_engine_enabled</code> 默认 false，关闭时聊天主流程零变化。
+    </p>
+    <div class="meta-row">
+      <span>状态：引擎核心已完成（gate 默认关，未接线）</span>
+      <span>测试：test_workflow 28 例 + 回归模块全绿</span>
+      <span>范围：不含会话内 pi 插件层与报销域附件管线</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>数据模型</strong>：<code>webchat/db.py</code> SCHEMA 新增
+        <code>workflow_definitions</code>（name+version 唯一、eval_scenarios、跃迁审计冗余列）、
+        <code>workflow_instances</code>（版本钉住的 DSL 快照、node_states、suspend_reason、
+        budget / usage、<code>idempotency_key</code> 部分唯一索引）、
+        <code>workflow_events</code>（append-only，实例内单调 seq；定义级跃迁也写这里）、
+        <code>workflow_journal</code>（<code>(instance_id, position)</code> 唯一）；
+        <code>pg_migrate.py</code> 的表清单同步。</li>
+      <li><strong>DSL 解析与校验</strong>：<code>parse_dsl</code> 产出 frozen dataclass
+        <code>WorkflowSpec</code> / <code>NodeSpec</code>；错误信息面向模型可读（会话编译回路可直接回显）；
+        编译期环检测（Kahn，condition 分支计入有效边）、分支目标必须是已声明节点、
+        <code>irreversible=true</code> 的 tool_step 必须 approval_gate 前置。</li>
+      <li><strong>节点 handler（P6）</strong>：llm_step / tool_step / script_step / transform /
+        form_slot / approval_gate / condition / bot_step 各注册为一个
+        <code>Capability(kind="workflow_node", name=…)</code>，引擎经
+        <code>PluginHost.get_capability</code> 派发。transform / condition 走受限表达式解释器
+        （Decimal 算术 + sum/min/max/round/abs/len，禁 eval）；bot_step 以目标 bot 自身的
+        persona + scope 调 AgentKernel，产物带 <code>provenance{bot_id, node_id, input_hash 前 8 位}</code>。</li>
+      <li><strong>执行循环与 journal 重放</strong>：每步先算
+        <code>input_hash = SHA-256(上游产物 + 节点参数 + 槽位 + DSL 版本)</code>，成功步追加 journal；
+        恢复 = 按序匹配 journal 前缀，首个哈希失配即停、其后全部真实执行；failed 条目只被跳过、
+        绝不复用其输出；残留的 running 状态回到真实执行。运行期另有 visited / 步数上限环防御。</li>
+      <li><strong>挂起 / 恢复</strong>：<code>approval_gate</code>（审批人按 scope 分级解析，规则同
+        <code>BotStore._can_approve</code>）、<code>form_slot</code>（缺槽位）、实例预算耗尽
+        都转为 <code>suspended</code> 并写事件，不占线程；<code>resume(instance_id, event)</code>
+        接受 approval / slot_fill / budget_topup / retry / cancel，先落事件再重入执行循环。</li>
+      <li><strong>实例预算（P8）</strong>：LLM 次数与 token 双上限，逐步记账；超限挂起
+        <code>budget_exhausted</code>，<code>budget_topup</code> 事件追加后续跑。</li>
+      <li><strong>定义生命周期</strong>：draft → approved（作者）→ promoted（manager/admin，
+        且必须自带 eval 场景），任意环节可 rejected；跃迁 = 条件 UPDATE + 事件追加（幂等重放），
+        事件 payload 带 from / to 状态与节点级 diff 摘要。</li>
+      <li><strong>配置门禁</strong>：<code>Settings.workflow_engine_enabled</code>（env
+        <code>WEBCHAT_WORKFLOW_ENGINE</code>）默认 false，与 kb.config 三份（base / test / local）
+        新增的 <code>workflow</code> 段双开关；关闭时引擎所有入口抛 <code>WorkflowDisabledError</code>。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <pre class="record-pre">.venv/bin/python -m unittest \
+    webchat.tests.test_workflow webchat.tests.test_context_tree \
+    webchat.tests.test_conversation_soft_delete webchat.tests.test_selfiter_eval_gate \
+    webchat.tests.test_api
+Ran 86 tests ... OK
+
+test_workflow 28 例覆盖：DSL 校验 / 编译期环拒绝 / 不可逆节点门禁 / 线性拓扑执行 /
+journal 崩溃重放幂等 / 失败步重试 / 前缀失配停重放 / approval_gate 挂起→事件→恢复 /
+审批拒绝 / form_slot Decimal 量化 / condition 分支与剪枝 / transform Decimal /
+bot_step provenance / script_step 沙箱契约 / 预算超限→topup / 定义生命周期 /
+版本钉住 / 幂等键 / 挂起超时升级 / capability 注册 / 开关关闭零行为。</pre>
+  </section>
+
+  <section>
+    <h2>未做</h2>
+    <ul>
+      <li>会话内 pi 插件层（<code>workflow_tools.ts</code> 四工具 + dry-run）；</li>
+      <li>API 路由与 worker 队列接线：引擎目前只经 <code>WorkflowEngine</code> Python API 驱动，
+        进度回帖与超时通知只是注入的回调钩子；</li>
+      <li>报销域（form_slot 附件管线、业务幂等键模板渲染、多道审批路由）；</li>
+      <li>撤销（逆操作注册表）、subgraph 组合、DSL 导出为 <code>*.workflow.json</code>；
+        <code>idempotency_key</code> 目前按字面量匹配，未做 <code>{user_id}</code> 等占位符展开。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>风险</h2>
+    <ul>
+      <li>transform / condition 的表达式白名单是确定性边界，不是安全边界；真正的安全边界是
+        沙箱（script_step）与工具白名单，而 tool_step 目前只校验工具名非空，白名单尚未随定义审批冻结；</li>
+      <li>定义的新版本在 <code>workflow_definitions</code> 中原地覆盖 <code>dsl_json</code>
+        （事件里有 diff 摘要，旧版完整 DSL 只存在于运行中实例的钉住快照里）；</li>
+      <li>journal 重放保证的是「已完成节点不重跑」，tool_step 的外部副作用本身仍需幂等键兜底；</li>
+      <li>事件序号用 <code>max(seq)+1</code> 生成，同一实例并发恢复存在竞争，接线时需要按实例串行化。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>第二批：会话内 pi 插件层（draft / dry_run / status）与 dry-run 的 cost_guard 预算；</li>
+      <li>API 路由 + worker 续跑 + 进度回帖接线（挂起实例由审批 / 补槽位事件驱动）；</li>
+      <li>tool_step 工具白名单随定义审批冻结进版本。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>架构变化</h2>
+    <figure class="diagram">
+      <img src="/docs/architecture/2027-01-01-workflow-engine.svg" alt="2027-01-01 工作流引擎" />
+      <figcaption>新增组件框 WorkflowEngine（webchat 进程内置模块）与 workflow_* 四表；节点经 PluginHost 的 workflow_node capability 派发；虚线为配置门禁与尚未接线的外部事件入口。</figcaption>
+    </figure>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">工作流引擎核心已落地（gate 默认关）；接线与会话内编排层待办。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>会话内 pi 插件层：workflow.draft_create / draft_update / dry_run / status</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>API 路由 + worker 续跑 + 进度回帖接线</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>tool_step 工具白名单随定义审批冻结</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>阶段二报销域：form_slot 附件管线 + 幂等键模板 + 多道审批路由</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">依据：<code>webchat/docs/backlog/task-workflow-bots.md</code> 阶段一。</p>
+  </section>
+</article>

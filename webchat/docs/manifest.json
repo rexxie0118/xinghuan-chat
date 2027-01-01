@@ -1,7 +1,17 @@
 {
   "product": "星环 Chat",
-  "updated_at": "2026-12-31",
+  "updated_at": "2027-01-01",
   "iterations": [
+    {
+      "id": "2027-01-01-01",
+      "title": "工作流引擎阶段一：平台后端核心（DSL + journal 前缀重放 + 挂起恢复）",
+      "date": "2027-01-01",
+      "summary": "workflow_definitions/instances/events/journal 四表（SQLite/PG 同构）+ webchat/workflow.py 引擎：DSL 校验与环检测、八种节点 handler 注册为 workflow_node capability、位置+输入哈希双键的 journal 前缀重放（失败步永不重放为成功）、approval_gate/form_slot/预算耗尽统一挂起与 resume 恢复、实例预算与挂起超时钩子；workflow_engine_enabled 默认 false。",
+      "record": "iterations/2027-01-01-01.html",
+      "diagrams": [
+        "architecture/2027-01-01-workflow-engine.svg"
+      ]
+    },
     {
       "id": "2026-12-31-01",
       "title": "Code Mode 原型：code_mode.run 回调编排 + 度量对比",
@@ -712,6 +722,13 @@
     }
   ],
   "architecture": [
+    {
+      "id": "2027-01-01-workflow-engine",
+      "label": "2027-01-01 · Workflow Engine（新增组件框 + 四表）",
+      "date": "2027-01-01",
+      "src": "architecture/2027-01-01-workflow-engine.svg",
+      "note": "WorkflowEngine（DSL 校验 / 环检测 / 拓扑调度 / journal 前缀重放 / 挂起恢复）新增为 webchat 进程内置模块；节点经 PluginHost workflow_node capability 派发；新增 workflow_* 四表；gate 默认关，API/worker 接线未实施。"
+    },
     {
       "id": "2026-11-19-v0",
       "label": "v0 · RAG + Agent 基线",

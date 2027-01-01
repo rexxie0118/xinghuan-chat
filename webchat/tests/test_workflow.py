@@ -1,0 +1,1040 @@
+"""Workflow engine (task-workflow-bots.md 阶段一核心)：DSL 校验 / 拓扑执行 /
+journal 前缀重放 / 挂起恢复 / 实例预算 / capability 注册 / 开关门禁。
+
+全用 mock provider（FakeChat/FakeTools/FakeKernel/FakeBots/FakeSandbox），
+不真调 LLM（P3 测试纪律）。挂起重放语义对齐评审报告三节 #1（tintinweb）。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import webchat.config as config_module
+from webchat.db import connect, init_db
+from webchat.workflow import (
+    JournalEntry,
+    NodeResult,
+    WorkflowDisabledError,
+    WorkflowEngine,
+    WorkflowError,
+    eval_expr,
+    parse_dsl,
+)
+
+
+# ---------------------------------------------------------------- fakes
+
+
+class FakeChat:
+    """Counts calls; deterministic replies."""
+
+    model = "fake-model"
+
+    def __init__(self, reply="工作流步骤输出：OK"):
+        self.reply = reply
+        self.calls = 0
+        self.prompts: list[str] = []
+
+    def complete(self, system, prompt, *, max_tokens=1000, **_kw):
+        self.calls += 1
+        self.prompts.append(prompt)
+        return self.reply
+
+
+class FakeKB:
+    def __init__(self, workflow_cfg=None):
+        section = {"enabled": True}
+        if workflow_cfg:
+            section.update(workflow_cfg)
+        self.cfg = {"workflow": section}
+
+
+class FakeTools:
+    def __init__(self, fail=frozenset(), responses=None):
+        self.fail = set(fail)
+        self.responses = dict(responses or {})
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, name, arguments):
+        self.calls.append((name, dict(arguments or {})))
+        if name in self.fail:
+            return SimpleNamespace(ok=False, is_error=True, content="工具执行失败", structured=None)
+        content = self.responses.get(name, f"ok:{name}")
+        return SimpleNamespace(ok=True, is_error=False, content=content, structured={"echo": arguments})
+
+
+class FakeSandbox:
+    name = "fake"
+
+    def __init__(self, stdout="sandbox stdout ok"):
+        self.stdout = stdout
+        self.requests = []
+
+    def run(self, request):
+        self.requests.append(request)
+        return SimpleNamespace(
+            ran=True, exit_code=0, stdout=self.stdout, stderr="", reason="",
+            command="", timed_out=False, artifacts=[{"name": "out.txt", "content": "x"}],
+            duration_ms=1, runner="fake", run_id=request.run_id,
+        )
+
+
+class FakeKernel:
+    def __init__(self, answer="bot 已完成该步骤并附引用"):
+        self.answer = answer
+        self.calls: list[dict] = []
+
+    def run(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            answer=self.answer, citations=[{"title": "KB", "url": ""}], trace=[], meta={}
+        )
+
+
+class FakeBots:
+    def __init__(self, bots):
+        self._bots = dict(bots)
+
+    def get(self, ref):
+        return self._bots.get(ref)
+
+    def find_by_name(self, name):
+        for bot in self._bots.values():
+            if bot.get("name") == name:
+                return bot
+        return None
+
+
+MANAGER = {"id": "mgr-1", "username": "mgr", "role": "manager", "department": "产品部"}
+OTHER_MANAGER = {"id": "mgr-2", "username": "mgr2", "role": "manager", "department": "销售部"}
+MEMBER = {"id": "u-1", "username": "alice", "role": "member", "department": "产品部"}
+ADMIN = {"id": "adm-1", "username": "admin", "role": "admin", "department": "产品部"}
+
+
+def settings(**extra):
+    base = {"workflow_engine_enabled": True}
+    base.update(extra)
+    return SimpleNamespace(**base)
+
+
+def demo_dsl() -> dict:
+    """collect → gate → parse → total → check → submit（含八类中的六类）。"""
+    return {
+        "name": "expense-demo",
+        "version": 1,
+        "budget": {"max_llm_calls": 8},
+        "idempotency_key": "",
+        "nodes": [
+            {"id": "collect", "type": "form_slot",
+             "schema": {"invoice_no": "string", "amount": "decimal(2)"}},
+            {"id": "gate", "type": "approval_gate", "approvers": "manager(scope)"},
+            {"id": "parse", "type": "tool_step", "tool": "test.echo",
+             "arguments": {"text": "发票 {collect.invoice_no}"}},
+            {"id": "total", "type": "transform", "expr": "collect.amount * 2"},
+            {"id": "check", "type": "llm_step", "prompt": "核对金额 {total} 与口述 {collect}"},
+            {"id": "submit", "type": "tool_step", "tool": "test.submit", "irreversible": True},
+        ],
+        "edges": [
+            {"from": "collect", "to": "gate"},
+            {"from": "gate", "to": "parse"},
+            {"from": "parse", "to": "total"},
+            {"from": "total", "to": "check"},
+            {"from": "check", "to": "submit"},
+        ],
+    }
+
+
+class WorkflowTest(unittest.TestCase):
+    _name_seq = 0
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-test-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self.chat = FakeChat()
+        self.tools = FakeTools()
+        self.kernel = FakeKernel()
+        self.bots = FakeBots({})
+        self.sandbox = FakeSandbox()
+        self.progress: list[str] = []
+        self.escalations: list[dict] = []
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------- helpers
+
+    def engine(self, *, workflow_cfg=None, user=MEMBER, **settings_kw):
+        return WorkflowEngine(
+            self.db_path,
+            settings=settings(**settings_kw),
+            kb=FakeKB(workflow_cfg),
+            chat=self.chat,
+            tools=self.tools,
+            kernel=self.kernel,
+            bots=self.bots,
+            sandbox=self.sandbox,
+            progress_poster=lambda instance, message: self.progress.append(message),
+            escalation_handler=lambda instance, event: self.escalations.append(event),
+        )
+
+    def seed_user(self, user=MEMBER):
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (user["id"], user["username"], user["username"], "x",
+                     user["department"], user["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def approved_definition(self, engine, dsl=None, *, owner=MEMBER, eval_scenarios=None):
+        dsl = dict(dsl or demo_dsl())
+        # name+version 在库层唯一（版本纪律）：多定义共存时各自命名。
+        WorkflowTest._name_seq += 1
+        dsl["name"] = f"{dsl['name']}-{WorkflowTest._name_seq}"
+        definition = engine.create_definition(
+            owner, dsl, eval_scenarios=eval_scenarios
+        )
+        engine.approve_definition(definition["id"], owner)
+        return engine.get_definition(definition["id"])
+
+    def run_to_completion(self, engine, definition, *, amount="300.00", user=MEMBER):
+        """collect → slot_fill → gate → approve → submit 的全流程。"""
+        summary = engine.start_instance(definition["id"], user=user)
+        instance_id = summary["instance_id"]
+        if summary["status"] == "suspended" and summary["suspend_reason"] == "form_slot_pending":
+            summary = engine.resume(instance_id, {
+                "type": "slot_fill", "node_id": "collect",
+                "values": {"invoice_no": "INV-001", "amount": amount},
+            })
+        if summary["status"] == "suspended" and summary["suspend_reason"] == "approval_pending":
+            summary = engine.resume(instance_id, {
+                "type": "approval", "node_id": "gate", "decision": "approved",
+                "actor": MANAGER,
+            })
+        return instance_id, summary
+
+    def simulate_crash(self, instance_id):
+        """进程死亡模拟：实例状态丢失、journal 完整保留（P9 恢复前提）。"""
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+
+    # --------------------------------------------------------- DSL 校验
+
+    def test_dsl_validation_rejects_common_errors(self):
+        engine = self.engine()
+        cases = [
+            ({"nodes": []}, "name"),
+            ({"name": "x", "nodes": [{"id": "a", "type": "nope"}]}, "未注册"),
+            ({"name": "x", "nodes": [{"id": "a", "type": "transform", "expr": "1"},
+                                       {"id": "a", "type": "transform", "expr": "2"}]},
+             "id 重复"),
+            ({"name": "x", "nodes": [{"id": "a", "type": "condition",
+                                      "branches": [{"when": "1<2", "to": "ghost"}]}]},
+             "不是已声明节点"),
+            ({"name": "x", "nodes": [{"id": "a", "type": "transform", "expr": "1"}],
+              "edges": [{"from": "a", "to": "a"}]}, "自环"),
+            ({"name": "x", "version": 0, "nodes": [{"id": "a", "type": "transform", "expr": "1"}]},
+             "version"),
+            ({"name": "x", "nodes": [{"id": "a", "type": "transform", "expr": "1"}],
+              "budget": {"max_llm_calls": -1}}, "max_llm_calls"),
+        ]
+        for dsl, needle in cases:
+            with self.assertRaises(WorkflowError) as ctx:
+                parse_dsl(dsl)
+            self.assertIn(needle, str(ctx.exception), f"{dsl} 应报 {needle}")
+        # 合法 DSL 解析通过。
+        spec = parse_dsl(demo_dsl())
+        self.assertEqual(len(spec.nodes), 6)
+        self.assertEqual(spec.start_ids, ["collect"])
+
+    def test_cycle_is_rejected_at_compile_time(self):
+        dsl = {
+            "name": "cyclic",
+            "nodes": [
+                {"id": "a", "type": "transform", "expr": "1"},
+                {"id": "b", "type": "transform", "expr": "2"},
+            ],
+            "edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "a"}],
+        }
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(dsl)
+        self.assertIn("环", str(ctx.exception))
+
+    def test_irreversible_node_requires_approval_gate_ancestor(self):
+        dsl = {
+            "name": "no-gate",
+            "nodes": [
+                {"id": "a", "type": "tool_step", "tool": "t.submit", "irreversible": True},
+            ],
+        }
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(dsl)
+        self.assertIn("approval_gate 前置", str(ctx.exception))
+
+    def test_unknown_expression_construct_is_rejected(self):
+        with self.assertRaises(WorkflowError):
+            parse_dsl({"name": "x", "nodes": [
+                {"id": "a", "type": "transform", "expr": "eval('1+1')"}]})
+        with self.assertRaises(WorkflowError):
+            parse_dsl({"name": "x", "nodes": [
+                {"id": "a", "type": "transform", "expr": "danger(1)"}]})
+
+    # ------------------------------------------------------- 拓扑执行
+
+    def test_linear_topology_execution_and_output_chaining(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = {
+            "name": "linear",
+            "nodes": [
+                {"id": "collect", "type": "form_slot",
+                 "schema": {"invoice_no": "string", "amount": "decimal(2)"}},
+                {"id": "parse", "type": "tool_step", "tool": "test.echo",
+                 "arguments": {"text": "发票 {collect.invoice_no}"}},
+                {"id": "total", "type": "transform", "expr": "collect.amount + 0.1 + 0.2"},
+                {"id": "check", "type": "llm_step", "prompt": "核对 {total}"},
+                {"id": "submit", "type": "tool_step", "tool": "test.submit"},
+            ],
+            "edges": [
+                {"from": "collect", "to": "parse"},
+                {"from": "parse", "to": "total"},
+                {"from": "total", "to": "check"},
+                {"from": "check", "to": "submit"},
+            ],
+        }
+        definition = self.approved_definition(engine, dsl)
+        instance_id, summary = self.run_to_completion(engine, definition, amount="0.10")
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(summary["done_nodes"], 5)
+        self.assertEqual(self.chat.calls, 1)
+        self.assertEqual([name for name, _ in self.tools.calls], ["test.echo", "test.submit"])
+        # 槽位渲染进工具参数。
+        self.assertEqual(self.tools.calls[0][1]["text"], "发票 INV-001")
+        # transform：Decimal 精确（0.10 + 0.1 + 0.2 == 0.4，无浮点误差）。
+        journal = engine.list_journal(instance_id)
+        outputs = {entry.node_id: entry.output for entry in journal}
+        self.assertEqual(Decimalish(outputs["total"]), "0.40")
+        self.assertEqual(outputs["collect"], {"invoice_no": "INV-001", "amount": "0.10"})
+        # journal 顺序 = 拓扑执行序，位置连续。
+        self.assertEqual([e.node_id for e in journal], ["collect", "parse", "total", "check", "submit"])
+        self.assertEqual([e.position for e in journal], [1, 2, 3, 4, 5])
+        self.assertTrue(all(e.status == "done" for e in journal))
+        # 事件真相层（P5）：instance_started → node_started/output… → completed。
+        types = [e["event_type"] for e in engine.list_events(instance_id)]
+        self.assertEqual(types[0], "instance_started")
+        self.assertEqual(types[-1], "instance_completed")
+        self.assertIn("node_output", types)
+
+    # ------------------------------------------------- journal 前缀重放
+
+    def test_journal_replay_is_idempotent_after_crash(self):
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id, summary = self.run_to_completion(engine, definition)
+        self.assertEqual(summary["status"], "completed")
+        chat_calls = self.chat.calls
+        tool_calls = len(self.tools.calls)
+        journal_len = len(engine.list_journal(instance_id))
+
+        # 模拟崩溃：实例状态丢失，journal 完整；重入必须全部从 journal 复用。
+        self.simulate_crash(instance_id)
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(self.chat.calls, chat_calls, "重放不得再调 LLM")
+        self.assertEqual(len(self.tools.calls), tool_calls, "重放不得再调工具")
+        self.assertEqual(len(engine.list_journal(instance_id)), journal_len, "重放不追加 journal")
+        # 完成后再次 run 幂等。
+        self.assertEqual(engine.run(instance_id)["status"], "completed")
+
+    def test_failed_step_never_replayed_as_success_and_retry_works(self):
+        self.seed_user()
+        dsl = demo_dsl()
+        # 去掉 form_slot/gate，聚焦失败步：parse → check → submit。
+        dsl["nodes"] = [
+            {"id": "parse", "type": "tool_step", "tool": "test.parse"},
+            {"id": "check", "type": "llm_step", "prompt": "核对 {parse}"},
+            {"id": "submit", "type": "tool_step", "tool": "test.submit"},
+        ]
+        dsl["edges"] = [
+            {"from": "parse", "to": "check"},
+            {"from": "check", "to": "submit"},
+        ]
+        self.tools.fail = {"test.submit"}
+        engine = self.engine()
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "failed")
+        journal = engine.list_journal(instance_id)
+        self.assertEqual([e.status for e in journal], ["done", "done", "failed"])
+        events = engine.list_events(instance_id)
+        self.assertIn("node_failed", [e["event_type"] for e in events])
+
+        # 修复工具后 retry：上游 done 步不重跑（journal 复用），失败步真实重执行。
+        self.tools.fail = set()
+        summary = engine.resume(instance_id, {"type": "retry"})
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(self.chat.calls, 1, "上游 llm 步不得重跑")
+        self.assertEqual(len(self.tools.calls), 3)  # parse + submit失败 + submit成功
+        journal = engine.list_journal(instance_id)
+        self.assertEqual(journal[2].status, "failed", "失败条目保持失败语义（P5 append-only）")
+        self.assertEqual(journal[3].status, "done")
+        self.assertEqual(journal[3].node_id, "submit")
+
+        # 再模拟崩溃重入：全部复用（含重试后的成功条目），零新调用。
+        chat_calls, tool_calls = self.chat.calls, len(self.tools.calls)
+        self.simulate_crash(instance_id)
+        self.assertEqual(engine.run(instance_id)["status"], "completed")
+        self.assertEqual(self.chat.calls, chat_calls)
+        self.assertEqual(len(self.tools.calls), tool_calls)
+
+    def test_journal_prefix_mismatch_stops_replay(self):
+        """槽位值变化 → 第一步 input_hash 不匹配 → 其后全部真实执行。"""
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id, summary = self.run_to_completion(engine, definition, amount="300.00")
+        self.assertEqual(summary["status"], "completed")
+        chat_calls = self.chat.calls
+        journal_len = len(engine.list_journal(instance_id))
+
+        self.simulate_crash(instance_id)
+        # 同一实例补填不同槽位值：collect 的 input_hash 变化，前缀失配。
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-002", "amount": "999.00"},
+        })
+        self.assertEqual(summary["status"], "completed")
+        self.assertGreater(self.chat.calls, chat_calls, "失配之后的 llm 步必须真实执行")
+        self.assertEqual(
+            len(engine.list_journal(instance_id)), journal_len + 6,
+            "全部六步重新入 journal（旧条目保留，P5）",
+        )
+
+    # ------------------------------------------------ approval_gate 挂起恢复
+
+    def test_approval_gate_suspend_then_event_resume(self):
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "form_slot_pending")
+
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-001", "amount": "300.00"},
+        })
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "approval_pending")
+        self.assertEqual(summary["current_node_id"], "gate")
+        events = engine.list_events(instance_id)
+        requested = [e for e in events if e["event_type"] == "approval_requested"]
+        self.assertEqual(len(requested), 1, "审批请求只写一次")
+        self.assertEqual(requested[0]["payload"]["approvers"], "manager(scope)")
+        self.assertEqual(requested[0]["payload"]["department"], "产品部")
+        self.assertIn("input_hash", requested[0]["payload"])
+
+        # 无权限的审批人被拒（manager(scope) = 本部门 manager）。
+        with self.assertRaises(WorkflowError) as ctx:
+            engine.resume(instance_id, {
+                "type": "approval", "node_id": "gate", "decision": "approved",
+                "actor": OTHER_MANAGER,
+            })
+        self.assertIn("没有权限", str(ctx.exception))
+        with self.assertRaises(WorkflowError):
+            engine.resume(instance_id, {
+                "type": "approval", "node_id": "gate", "decision": "approved",
+                "actor": MEMBER,
+            })
+
+        tool_calls_before = len(self.tools.calls)
+        summary = engine.resume(instance_id, {
+            "type": "approval", "node_id": "gate", "decision": "approved",
+            "actor": MANAGER,
+        })
+        self.assertEqual(summary["status"], "completed")
+        events = engine.list_events(instance_id)
+        decided = [e for e in events if e["event_type"] == "approval_decided"]
+        self.assertEqual(decided[0]["payload"]["decision"], "approved")
+        self.assertEqual(decided[0]["actor"], MANAGER["id"])
+        # 上游 collect 不重跑：只有 parse/submit 两个工具调用。
+        self.assertEqual(len(self.tools.calls) - tool_calls_before, 2)
+        self.assertEqual(self.chat.calls, 1)
+
+    def test_approval_rejection_fails_instance(self):
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-001", "amount": "300.00"},
+        })
+        summary = engine.resume(instance_id, {
+            "type": "approval", "node_id": "gate", "decision": "rejected",
+            "actor": MANAGER, "reason": "金额超标",
+        })
+        self.assertEqual(summary["status"], "failed")
+        events = engine.list_events(instance_id)
+        failed = [e for e in events if e["event_type"] == "node_failed"]
+        self.assertIn("金额超标", failed[0]["payload"]["error"])
+        self.assertIn("审批被拒绝", failed[0]["payload"]["error"])
+
+    # ------------------------------------------------------ form_slot
+
+    def test_form_slot_pending_and_decimal_coercion(self):
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["suspend_reason"], "form_slot_pending")
+
+        # 部分补齐：仍缺 invoice_no（挂起详情回显缺槽位清单）。
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"amount": "123.456"},
+        })
+        self.assertEqual(summary["suspend_reason"], "form_slot_pending")
+        self.assertIn("invoice_no", json.dumps(summary.get("suspend_detail", {}), ensure_ascii=False))
+        # 金额按 decimal(2) 量化（ROUND_HALF_UP）。
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"invoice_no": "INV-9"},
+        })
+        self.assertNotEqual(summary["suspend_reason"], "form_slot_pending")
+        journal = engine.list_journal(instance_id)
+        collect = [e for e in journal if e.node_id == "collect"][0]
+        self.assertEqual(collect.output, {"invoice_no": "INV-9", "amount": "123.46"})
+
+    # ------------------------------------------------------ condition
+
+    def test_condition_routes_and_prunes_branches(self):
+        self.seed_user()
+        for amount, taken, skipped_node in (
+            ("300.00", "small", "large"),
+            ("800.00", "large", "small"),
+        ):
+            engine = self.engine()
+            self.tools.calls = []  # 每轮独立计数，避免跨实例串扰
+            dsl = {
+                "name": "routing",
+                "nodes": [
+                    {"id": "collect", "type": "form_slot", "schema": {"amount": "decimal(2)"}},
+                    {"id": "total", "type": "transform", "expr": "collect.amount + 0"},
+                    {"id": "route", "type": "condition", "branches": [
+                        {"when": "total < 500", "to": "small"},
+                        {"when": "total >= 500", "to": "large"},
+                    ]},
+                    {"id": "small", "type": "tool_step", "tool": "test.small"},
+                    {"id": "large", "type": "tool_step", "tool": "test.large"},
+                    {"id": "submit", "type": "tool_step", "tool": "test.submit"},
+                ],
+                "edges": [
+                    {"from": "collect", "to": "total"},
+                    {"from": "total", "to": "route"},
+                    {"from": "small", "to": "submit"},
+                    {"from": "large", "to": "submit"},
+                ],
+            }
+            definition = self.approved_definition(engine, dsl)
+            summary = engine.start_instance(definition["id"], user=MEMBER)
+            instance_id = summary["instance_id"]
+            summary = engine.resume(instance_id, {
+                "type": "slot_fill", "node_id": "collect", "values": {"amount": amount},
+            })
+            self.assertEqual(summary["status"], "completed", f"amount={amount}")
+            self.assertEqual(summary["node_states"][taken], "done")
+            self.assertEqual(summary["node_states"][skipped_node], "skipped")
+            self.assertEqual(summary["node_states"]["submit"], "done", "汇聚点沿运行分支前进")
+            tools_called = {name for name, _ in self.tools.calls}
+            self.assertNotIn(f"test.{skipped_node}", tools_called)
+
+    def test_condition_no_match_falls_through_edges(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = {
+            "name": "fallthrough",
+            "nodes": [
+                {"id": "a", "type": "transform", "expr": "1"},
+                {"id": "route", "type": "condition", "branches": [
+                    {"when": "a > 100", "to": "never"},
+                ]},
+                {"id": "never", "type": "tool_step", "tool": "test.never"},
+                {"id": "b", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [
+                {"from": "a", "to": "route"},
+                {"from": "route", "to": "b"},
+                {"from": "never", "to": "b"},
+            ],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(summary["node_states"]["never"], "skipped")
+        self.assertEqual(summary["node_states"]["b"], "done")
+
+    # ------------------------------------------------------ transform
+
+    def test_transform_decimal_semantics(self):
+        cases = [
+            ("0.1 + 0.2", "0.3"),
+            ("sum(items)", "0.6"),  # ['0.1', '0.2', '0.3']
+            ("round(2.675, 2)", "2.68"),
+            ("2 * 3", "6"),
+            ("10 / 4", "2.5"),
+        ]
+        variables = {"items": ["0.1", "0.2", "0.3"]}
+        from decimal import Decimal
+        for expr, expected in cases:
+            self.assertEqual(str(eval_expr(expr, variables)), expected, expr)
+        with self.assertRaises(Exception):
+            eval_expr("1 / 0", {})
+        with self.assertRaises(Exception):
+            eval_expr("hack()", {})
+        with self.assertRaises(Exception):
+            eval_expr("unknown_var + 1", {})
+
+    # -------------------------------------------------------- bot_step
+
+    def test_bot_step_uses_bot_persona_scope_and_provenance(self):
+        self.seed_user()
+        self.bots._bots["bot-fin"] = {
+            "id": "bot-fin", "name": "finance-assistant", "persona": "你是财务专员",
+            "scope": "department", "scope_id": "财务部", "status": "active", "enabled": 1,
+        }
+        engine = self.engine()
+        dsl = {
+            "name": "botflow",
+            "nodes": [
+                {"id": "collect", "type": "form_slot", "schema": {"invoice_no": "string"}},
+                {"id": "ask", "type": "bot_step", "bot": "bot-fin",
+                 "prompt": "汇总发票 {collect.invoice_no}", "capability": "erp.payment"},
+                {"id": "done", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [
+                {"from": "collect", "to": "ask"},
+                {"from": "ask", "to": "done"},
+            ],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"invoice_no": "INV-7"},
+        })
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(len(self.kernel.calls), 1)
+        kwargs = self.kernel.calls[0]
+        self.assertEqual(kwargs["persona"], "你是财务专员")
+        self.assertEqual(kwargs["bot_id"], "bot-fin")
+        self.assertIn("INV-7", kwargs["question"])
+        self.assertEqual(kwargs["user"]["id"], "bot:bot-fin", "权限不继承：以 bot 身份执行")
+        self.assertEqual(kwargs["user"]["department"], "财务部")
+        journal = engine.list_journal(instance_id)
+        ask = [e for e in journal if e.node_id == "ask"][0]
+        provenance = ask.output["provenance"]
+        self.assertEqual(provenance["bot_id"], "bot-fin")
+        self.assertEqual(provenance["node_id"], "ask")
+        self.assertEqual(len(provenance["input_hash"]), 8)
+        self.assertEqual(provenance["bot_scope"], {"scope": "department", "scope_id": "财务部"})
+        self.assertEqual(provenance["capability"], "erp.payment")
+        # bot_step 花销计入实例预算（P8）。
+        usage = engine.get_instance(instance_id)["usage"]
+        self.assertGreaterEqual(usage["llm_calls"], 1)
+
+    def test_bot_step_fails_when_bot_missing_or_inactive(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = {
+            "name": "botmissing",
+            "nodes": [{"id": "ask", "type": "bot_step", "bot": "ghost"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "failed")
+        self.assertIn(
+            "不存在",
+            json.dumps(
+                engine.list_journal(summary["instance_id"])[0].output, ensure_ascii=False
+            ),
+        )
+
+    # ------------------------------------------------------ script_step
+
+    def test_script_step_runs_through_sandbox_contract(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = {
+            "name": "scriptflow",
+            "nodes": [
+                {"id": "run", "type": "script_step", "script": "print('hi')", "timeout": 5},
+                {"id": "after", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [{"from": "run", "to": "after"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(len(self.sandbox.requests), 1)
+        request = self.sandbox.requests[0]
+        self.assertEqual(request.files[0]["content"], "print('hi')")
+        self.assertEqual(request.entrypoint, "main.py")
+        journal = engine.list_journal(summary["instance_id"])
+        self.assertEqual(journal[0].output["stdout"], "sandbox stdout ok")
+
+    def test_script_step_failure_fails_instance(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = {
+            "name": "scriptfail",
+            "nodes": [{"id": "run", "type": "script_step", "script": "raise SystemExit(2)"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        # 让沙箱返回失败退出码。
+        self.sandbox.run = lambda request: SimpleNamespace(
+            ran=True, exit_code=2, stdout="", stderr="boom", artifacts=[], duration_ms=1,
+        )
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "failed")
+        journal = engine.list_journal(summary["instance_id"])
+        self.assertEqual(journal[0].status, "failed")
+        self.assertIn("退出码 2", journal[0].output["error"])
+
+    # ------------------------------------------------------- 预算（P8）
+
+    def test_budget_exhaustion_suspends_then_topup_resumes(self):
+        self.seed_user()
+        dsl = {
+            "name": "budgetflow",
+            "budget": {"max_llm_calls": 1},
+            "nodes": [
+                {"id": "one", "type": "llm_step", "prompt": "第一步"},
+                {"id": "two", "type": "llm_step", "prompt": "第二步"},
+                {"id": "end", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [
+                {"from": "one", "to": "two"},
+                {"from": "two", "to": "end"},
+            ],
+        }
+        engine = self.engine()
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "budget_exhausted")
+        events = engine.list_events(instance_id)
+        self.assertIn("budget_exhausted", [e["event_type"] for e in events])
+        self.assertEqual(self.chat.calls, 1)
+        # 挂起不崩溃（P4 软失败），等外部预算追加事件。
+        summary = engine.resume(instance_id, {
+            "type": "budget_topup", "add_llm_calls": 5,
+        })
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(self.chat.calls, 2)
+        usage = engine.get_instance(instance_id)["usage"]
+        self.assertEqual(usage["llm_calls"], 2)
+        self.assertTrue(usage["steps"], "per-step 记账（借用 #4）")
+
+    # --------------------------------------------- definition 生命周期
+
+    def test_definition_lifecycle_and_eval_gate(self):
+        self.seed_user()
+        engine = self.engine()
+        owner = MEMBER
+        definition = engine.create_definition(owner, demo_dsl())
+        self.assertEqual(definition["status"], "draft")
+        # draft 不可生产运行。
+        with self.assertRaises(WorkflowError) as ctx:
+            engine.start_instance(definition["id"], user=owner)
+        self.assertIn("draft", str(ctx.exception))
+        # 非作者不能 approve。
+        with self.assertRaises(WorkflowError):
+            engine.approve_definition(definition["id"], {"id": "x", "role": "member", "department": "产品部"})
+        engine.approve_definition(definition["id"], owner)
+        self.assertEqual(engine.get_definition(definition["id"])["status"], "approved")
+        # 编辑生成新 draft 版本（version+1），已批准状态被重置。
+        data = demo_dsl()
+        data["nodes"][4]["prompt"] = "新核对提示"
+        definition = engine.new_definition_version(definition["id"], owner, data)
+        self.assertEqual(definition["version"], 2)
+        self.assertEqual(definition["status"], "draft")
+        engine.approve_definition(definition["id"], owner)
+        # department scope + eval 场景才能 promote（manager/admin）。
+        definition = engine.get_definition(definition["id"])
+        with self.assertRaises(WorkflowError):
+            engine.promote_definition(definition["id"], MANAGER)  # personal scope 无需 promote
+        dep_dsl = demo_dsl()
+        dep_dsl["name"] = "lifecycle-department"
+        dep_definition = engine.create_definition(
+            MANAGER, dep_dsl, scope="department",
+            eval_scenarios=[{"input": {}, "expect_nodes": ["collect"]}],
+        )
+        engine.approve_definition(dep_definition["id"], MANAGER)
+        with self.assertRaises(WorkflowError) as ctx:
+            engine.promote_definition(dep_definition["id"], OTHER_MANAGER)
+        self.assertIn("没有权限", str(ctx.exception))
+        promoted = engine.promote_definition(dep_definition["id"], MANAGER)
+        self.assertEqual(promoted["status"], "promoted")
+        # 无 eval 场景不可 promoted（机械门禁）。
+        no_eval_dsl = demo_dsl()
+        no_eval_dsl["name"] = "lifecycle-no-eval"
+        # name+version 库层唯一（版本纪律）：同名同版本的重复创建被拒。
+        with self.assertRaises(Exception):
+            engine.create_definition(MANAGER, dep_dsl, scope="department")
+        no_eval = engine.create_definition(MANAGER, no_eval_dsl, scope="department")
+        engine.approve_definition(no_eval["id"], MANAGER)
+        with self.assertRaises(WorkflowError) as ctx:
+            engine.promote_definition(no_eval["id"], MANAGER)
+        self.assertIn("eval", str(ctx.exception))
+        # 跃迁审计写进 events（definition 级，P5）。
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT event_type, definition_id, payload_json FROM workflow_events"
+                " WHERE definition_id=? AND instance_id='' ORDER BY seq",
+                (dep_definition["id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        transitions = [r["event_type"] for r in rows]
+        self.assertIn("definition_transition", transitions)
+        payloads = [json.loads(r["payload_json"]) for r in rows]
+        self.assertTrue(any(p.get("to_status") == "promoted" for p in payloads))
+        self.assertTrue(all(p.get("actor_id") == MANAGER["id"] for p in payloads))
+        self.assertTrue(all(p.get("from_status") != p.get("to_status") for p in payloads))
+
+    def test_instance_pins_dsl_version_snapshot(self):
+        self.seed_user()
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        # 挂起中编辑定义 → 新版本；实例钉住旧版本快照。
+        data = dict(definition["dsl"])
+        data["nodes"] = [dict(node) for node in definition["dsl"]["nodes"]]
+        data["nodes"][4]["prompt"] = "改过的提示"
+        definition = engine.new_definition_version(definition["id"], MEMBER, data)
+        self.assertEqual(definition["version"], 2)
+        # 跃迁事件带 diff 摘要（P5：基于哪个 diff 被改回 draft）。
+        conn = connect(self.db_path)
+        try:
+            transitions = [
+                json.loads(r["payload_json"]) for r in conn.execute(
+                    "SELECT payload_json FROM workflow_events WHERE definition_id=?"
+                    " AND instance_id='' AND event_type='definition_transition'"
+                    " ORDER BY seq", (definition["id"],),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        self.assertEqual(transitions[-1]["from_status"], "approved")
+        self.assertEqual(transitions[-1]["to_status"], "draft")
+        self.assertIn("~['check']", transitions[-1]["diff"])
+        instance = engine.get_instance(instance_id)
+        self.assertEqual(instance["definition_version"], 1)
+        self.assertNotIn("改过的提示", json.dumps(instance["dsl"], ensure_ascii=False))
+        # 恢复继续按旧版本跑完。
+        summary = self.run_resume(engine, instance_id)
+        self.assertEqual(summary["status"], "completed")
+
+    def run_resume(self, engine, instance_id):
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-001", "amount": "300.00"},
+        })
+        if summary["status"] == "suspended" and summary["suspend_reason"] == "approval_pending":
+            summary = engine.resume(instance_id, {
+                "type": "approval", "node_id": "gate", "decision": "approved",
+                "actor": MANAGER,
+            })
+        return summary
+
+    def test_idempotency_key_hits_same_instance(self):
+        self.seed_user()
+        engine = self.engine()
+        dsl = demo_dsl()
+        dsl["idempotency_key"] = "expense:{user}:2027-01"
+        definition = self.approved_definition(engine, dsl)
+        first = engine.start_instance(definition["id"], user=MEMBER)
+        second = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(first["instance_id"], second["instance_id"], "重复提交命中同一实例（P9）")
+        conn = connect(self.db_path)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM workflow_instances WHERE idempotency_key<>''"
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+
+    # ------------------------------------------------ 挂起超时升级
+
+    def test_suspend_timeout_escalation_notify_and_cancel(self):
+        self.seed_user()
+        engine = self.engine(workflow_cfg={
+            "suspend_timeout_hours": 0, "suspend_timeout_action": "cancel",
+        })
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-001", "amount": "300.00"},
+        })
+        instance = engine.get_instance(instance_id)
+        self.assertEqual(instance["status"], "suspended")
+        # 超时（0 小时 = 立即）→ 升级事件 + cancel 动作 + 钩子被调。
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "cancelled")
+        events = engine.list_events(instance_id)
+        escalated = [e for e in events if e["event_type"] == "suspend_timeout_escalated"]
+        self.assertEqual(len(escalated), 1)
+        instance = engine.get_instance(instance_id)
+        self.assertEqual(instance["suspend_reason"], "suspend_timeout_escalated")
+        self.assertEqual(len(self.escalations), 1, "升级钩子接口被调用")
+
+        # notify 动作：保留挂起但标记升级原因。
+        engine2 = self.engine(workflow_cfg={
+            "suspend_timeout_hours": 0, "suspend_timeout_action": "notify",
+        })
+        definition2 = self.approved_definition(engine2)
+        summary = engine2.start_instance(definition2["id"], user=MEMBER)
+        engine2.resume(summary["instance_id"], {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-002", "amount": "100.00"},
+        })
+        summary = engine2.run(summary["instance_id"])
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "suspend_timeout_escalated")
+
+    # -------------------------------------------- capability 注册（P6）
+
+    def test_node_handlers_register_as_workflow_node_capabilities(self):
+        from webchat.runtime.plugins import PluginHost
+
+        host = PluginHost(settings(), kernel=None, tools=None)
+        engine = self.engine()
+        engine.register_node_handlers(host)
+        expected = {
+            "llm_step", "tool_step", "script_step", "transform",
+            "form_slot", "approval_gate", "condition", "bot_step",
+        }
+        registered = {
+            cap.name for cap in host.capabilities.get("workflow_node", [])
+        }
+        self.assertEqual(registered, expected)
+        for name in expected:
+            capability = host.get_capability("workflow_node", name)
+            self.assertIsNotNone(capability)
+            self.assertEqual(capability.plugin, "workflow")
+            self.assertTrue(callable(capability.handler))
+
+    def test_engine_dispatches_through_external_plugin_host(self):
+        from webchat.runtime.plugins import PluginHost
+
+        self.seed_user()
+        host = PluginHost(settings(), kernel=None, tools=None)
+        engine = self.engine()
+        engine.host = host
+        engine.register_node_handlers(host)
+        dsl = {
+            "name": "hostdispatch",
+            "nodes": [
+                {"id": "a", "type": "transform", "expr": "2 + 3"},
+                {"id": "b", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [{"from": "a", "to": "b"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "completed")
+        journal = engine.list_journal(summary["instance_id"])
+        self.assertEqual(journal[0].output, "5")
+
+    # ------------------------------------------------- 开关门禁（P3）
+
+    def test_engine_disabled_by_default_zero_behavior(self):
+        engine = self.engine(workflow_engine_enabled=False)
+        self.assertFalse(engine.enabled)
+        with self.assertRaises(WorkflowDisabledError):
+            engine.create_definition(MEMBER, demo_dsl())
+        with self.assertRaises(WorkflowDisabledError):
+            engine.start_instance("wfd_missing", user=MEMBER)
+        with self.assertRaises(WorkflowDisabledError):
+            engine.run("wfi_missing")
+        with self.assertRaises(WorkflowDisabledError):
+            engine.resume("wfi_missing", {"type": "retry"})
+        # 只开 settings 门禁、没开 kb.config 门禁（双门禁）→ 仍关闭。
+        kb_only = self.engine(workflow_engine_enabled=False)
+        kb_only.cfg["enabled"] = True
+        self.assertFalse(kb_only.enabled)
+
+    def test_settings_default_off_and_kb_configs_carry_the_gate(self):
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+            saved = os.environ.pop("WEBCHAT_WORKFLOW_ENGINE", None)
+            try:
+                env_settings = config_module.Settings.from_env()
+                self.assertFalse(env_settings.workflow_engine_enabled)
+                self.assertEqual(env_settings.workflow_suspend_timeout_hours, 48)
+                self.assertEqual(env_settings.workflow_max_nodes, 200)
+            finally:
+                if saved is not None:
+                    os.environ["WEBCHAT_WORKFLOW_ENGINE"] = saved
+        # 三份 kb.config 同步 workflow 段（base/test/local）。
+        root = Path(__file__).resolve().parent.parent
+        for name in ("kb.config.json", "kb.config.test.json", "kb.config.local.json"):
+            data = json.loads((root / name).read_text(encoding="utf-8"))
+            section = data.get("workflow")
+            self.assertIsInstance(section, dict, name)
+            self.assertFalse(section.get("enabled"), f"{name} 默认关闭")
+            self.assertEqual(section.get("suspend_timeout_hours"), 48)
+
+    def test_init_db_creates_workflow_tables_lazily(self):
+        conn = connect(self.db_path)
+        try:
+            tables = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        finally:
+            conn.close()
+        for table in ("workflow_definitions", "workflow_instances",
+                      "workflow_events", "workflow_journal"):
+            self.assertIn(table, tables)
+        # 幂等：重复 init_db 不报错。
+        init_db(self.db_path)
+
+
+def Decimalish(value):
+    return str(value)
+
+
+if __name__ == "__main__":
+    unittest.main()

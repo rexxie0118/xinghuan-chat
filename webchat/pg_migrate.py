@@ -43,6 +43,10 @@ TABLES: list[tuple[str, str]] = [
     ("pi_usage_events", "id"),
     ("pi_escalations", "conversation_id"),
     ("department_agents", "id"),
+    ("workflow_definitions", "id"),
+    ("workflow_instances", "id"),
+    ("workflow_events", "id"),
+    ("workflow_journal", "id"),
 ]
 
 

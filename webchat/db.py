@@ -364,6 +364,95 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_bots_scope ON bots(scope, scope_id, enabled)",
+    # ---- Workflow engine (task-workflow-bots.md §2, SQLite/PG isomorphic) ----
+    # definitions: versioned JSON DSL; instances: pinned-version runs;
+    # events: append-only truth layer (P5); journal: prefix-replay checkpoints (P9).
+    # No cross-table FK constraints here on purpose: events/journal also carry
+    # definition-level rows (instance_id='') which would violate any FK, and the
+    # tables are append-only audit structures with app-level integrity.
+    """
+    CREATE TABLE IF NOT EXISTS workflow_definitions (
+        id              TEXT PRIMARY KEY,
+        name            TEXT NOT NULL,
+        description     TEXT NOT NULL DEFAULT '',
+        scope           TEXT NOT NULL DEFAULT 'personal',
+        scope_id        TEXT NOT NULL DEFAULT '',
+        owner_id        TEXT NOT NULL DEFAULT '',
+        version         INTEGER NOT NULL DEFAULT 1,
+        dsl_json        TEXT NOT NULL DEFAULT '{}',
+        status          TEXT NOT NULL DEFAULT 'draft',
+        eval_scenarios  TEXT NOT NULL DEFAULT '[]',
+        approved_by     TEXT NOT NULL DEFAULT '',
+        approved_at     TEXT NOT NULL DEFAULT '',
+        promoted_by     TEXT NOT NULL DEFAULT '',
+        promoted_at     TEXT NOT NULL DEFAULT '',
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_workflow_definitions_name_version"
+    " ON workflow_definitions(name, version)",
+    "CREATE INDEX IF NOT EXISTS idx_workflow_definitions_scope"
+    " ON workflow_definitions(scope, scope_id, status)",
+    """
+    CREATE TABLE IF NOT EXISTS workflow_instances (
+        id                 TEXT PRIMARY KEY,
+        definition_id      TEXT NOT NULL,
+        definition_version INTEGER NOT NULL DEFAULT 1,
+        status             TEXT NOT NULL DEFAULT 'running',
+        current_node_id    TEXT NOT NULL DEFAULT '',
+        node_states_json   TEXT NOT NULL DEFAULT '{}',
+        suspend_reason     TEXT NOT NULL DEFAULT '',
+        budget_json        TEXT NOT NULL DEFAULT '{}',
+        usage_json         TEXT NOT NULL DEFAULT '{}',
+        idempotency_key    TEXT NOT NULL DEFAULT '',
+        dsl_json           TEXT NOT NULL DEFAULT '{}',
+        created_by         TEXT NOT NULL DEFAULT '',
+        conversation_id    TEXT NOT NULL DEFAULT '',
+        created_at         TEXT NOT NULL,
+        started_at         TEXT NOT NULL DEFAULT '',
+        completed_at       TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_workflow_instances_definition"
+    " ON workflow_instances(definition_id, status)",
+    # Business idempotency (P9): a repeated submit with the same key must hit
+    # the same instance. '' (unset) rows stay unconstrained. Same partial-index
+    # pattern as uq_user_memories_active_idempotency, PG-compatible.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_workflow_instances_idempotency"
+    " ON workflow_instances(idempotency_key) WHERE idempotency_key <> ''",
+    """
+    CREATE TABLE IF NOT EXISTS workflow_events (
+        id            TEXT PRIMARY KEY,
+        instance_id   TEXT NOT NULL DEFAULT '',
+        definition_id TEXT NOT NULL DEFAULT '',
+        seq           INTEGER NOT NULL DEFAULT 0,
+        ts            TEXT NOT NULL,
+        actor         TEXT NOT NULL DEFAULT 'system',
+        event_type    TEXT NOT NULL,
+        payload_json  TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_workflow_events_instance"
+    " ON workflow_events(instance_id, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_workflow_events_definition"
+    " ON workflow_events(definition_id, seq)",
+    """
+    CREATE TABLE IF NOT EXISTS workflow_journal (
+        id           TEXT PRIMARY KEY,
+        instance_id  TEXT NOT NULL,
+        position     INTEGER NOT NULL,
+        node_id      TEXT NOT NULL,
+        input_hash   TEXT NOT NULL,
+        output_json  TEXT NOT NULL DEFAULT '{}',
+        status       TEXT NOT NULL DEFAULT 'done',
+        ts           TEXT NOT NULL
+    )
+    """,
+    # Journal double key (P9): append-ordinal position is unique per instance;
+    # replay matches (node_id, input_hash) at the cursor — see webchat/workflow.py.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_workflow_journal_position"
+    " ON workflow_journal(instance_id, position)",
     """
     CREATE TABLE IF NOT EXISTS app_settings (
         key        TEXT PRIMARY KEY,

@@ -44,5 +44,15 @@
   },
   "context_tree": {
     "enabled": false
+  },
+  "workflow": {
+    "enabled": false,
+    "suspend_timeout_hours": 48,
+    "suspend_timeout_action": "notify",
+    "max_nodes": 200,
+    "default_budget": {
+      "max_llm_calls": 40,
+      "max_total_tokens": 200000
+    }
   }
 }
