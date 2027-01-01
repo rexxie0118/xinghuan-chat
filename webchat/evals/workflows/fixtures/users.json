@@ -1,0 +1,33 @@
+{
+  "_comment": "三跳链路评测的用户 fixtures。requester（财务部成员，发起报销）→ finance_manager（同部门 manager，审批人）→ sales_manager / sales_member（另一部门，scope 隔离探针）→ admin（全量可见）。",
+  "requester": {
+    "id": "u-emp-fin-1",
+    "username": "wang_fin",
+    "role": "member",
+    "department": "财务部"
+  },
+  "finance_manager": {
+    "id": "u-mgr-fin",
+    "username": "mgr_fin",
+    "role": "manager",
+    "department": "财务部"
+  },
+  "sales_manager": {
+    "id": "u-mgr-sales",
+    "username": "mgr_sales",
+    "role": "manager",
+    "department": "销售部"
+  },
+  "sales_member": {
+    "id": "u-emp-sales",
+    "username": "li_sales",
+    "role": "member",
+    "department": "销售部"
+  },
+  "admin": {
+    "id": "u-admin",
+    "username": "admin",
+    "role": "admin",
+    "department": "财务部"
+  }
+}

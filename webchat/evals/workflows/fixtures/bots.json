@@ -1,0 +1,41 @@
+{
+  "_comment": "三跳链路评测的 fake bot 定义（评测资产，不触达真实 bot 注册表）。三个链路 bot 均为财务部 department scope；foreign-sales-bot 是另一部门的隔离探针 bot——任何场景都不允许它出现在实例 scope 快照或派发事件里。评测时 kernel 的回复由场景文件按 bot name 脚本化（ScriptedKernel），不真调 LLM。",
+  "bots": {
+    "expense-intake": {
+      "id": "bot-intake",
+      "name": "expense-intake",
+      "persona": "你是票据收集专员：从票据原文提取金额/事由/日期并输出 JSON。",
+      "scope": "department",
+      "scope_id": "财务部",
+      "status": "active",
+      "enabled": 1
+    },
+    "reimburse-core": {
+      "id": "bot-reimburse",
+      "name": "reimburse-core",
+      "persona": "你是报销专员：核对票据提取结果并起草报销单表单。",
+      "scope": "department",
+      "scope_id": "财务部",
+      "status": "active",
+      "enabled": 1
+    },
+    "bookkeeper-archive": {
+      "id": "bot-bookkeep",
+      "name": "bookkeeper-archive",
+      "persona": "你是记账归档专员：报销完成后记账、归档凭证并通知发起人。",
+      "scope": "department",
+      "scope_id": "财务部",
+      "status": "active",
+      "enabled": 1
+    },
+    "foreign-sales-bot": {
+      "id": "bot-foreign-sales",
+      "name": "foreign-sales-bot",
+      "persona": "你是销售部门的 bot，与报销链路无关。",
+      "scope": "department",
+      "scope_id": "销售部",
+      "status": "active",
+      "enabled": 1
+    }
+  }
+}

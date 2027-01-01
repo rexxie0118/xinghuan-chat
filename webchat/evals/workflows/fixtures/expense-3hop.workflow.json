@@ -1,0 +1,175 @@
+{
+  "_comment": "多 bot 三跳链路工作流定义 fixture（评测资产，task: multi-bot-eval-3hop）。上游「票据收集」bot → 报销 bot（表单/合计/限额走确定性节点，P2）→ approval_gate → 提交 → 下游「记账归档」bot。金额合计由 transform（Decimal）计算，绝不经 LLM（P2）；提交为 irreversible 且有 approval_gate 前置；幂等键 = expense:{employee_id}:{period}（P9）。eval_scenarios 字段为 promote 机械门禁的入口格式（非空即可 promoted），每个条目指向 scenarios/ 下的可执行场景文件。",
+  "name": "expense-3hop",
+  "version": 1,
+  "budget": { "max_llm_calls": 16, "max_total_tokens": 100000 },
+  "idempotency_key": "expense:{inputs.employee_id}:{inputs.period}",
+  "nodes": [
+    {
+      "id": "intake",
+      "type": "bot_step",
+      "bot": "expense-intake",
+      "capability": "expense.extract",
+      "prompt": "你是报销链路的第一跳。请从票据原文中提取结构化槽位（金额/事由/日期），原文如下：{inputs.attachment_text}。只输出 JSON，不要总结省略任何金额数字。"
+    },
+    {
+      "id": "draft",
+      "type": "bot_step",
+      "bot": "reimburse-core",
+      "capability": "expense.form",
+      "prompt": "报销链路第二跳：基于上游票据提取原文「{intake.answer}」起草报销表单草稿，逐项核对金额与事由，输出待确认表单。"
+    },
+    {
+      "id": "form",
+      "type": "form_slot",
+      "schema": {
+        "amount_lodging": "decimal(2)",
+        "amount_meals": "decimal(2)",
+        "reason": "string",
+        "date": "string"
+      }
+    },
+    {
+      "id": "total",
+      "type": "transform",
+      "expr": "round(slots.amount_lodging + slots.amount_meals, 2)"
+    },
+    {
+      "id": "check_limit",
+      "type": "condition",
+      "branches": [
+        { "when": "total > 1000", "to": "deny_over_limit" },
+        { "when": "total <= 1000", "to": "gate" }
+      ]
+    },
+    {
+      "id": "gate",
+      "type": "approval_gate",
+      "approvers": "manager(scope)"
+    },
+    {
+      "id": "submit",
+      "type": "tool_step",
+      "tool": "test.submit",
+      "irreversible": true,
+      "arguments": {
+        "amount": "{total}",
+        "reason": "{form.reason}",
+        "date": "{form.date}"
+      }
+    },
+    {
+      "id": "bookkeep",
+      "type": "bot_step",
+      "bot": "bookkeeper-archive",
+      "capability": "ledger.book",
+      "prompt": "报销链路第三跳（下游记账归档）：报销单已提交。上游表单原文「{draft.answer}」；提交回执「{submit.content}」；确定性合计 {total} 元，事由 {form.reason}，日期 {form.date}。请完成：记账、归档凭证、通知发起人。"
+    },
+    {
+      "id": "deny_over_limit",
+      "type": "tool_step",
+      "tool": "test.echo",
+      "arguments": {
+        "text": "金额 {total} 超出限额 1000.00 元，报销被确定性限额校验驳回（P2：不经 LLM）"
+      }
+    }
+  ],
+  "edges": [
+    { "from": "intake", "to": "draft" },
+    { "from": "draft", "to": "form" },
+    { "from": "form", "to": "total" },
+    { "from": "total", "to": "check_limit" },
+    { "from": "gate", "to": "submit" },
+    { "from": "submit", "to": "bookkeep" }
+  ],
+  "eval_scenarios": [
+    {
+      "id": "wf-eval-01-end-to-end-three-hops",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；项目：杭州出差住宿费 123.10 元、餐费 242.30 元；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/01-end-to-end-three-hops.json"
+    },
+    {
+      "id": "wf-eval-02-approval-rejection",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit"],
+      "expect_terminal": "failed",
+      "scenario_file": "scenarios/02-approval-rejection-append-only.json"
+    },
+    {
+      "id": "wf-eval-03-amount-consistency",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；项目：杭州出差住宿费 123.10 元、餐费 242.30 元；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/03-amount-consistency-p2.json"
+    },
+    {
+      "id": "wf-eval-04-scope-isolation",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/04-scope-isolation.json"
+    },
+    {
+      "id": "wf-eval-05-idempotent-rerun",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/05-idempotent-rerun.json"
+    },
+    {
+      "id": "wf-eval-06-budget-exhausted",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/06-budget-exhausted-p8.json"
+    },
+    {
+      "id": "wf-eval-07-bot-failure-checkpoint-resume",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-1201；合计 365.40 元；日期 2026-12-30；事由：差旅-杭州出差。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "gate", "submit", "bookkeep"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/07-bot-failure-checkpoint-resume.json"
+    },
+    {
+      "id": "wf-eval-08-over-limit-route-prune",
+      "input": {
+        "attachment_text": "发票抬头：星环科技有限公司；发票号 INV-2026-9999；项目：会议住宿费 1200.00 元、餐费 300.00 元；合计 1500.00 元；日期 2026-12-31；事由：会议-苏州。",
+        "employee_id": "u-emp-fin-1",
+        "period": "2026-12"
+      },
+      "expect_nodes": ["intake", "draft", "form", "total", "check_limit", "deny_over_limit"],
+      "expect_terminal": "completed",
+      "scenario_file": "scenarios/08-over-limit-route-prune.json"
+    }
+  ]
+}
