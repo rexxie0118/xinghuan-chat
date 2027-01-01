@@ -891,6 +891,144 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(len(self.kernel.calls), 0)
 
+    # ---------------------------------------------------- 多 bot 协作（第二跑）
+
+    def test_multi_bot_relay_persona_memory_and_raw_fact_pass_through(self):
+        """一个实例内多个常驻 bot 按流程接力：
+
+        - persona/记忆归属不串：每步以自己的 bot persona/bot_id 执行；工作流
+          步骤不写任何 bot 的跨会话现场（记忆归属清晰）；
+        - 证据传递（8e5f859）：下游 bot 的 prompt 内嵌上游产物原文（raw-fact
+          直传，不做有损总结）；provenance 各归各的 bot。
+        """
+        self.seed_user()
+        self.bots._bots["bot-a"] = {
+            "id": "bot-a", "name": "analyst", "persona": "你是资料分析专员 A",
+            "scope": "personal", "scope_id": "", "status": "active", "enabled": 1,
+        }
+        self.bots._bots["bot-b"] = {
+            "id": "bot-b", "name": "finance-b", "persona": "你是财务专员 B",
+            "scope": "department", "scope_id": "财务部", "status": "active", "enabled": 1,
+        }
+        kernel = FakeKernel(answer="接力产物")
+        state_writes: list[tuple[str, dict]] = []
+
+        class StatefulBots(FakeBots):
+            def set_state(self, bot_id, state):  # 记忆归属探针：工作流不应触达
+                state_writes.append((bot_id, dict(state)))
+
+        bots = StatefulBots(self.bots._bots)
+        engine = WorkflowEngine(
+            self.db_path,
+            settings=settings(),
+            kb=FakeKB(),
+            chat=self.chat,
+            tools=self.tools,
+            kernel=kernel,
+            bots=bots,
+            sandbox=self.sandbox,
+            progress_poster=lambda instance, message: self.progress.append(message),
+        )
+        # 收集：A 汇总 → B 基于 A 的原文产物接力复核
+        dsl = {
+            "name": "relay",
+            "nodes": [
+                {"id": "collect", "type": "form_slot", "schema": {"invoice_no": "string"}},
+                {"id": "summarize", "type": "bot_step", "bot": "bot-a",
+                 "prompt": "分析发票 {collect.invoice_no}"},
+                {"id": "verify", "type": "bot_step", "bot": "bot-b",
+                 "prompt": "基于上游原文「{summarize.answer}」复核"},
+                {"id": "done", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [
+                {"from": "collect", "to": "summarize"},
+                {"from": "summarize", "to": "verify"},
+                {"from": "verify", "to": "done"},
+            ],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        summary = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"invoice_no": "INV-X"},
+        })
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(len(kernel.calls), 2)
+        # persona / 身份归属不串
+        first, second = kernel.calls
+        self.assertEqual((first["persona"], first["bot_id"]), ("你是资料分析专员 A", "bot-a"))
+        self.assertEqual((second["persona"], second["bot_id"]), ("你是财务专员 B", "bot-b"))
+        # raw-fact 直传：B 的 prompt 内嵌 A 的产物原文（FakeKernel 的 answer），
+        # 而非有损摘要
+        self.assertIn("INV-X", first["question"])
+        self.assertIn("接力产物", second["question"])
+        # 记忆归属：工作流步骤不写任何 bot 现场
+        self.assertEqual(state_writes, [], "bot_step 不触碰 bot 跨会话状态（记忆归属清晰）")
+        # provenance 各归各 bot
+        journal = engine.list_journal(instance_id)
+        provenance = {
+            e.node_id: e.output["provenance"] for e in journal
+            if e.node_id in {"summarize", "verify"}
+        }
+        self.assertEqual(provenance["summarize"]["bot_id"], "bot-a")
+        self.assertEqual(provenance["verify"]["bot_id"], "bot-b")
+        # 实例快照分 bot 冻结 scope
+        snapshot_bots = engine.get_instance(instance_id)["scope_snapshot"]["bots"]
+        self.assertEqual(snapshot_bots["summarize"]["scope"], "personal")
+        self.assertEqual(snapshot_bots["verify"]["scope"], "department")
+        # P8 分账：每个 bot 的花销单独记账
+        usage = engine.get_instance(instance_id)["usage"]
+        self.assertEqual(usage["by_bot"]["bot-a"]["llm_calls"], 1)
+        self.assertEqual(usage["by_bot"]["bot-b"]["llm_calls"], 1)
+        self.assertEqual(usage["by_node"]["summarize"]["llm_calls"], 1)
+        self.assertEqual(usage["by_node"]["verify"]["llm_calls"], 1)
+
+    def test_multi_bot_relay_via_queue_dispatches_sequentially(self):
+        """队列形态的多 bot 接力：A 完成回收后 B 才派发（依赖序），各自独立
+        派发事件与结果事件。"""
+        dispatch, dispatches = self._capturing_dispatcher()
+        self.seed_user()
+        self.bots._bots["bot-a"] = {
+            "id": "bot-a", "name": "analyst", "persona": "A",
+            "scope": "personal", "scope_id": "", "status": "active", "enabled": 1,
+        }
+        self.bots._bots["bot-b"] = {
+            "id": "bot-b", "name": "finance-b", "persona": "B",
+            "scope": "personal", "scope_id": "", "status": "active", "enabled": 1,
+        }
+        engine = self.engine(dispatcher=dispatch)
+        dsl = {
+            "name": "relay-queue",
+            "nodes": [
+                {"id": "first", "type": "bot_step", "bot": "bot-a", "prompt": "第一步"},
+                {"id": "second", "type": "bot_step", "bot": "bot-b",
+                 "prompt": "接力：{first.answer}"},
+            ],
+            "edges": [{"from": "first", "to": "second"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["suspend_reason"], "bot_wait")
+        self.assertEqual(summary["current_node_id"], "first")
+        # 第一跳：执行 → 续跑 → 挂起在第二跳
+        first_dispatch = [p for k, p in dispatches if k == "workflow_bot_step" and p["node_id"] == "first"][0]
+        engine.execute_bot_step(instance_id, "first", first_dispatch["input_hash"])
+        mid = engine.run(instance_id)
+        self.assertEqual(mid["status"], "suspended")
+        self.assertEqual(mid["current_node_id"], "second")
+        # 第二跳执行后完成；第一跳结果只执行一次
+        second_dispatch = [p for k, p in dispatches if k == "workflow_bot_step" and p["node_id"] == "second"][0]
+        engine.execute_bot_step(instance_id, "second", second_dispatch["input_hash"])
+        final = engine.run(instance_id)
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(len(self.kernel.calls), 2)
+        self.assertEqual(self.kernel.calls[1]["question"], "接力：bot 已完成该步骤并附引用")
+        dispatched_nodes = sorted(
+            p["node_id"] for k, p in dispatches if k == "workflow_bot_step"
+        )
+        self.assertEqual(dispatched_nodes, ["first", "second"])
+
     # ------------------------------------------------------ script_step
 
     def test_script_step_runs_through_sandbox_contract(self):
