@@ -74,3 +74,38 @@ P1 遗留：正式安装时锁精确版本（`@x.y.z`），并抽查 npm 包与 
 无业务审批门、无业务实体。xinghuan-chat 的业务工作流引擎（多租户 + 审批 +
 实体 + 审计）仍按 `task-workflow-bots.md` 自研——本评审的价值是它的
 journal/沙箱/记账/文档门禁四个设计点直接进我们的规格。
+
+## 六、补充：@agimon-ai/po-workflow 快评（P10 用法 2 补齐）
+
+拉取 `0.0.0-alpha.363`（npm search 里的描述即此包，需显式指定版本号，
+latest dist-tag 指向未发布的 stage 版）。
+
+**结论：不试装，仅参考。** 依据：
+
+- 不是轻量扩展而是整个平台：15+ 个内部 `@agimon-ai/po-*` alpha 子包
+  （approval/artifact/core/db/session/ui…），且**构建在 `@mastra/core@1.89`
+  之上**，另拖 drizzle-orm/hono/effect 全家桶
+- README 自述："Alpha: workflow and recovery contracts may change between
+  releases"；Node≥24；无独立 CLI（必须整个 Po 宿主）
+- 安全扫描：`workflowInspection` dist 文件命中 child_process/eval 模式——
+  alpha + 重依赖下做完整安全审查成本不成比例，直接放弃
+
+**可对照的三个设计点**（读文档即可，不必装）：
+
+1. `*.workflow.yml` 的 **GitHub Actions 风格 jobs 语法**——与我们 DSL 的
+   job 依赖描述对照查漏
+2. **recovery 保存工具策略要求**："启动器用 code mode 需要 owner 与每个
+   managed agent 都有 discover+exec 权限，run 会把这个要求存下来供恢复"——
+   权限要求随实例持久化的思想，对应我们 bot_step 的 scope 快照
+3. **approval 是独立子包**（`po-approval`）——审批作为一等公民分层，
+   与我们 approval_gate 节点的独立实现一致
+
+## 七、三种用法映射（对照最初提出，确认闭环）
+
+| 最初提的用法 | 落点 |
+|---|---|
+| ① Rex 开发流直接试装（selfiter 编排/调研 fan-out） | **行动项**：安全审查已过，待 Rex 决定后锁版本 `pi install git:…@<commit>` 或 `pi -e` 试用；selfiter 编排属平台队列职责，不装进实现者会话（见 ③） |
+| ② 作设计参考对照 WorkflowInstance 查漏 | 本评审三/六节：journal 双键、确定性沙箱、usage 记账、docs:check、po-workflow 的 jobs/recovery/approval 三点 |
+| ③ bot_step 执行面分层：pi 是后端之一，会话内编排与平台级工作流不冲突 | 第五节「边界重申」+ 仅参考 #2 |
+
+> 版本快照：本评审基于 2027-01-01 npm tarball；安装前需重核版本与仓库一致性。
