@@ -62,7 +62,10 @@ class Settings:
     selfiter_max_total_tokens: int = 120000
     kb_db_url: str = ""
     allow_script_exec: bool = True
-    sandbox: str = "local"
+    # 沙箱档：默认 OS 原语沙箱（local-hardened：macOS seatbelt / Linux bwrap）。
+    # "local"（无沙箱）自 LocalHardenedRunner 起降级为显式 dev-only，仅限本机
+    # 开发用 WEBCHAT_SANDBOX=local 显式回退（一键回退开关）；非 dev 场景不默认。
+    sandbox: str = "local-hardened"
     bot_scripts_dir: Path = Path("")
     mcp_config: Path | None = None
     tools_enabled: bool = True
@@ -205,7 +208,8 @@ class Settings:
                 0, int(os.getenv("WEBCHAT_SELFITER_MAX_TOTAL_TOKENS", "120000"))
             ),
             allow_script_exec=_env_bool("WEBCHAT_ALLOW_SCRIPT_EXEC", True),
-            sandbox=(os.getenv("WEBCHAT_SANDBOX") or "local").strip(),
+            # 默认 OS 原语沙箱；WEBCHAT_SANDBOX=local = 显式 dev-only 回退（无沙箱，非 dev 禁用）
+            sandbox=(os.getenv("WEBCHAT_SANDBOX") or "local-hardened").strip(),
             bot_scripts_dir=Path(
                 os.getenv("WEBCHAT_BOT_SCRIPTS_DIR", data_dir / "bot_scripts")
             ).expanduser(),

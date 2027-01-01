@@ -270,10 +270,3 @@ class LocalHardenedRunner(LocalSubprocessRunner):
                 runner=self.name,
                 run_id=request.run_id,
             )
-
-
-def _register_builtin() -> None:
-    register_runner("local-hardened", lambda settings: LocalHardenedRunner(settings))
-
-
-_register_builtin()

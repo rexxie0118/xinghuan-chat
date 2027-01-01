@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from webchat.sandbox import RunRequest, RunResult, available_runners, build_sandbox_runner
 from webchat.sandbox import hardened as hardened_mod
@@ -66,6 +67,20 @@ class RegistryTest(unittest.TestCase):
             )
             self.assertEqual(runner.name, "local")
 
+    def test_registered_in_fresh_interpreter(self):
+        """注册在 sandbox/__init__._register_builtin（防 import 图回归）。"""
+        import subprocess
+        import sys
+
+        out = subprocess.run(
+            [sys.executable, "-c", "from webchat.sandbox import available_runners; print(available_runners())"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("local-hardened", out.stdout)
+
 
 class FailClosedTest(unittest.TestCase):
     """P1：后端缺失/未实现/profile 缺失 → 拒绝执行，绝不静默回退无沙箱 local。"""
@@ -118,8 +133,9 @@ class FailClosedTest(unittest.TestCase):
 class SelectBackendTest(unittest.TestCase):
     def _swap_backends(self):
         saved = dict(hardened_mod._BACKENDS)
-        self.addCleanup(hardened_mod._BACKENDS.clear)
+        # addCleanup 是 LIFO：先注册 update（后跑），后注册 clear（先跑）→ 终态 = saved
         self.addCleanup(hardened_mod._BACKENDS.update, saved)
+        self.addCleanup(hardened_mod._BACKENDS.clear)
         return saved
 
     def test_platform_without_implementation_is_none(self):
@@ -457,6 +473,27 @@ class BwrapArgvContractTest(unittest.TestCase):
         finally:
             hardened_mod._BACKENDS.clear()
             hardened_mod._BACKENDS.update(saved)
+
+class SettingsDefaultTest(unittest.TestCase):
+    """dev-only 降级：默认沙箱档 = local-hardened；local 需显式回退。"""
+
+    def test_default_sandbox_is_hardened(self):
+        import os
+
+        from webchat.config import Settings
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WEBCHAT_SANDBOX", None)
+            self.assertEqual(Settings.from_env().sandbox, "local-hardened")
+
+    def test_kill_switch_explicit_local(self):
+        """一键回退开关：WEBCHAT_SANDBOX=local 显式选回无沙箱 dev 档。"""
+        import os
+
+        from webchat.config import Settings
+
+        with mock.patch.dict(os.environ, {"WEBCHAT_SANDBOX": "local"}):
+            self.assertEqual(Settings.from_env().sandbox, "local")
 
 
 if __name__ == "__main__":
