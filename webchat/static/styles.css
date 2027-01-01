@@ -2241,6 +2241,39 @@ html, body { overflow-x: clip; }
   color: var(--text-soft);
 }
 
+/* ------------------------------------------------------ workflow UI */
+.popover-count {
+  margin-left: auto; min-width: 15px; height: 15px; padding: 0 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 99px; font-size: 9px; font-weight: 600;
+  background: var(--rose); color: #1a080c;
+}
+.workflow-modal .workflow-approval-list,
+.workflow-modal .workflow-run-list {
+  display: grid; gap: 8px; margin-top: 14px; max-height: 320px; overflow: auto;
+}
+.workflow-approval-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--line-soft);
+}
+.workflow-approval-main { min-width: 0; display: grid; gap: 3px; }
+.workflow-approval-actions { display: flex; gap: 5px; flex: none; }
+.workflow-approval-actions .btn { height: 28px; padding: 0 10px; font-size: 10.5px; }
+.workflow-run-row {
+  display: grid; gap: 3px; text-align: left; cursor: pointer;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--line-soft); color: var(--text);
+}
+.workflow-run-row:hover { border-color: var(--line-strong); background: var(--panel, var(--line-soft)); }
+.workflow-run-row .bot-badge { justify-self: start; }
+.workflow-run-form { margin-top: 14px; display: grid; gap: 8px; }
+.workflow-run-meta { display: grid; gap: 4px; }
+.workflow-run-meta-line { margin: 0; font-size: 10.5px; color: var(--text-soft); }
+.workflow-run-label { font-size: 10px; color: var(--muted); }
+textarea.workflow-run-inputs { resize: vertical; font-family: var(--mono, ui-monospace, Menlo, monospace); }
+.workflow-modal .workflow-run-inputs { width: 100%; }
+
 /* ------------------------------------------------- bot scripts dir (admin) */
 .bot-scripts-dir {
   margin-top: 16px; padding: 12px; border: 1px dashed var(--line-strong);

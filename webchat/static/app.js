@@ -1011,6 +1011,7 @@
       return;
     }
     resetEmptyState();
+    refreshWorkflowEntries();
     await Promise.all([loadOverview(), loadConversations(), loadGlobalGraph()]);
     if (state.conversations.length) {
       await selectConversation(state.conversations[0].id, { silent: true });
@@ -1020,6 +1021,12 @@
     }
     syncPanelMode();
     $("#message-input").focus({ preventScroll: true });
+  }
+
+  // 工作流入口显隐（dark launch：meta.workflow.enabled 才开放）+ 待审批角标。
+  function refreshWorkflowEntries() {
+    updateWorkflowEntries();
+    if (workflowEnabled()) loadWorkflowApprovals();
   }
 
   /* ------------------------------------------------------------- meta UI */
@@ -4866,6 +4873,315 @@
     bindGraphInteractions();
   }
 
+  /* ----------------------------------------------------------- workflow */
+  // 工作流入口（dark launch：仅在 /api/meta workflow.enabled=true 时显）。
+  // 审批写回走 resume 接口：批准/驳回事件写实例 journal（append-only），
+  // 审批态变更触发入队恢复；运行入口把实例绑到当前对话，进度以回帖形式
+  // 出现在会话里（selfiter 回帖模式同形）。
+
+  function workflowEnabled() {
+    return Boolean(state.meta && state.meta.workflow && state.meta.workflow.enabled);
+  }
+
+  function updateWorkflowEntries() {
+    const approvalsBtn = $("#workflow-approvals-btn");
+    const runBtn = $("#workflow-run-btn");
+    if (approvalsBtn) approvalsBtn.hidden = !workflowEnabled();
+    if (runBtn) runBtn.hidden = !workflowEnabled();
+  }
+
+  async function loadWorkflowApprovals() {
+    if (!workflowEnabled()) return 0;
+    let approvals = [];
+    try {
+      const data = await api("/api/workflows/approvals");
+      approvals = data.approvals || [];
+    } catch (err) {
+      if (err.status !== 401) toast("工作流审批列表加载失败：" + err.message, "error");
+    }
+    const badge = $("#workflow-approvals-count");
+    if (badge) {
+      badge.textContent = String(approvals.length);
+      badge.hidden = approvals.length === 0;
+    }
+    return approvals.length;
+  }
+
+  function workflowResume(instanceId, payload) {
+    return api(`/api/workflows/instances/${instanceId}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  function openWorkflowApprovals() {
+    const root = modalShell();
+    root.onclick = (event) => {
+      if (event.target === root) root.hidden = true;
+    };
+    const card = document.createElement("div");
+    card.className = "modal-card workflow-modal";
+    card.innerHTML = `
+      <div class="bot-modal-head">
+        <div>
+          <p class="eyebrow">WORKFLOW APPROVALS</p>
+          <h3>工作流审批</h3>
+          <p>挂起在人审卡点的实例：批准/驳回写回实例 journal（append-only），审批态变更即触发续跑。</p>
+        </div>
+      </div>
+      <div class="workflow-approval-list"></div>
+      <div class="modal-actions"><button type="button" class="btn ghost">关闭</button></div>
+    `;
+    const list = card.querySelector(".workflow-approval-list");
+    const closeButton = card.querySelector(".modal-actions .btn");
+    closeButton.addEventListener("click", () => { root.hidden = true; });
+
+    async function refresh() {
+      list.innerHTML = "";
+      let approvals = [];
+      try {
+        const data = await api("/api/workflows/approvals");
+        approvals = data.approvals || [];
+      } catch (err) {
+        const empty = document.createElement("div");
+        empty.className = "agent-submenu-empty";
+        empty.textContent = "加载失败：" + err.message;
+        list.append(empty);
+        return;
+      }
+      const badge = $("#workflow-approvals-count");
+      if (badge) {
+        badge.textContent = String(approvals.length);
+        badge.hidden = approvals.length === 0;
+      }
+      if (!approvals.length) {
+        const empty = document.createElement("div");
+        empty.className = "agent-submenu-empty";
+        empty.textContent = "没有待审批的工作流卡点。";
+        list.append(empty);
+        return;
+      }
+      for (const item of approvals) {
+        const row = document.createElement("div");
+        row.className = "workflow-approval-row";
+        row.innerHTML = `
+          <div class="workflow-approval-main">
+            <span class="agent-submenu-name"></span>
+            <span class="agent-submenu-desc"></span>
+            <span class="bot-badges">
+              <span class="bot-badge scope"></span>
+              <span class="bot-badge status"></span>
+            </span>
+          </div>
+          <div class="workflow-approval-actions"></div>
+        `;
+        row.querySelector(".agent-submenu-name").textContent =
+          `${item.definition_name || item.definition_id} · 节点 ${item.node_id}`;
+        row.querySelector(".agent-submenu-desc").textContent =
+          `实例 ${item.instance_id} · 请求于 ${timeLabel(item.requested_at)} · 审批人 ${item.approvers || "?"}`;
+        row.querySelector(".bot-badge.scope").textContent =
+          item.department ? `部门 ${item.department}` : "无部门限定";
+        const statusBadge = row.querySelector(".bot-badge.status");
+        statusBadge.textContent = item.can_approve ? "可审批" : "无权限";
+        const actions = row.querySelector(".workflow-approval-actions");
+        if (item.can_approve) {
+          const rejectBtn = document.createElement("button");
+          rejectBtn.type = "button";
+          rejectBtn.className = "btn ghost";
+          rejectBtn.textContent = "驳回";
+          const approveBtn = document.createElement("button");
+          approveBtn.type = "button";
+          approveBtn.className = "btn primary";
+          approveBtn.textContent = "批准";
+          const decide = async (decision) => {
+            approveBtn.disabled = true;
+            rejectBtn.disabled = true;
+            try {
+              await workflowResume(item.instance_id, {
+                type: "approval",
+                node_id: item.node_id,
+                decision,
+              });
+              toast(decision === "approved" ? "已批准，实例恢复运行" : "已驳回，实例按拒绝语义失败");
+              await refresh();
+            } catch (err) {
+              toast("审批失败：" + err.message, "error");
+              approveBtn.disabled = false;
+              rejectBtn.disabled = false;
+            }
+          };
+          approveBtn.addEventListener("click", () => decide("approved"));
+          rejectBtn.addEventListener("click", () => decide("rejected"));
+          actions.append(rejectBtn, approveBtn);
+        }
+        list.append(row);
+      }
+    }
+    refresh();
+    root.append(card);
+  }
+
+  async function openWorkflowRun() {
+    const root = modalShell();
+    root.onclick = (event) => {
+      if (event.target === root) root.hidden = true;
+    };
+    const card = document.createElement("div");
+    card.className = "modal-card workflow-modal";
+    card.innerHTML = `
+      <div class="bot-modal-head">
+        <div>
+          <p class="eyebrow">RUN WORKFLOW</p>
+          <h3>从当前对话发起工作流</h3>
+          <p>实例绑定当前对话：节点完成/挂起会以消息回帖到这个对话；金额与状态机由引擎确定，不可逆节点有审批前置。</p>
+        </div>
+      </div>
+      <div class="workflow-run-list"></div>
+      <div class="workflow-run-form" hidden>
+        <div class="workflow-run-meta"></div>
+        <label class="workflow-run-label">输入（JSON，可选）</label>
+        <textarea class="modal-input workflow-run-inputs" rows="4" placeholder="{&quot;invoice_no&quot;: &quot;INV-001&quot;, &quot;amount&quot;: &quot;300.00&quot;}"></textarea>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost workflow-run-cancel">返回</button>
+          <button type="button" class="btn primary workflow-run-start">发起实例</button>
+        </div>
+      </div>
+      <div class="modal-actions workflow-run-list-actions"><button type="button" class="btn ghost">关闭</button></div>
+    `;
+    const listWrap = card.querySelector(".workflow-run-list");
+    const form = card.querySelector(".workflow-run-form");
+    const listActions = card.querySelector(".workflow-run-list-actions");
+    card.querySelector(".workflow-run-list-actions .btn").addEventListener("click", () => {
+      root.hidden = true;
+    });
+    card.querySelector(".workflow-run-cancel").addEventListener("click", () => {
+      form.hidden = true;
+      listWrap.hidden = false;
+      listActions.hidden = false;
+    });
+    let selected = null;
+
+    function showForm(definition, detail) {
+      selected = definition;
+      const meta = card.querySelector(".workflow-run-meta");
+      const dsl = (detail && detail.dsl) || {};
+      const nodes = Array.isArray(dsl.nodes) ? dsl.nodes : [];
+      const budget = dsl.budget || {};
+      const irreversible = nodes
+        .filter((node) => node && node.irreversible)
+        .map((node) => node.id);
+      const bots = nodes
+        .filter((node) => node && node.type === "bot_step")
+        .map((node) => node.bot);
+      const lines = [
+        `节点 ${nodes.length} 个 · 预算 LLM ${budget.max_llm_calls ?? "默认"} 次 / ${budget.max_total_tokens ?? "默认"} tokens`,
+        bots.length ? `涉及 Bot：${bots.join("、")}` : "不涉及 Bot",
+        irreversible.length ? `不可逆节点（须审批前置）：${irreversible.join("、")}` : "无可逆性风险节点",
+      ];
+      meta.innerHTML = "";
+      for (const line of lines) {
+        const p = document.createElement("p");
+        p.className = "workflow-run-meta-line";
+        p.textContent = line;
+        meta.append(p);
+      }
+      const input = card.querySelector(".workflow-run-inputs");
+      input.value = "";
+      listWrap.hidden = true;
+      listActions.hidden = true;
+      form.hidden = false;
+    }
+
+    async function start() {
+      const button = card.querySelector(".workflow-run-start");
+      if (!selected) return;
+      let inputs = {};
+      const raw = card.querySelector(".workflow-run-inputs").value.trim();
+      if (raw) {
+        try {
+          inputs = JSON.parse(raw);
+        } catch {
+          toast("输入不是合法 JSON", "error");
+          return;
+        }
+      }
+      button.disabled = true;
+      try {
+        const data = await api(`/api/workflows/${selected.id}/instances`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inputs,
+            conversation_id: state.activeId || "",
+          }),
+        });
+        const instance = data.instance || {};
+        toast(
+          `工作流实例已发起：${instance.instance_id || ""}（${instance.status || ""}${
+            instance.suspend_reason ? " · " + instance.suspend_reason : ""
+          }），进度将回帖到当前对话`,
+        );
+        root.hidden = true;
+        await loadWorkflowApprovals();
+      } catch (err) {
+        toast("发起失败：" + err.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    }
+    card.querySelector(".workflow-run-start").addEventListener("click", start);
+
+    listWrap.innerHTML = "";
+    const loading = document.createElement("div");
+    loading.className = "agent-submenu-empty";
+    loading.textContent = "加载中…";
+    listWrap.append(loading);
+    let workflows = [];
+    try {
+      const data = await api("/api/workflows");
+      workflows = (data.workflows || []).filter(
+        (item) => item.status === "approved" || item.status === "promoted",
+      );
+    } catch (err) {
+      loading.textContent = "加载失败：" + err.message;
+      return;
+    }
+    listWrap.innerHTML = "";
+    if (!workflows.length) {
+      const empty = document.createElement("div");
+      empty.className = "agent-submenu-empty";
+      empty.textContent = "没有可运行的工作流（需要 approved/promoted 版本）。";
+      listWrap.append(empty);
+      return;
+    }
+    for (const definition of workflows) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "workflow-run-row";
+      row.innerHTML = `
+        <span class="agent-submenu-name"></span>
+        <span class="agent-submenu-desc"></span>
+        <span class="bot-badge scope"></span>
+      `;
+      row.querySelector(".agent-submenu-name").textContent = definition.name;
+      row.querySelector(".agent-submenu-desc").textContent =
+        `${definition.description || "无描述"} · v${definition.version}`;
+      row.querySelector(".bot-badge.scope").textContent =
+        `${botScopeLabel(definition.scope)} · ${definition.status === "promoted" ? "已晋升" : "已批准"}`;
+      row.addEventListener("click", async () => {
+        try {
+          const detail = await api(`/api/workflows/${definition.id}`);
+          showForm(definition, detail.definition || {});
+        } catch (err) {
+          toast("读取定义失败：" + err.message, "error");
+        }
+      });
+      listWrap.append(row);
+    }
+    root.append(card);
+  }
+
   // Delegated fallback: the memory entry is also reachable if an earlier
   // binding throws or a stale app.js is cached.
   document.addEventListener("click", (event) => {
@@ -4892,6 +5208,16 @@
     if (event.target.closest("#bot-manager-btn")) {
       event.preventDefault();
       openBotManager();
+      return;
+    }
+    if (event.target.closest("#workflow-approvals-btn")) {
+      event.preventDefault();
+      openWorkflowApprovals();
+      return;
+    }
+    if (event.target.closest("#workflow-run-btn")) {
+      event.preventDefault();
+      openWorkflowRun();
       return;
     }
     if (event.target.closest("#profile-btn")) {

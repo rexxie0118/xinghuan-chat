@@ -119,6 +119,8 @@ class WorkflowApiTest(unittest.TestCase):
                     body = started.json()
                     self.assertIsNotNone(body["job"], "有队列时创建即入队")
                     self.assertEqual(body["job"]["kind"], "workflow_run")
+                    meta = client.get("/api/meta").json()
+                    self.assertTrue(meta["workflow"]["enabled"], "meta 暴露 workflow 开关镜像")
                     instance_id = body["instance"]["instance_id"]
                     self.assertEqual(body["instance"]["status"], "running")
                     # 模拟 worker 消费（与 Worker._process_workflow_run 同一入口语义）。
@@ -174,6 +176,84 @@ class WorkflowApiTest(unittest.TestCase):
                         any(m.get("answer_mode") == "workflow_progress" for m in metas),
                         "进度回帖写入目标会话",
                     )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_approvals_endpoint_end_to_end(self):
+        """审批 UI 数据源：挂起卡点进 /api/workflows/approvals，批准/驳回走
+        resume 写回 journal（append-only 事件）并触发入队恢复。"""
+        tmp = Path(tempfile.mkdtemp(prefix="workflow-api-approvals-"))
+        try:
+            app = create_app(self._settings(tmp, enabled=True, queue_url=""))
+            engine = app.state.workflow_engine
+            engine.tools.register_local(
+                name="test.echo", description="回显参数", input_schema=None,
+                handler=lambda args: {"content": "ok:echo"},
+            )
+            engine.tools.register_local(
+                name="test.submit", description="模拟提交", input_schema=None,
+                handler=lambda args: {"content": "ok:submit"},
+            )
+            with TestClient(app) as client:
+                client.post(
+                    "/api/auth/login", json={"username": "demo", "password": "demo1234"}
+                )
+                conv = client.post("/api/conversations", json={"mode": "agent"}).json()["conversation"]
+                created = client.post("/api/workflows", json={"dsl": _dsl()})
+                definition_id = created.json()["definition"]["id"]
+                client.post(f"/api/workflows/{definition_id}/approve")
+                started = client.post(
+                    f"/api/workflows/{definition_id}/instances",
+                    json={"conversation_id": conv["id"]},
+                )
+                instance_id = started.json()["instance"]["instance_id"]
+                client.post(
+                    f"/api/workflows/instances/{instance_id}/resume",
+                    json={
+                        "type": "slot_fill", "node_id": "collect",
+                        "values": {"invoice_no": "INV-7", "amount": "800.00"},
+                    },
+                )
+                engine.run(instance_id)
+                # 发起人（demo，member）能看到自己的卡点，但不可批 manager(scope)
+                own = client.get("/api/workflows/approvals").json()["approvals"]
+                self.assertEqual(len(own), 1)
+                self.assertEqual(own[0]["instance_id"], instance_id)
+                self.assertEqual(own[0]["node_id"], "gate")
+                self.assertFalse(own[0]["can_approve"])
+                # 无权限者 resume 被拒（服务端二次校验，事件不落库）
+                denied = client.post(
+                    f"/api/workflows/instances/{instance_id}/resume",
+                    json={"type": "approval", "node_id": "gate", "decision": "approved"},
+                )
+                self.assertEqual(denied.status_code, 400)
+                # admin 批准 → 事件写 journal + 恢复运行
+                client.post(
+                    "/api/auth/login", json={"username": "admin", "password": "admin1234"}
+                )
+                admin_view = client.get("/api/workflows/approvals").json()["approvals"]
+                self.assertEqual(len(admin_view), 1)
+                self.assertTrue(admin_view[0]["can_approve"])
+                decided = client.post(
+                    f"/api/workflows/instances/{instance_id}/resume",
+                    json={"type": "approval", "node_id": "gate", "decision": "approved"},
+                )
+                self.assertEqual(decided.status_code, 200, decided.text)
+                engine.run(instance_id)
+                final = client.get(
+                    f"/api/workflows/instances/{instance_id}"
+                ).json()["instance"]
+                self.assertEqual(final["status"], "completed")
+                events = client.get(
+                    f"/api/workflows/instances/{instance_id}/events"
+                ).json()["events"]
+                kinds = [event["event_type"] for event in events]
+                self.assertIn("approval_decided", kinds, "批准写回实例 journal（事件真相层）")
+                self.assertIn("instance_resumed", kinds, "审批态变更触发恢复")
+                self.assertEqual(
+                    client.get("/api/workflows/approvals").json()["approvals"], [],
+                    "完成后卡点从列表消失",
+                )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -516,6 +516,43 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("金额超标", failed[0]["payload"]["error"])
         self.assertIn("审批被拒绝", failed[0]["payload"]["error"])
 
+    def test_pending_approvals_visibility_and_permission(self):
+        """审批 UI 数据源：只列挂起在 approval_pending 的实例卡点；可见性 =
+        发起人/admin；can_approve 按事件快照 scope 分级；驳回后不再列出。"""
+        self.seed_user()
+        self.seed_user(MANAGER)
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-002", "amount": "1200.00"},
+        })
+        # 发起人可见，但 manager(scope) 卡点成员不可批；本部门 manager 可批
+        own = engine.pending_approvals(MEMBER)
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0]["instance_id"], instance_id)
+        self.assertEqual(own[0]["node_id"], "gate")
+        self.assertEqual(own[0]["definition_name"], definition["name"])
+        self.assertFalse(own[0]["can_approve"])
+        mgr_view = engine.pending_approvals(MANAGER)
+        self.assertEqual(len(mgr_view), 0, "非发起人非 admin 不可见")
+        admin_view = engine.pending_approvals(ADMIN)
+        self.assertEqual(len(admin_view), 1)
+        self.assertTrue(admin_view[0]["can_approve"], "admin 可批任意卡点")
+        # 驳回后卡点消失（不再列出）
+        engine.resume(instance_id, {
+            "type": "approval", "node_id": "gate", "decision": "rejected",
+            "actor": MANAGER, "reason": "超标",
+        })
+        self.assertEqual(engine.pending_approvals(ADMIN), [])
+
+    def test_pending_approvals_requires_enabled(self):
+        engine = self.engine(workflow_engine_enabled=False)
+        with self.assertRaises(WorkflowDisabledError):
+            engine.pending_approvals(ADMIN)
+
     # ------------------------------------------------------ form_slot
 
     def test_form_slot_pending_and_decimal_coercion(self):
