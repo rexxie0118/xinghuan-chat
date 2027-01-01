@@ -1,0 +1,104 @@
+<article class="iteration">
+  <header class="iteration-head">
+    <div class="eyebrow">ITERATION · 2027-01-02-02</div>
+    <h1>工作流阶段一接线：引擎进产品主流程（API + worker 队列，dark launch）</h1>
+    <p class="lede">
+      把 ae91883 落地的引擎核心接进主流程，处理阶段一遗留的 4 条未接线项：
+      ① main.py 路由 + worker 队列消费（总开关默认关，开启后端到端可走通）；
+      ② tool 白名单随审批冻结，scope 快照随实例持久化，恢复/重放不随审批态漂移；
+      ③ idempotency 落地——实例级输入哈希幂等键 + 不可逆节点写前哨兵；
+      ④ 事件 seq 并发——进程内串行分配 + 唯一约束兜底。
+      全部改动在 worker 分支 4 个 commit，测试 97 例全绿，evals 前后对比零漂移。
+    </p>
+    <div class="meta-row">
+      <span>状态：已接线（gate 默认关，dark launch）</span>
+      <span>测试：test_workflow 28 + wiring 22 + tests_slow API 3 + 回归 62 全绿</span>
+      <span>架构：2027-01-02-workflow-wiring.svg（新数据流）</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>已做</h2>
+    <ul>
+      <li><strong>① 接线（b39f8a7）</strong>：<code>main.py</code> 新增 <code>/api/workflows*</code>
+        全套路由（定义 CRUD/生命周期、实例创建/查询/事件、resume 审批与补槽位；actor 恒取登录用户）；
+        引擎拆出 <code>create_instance</code>（只建不跑）与 <code>record_resume</code>（只落事件不执行），
+        API 落库后把 <code>workflow_run</code> 入队，worker 消费 <code>engine.run</code>（幂等，重投递安全）；
+        无队列部署 API 内联 run 兜底；web 与 worker 同一 <code>wire_workflow_engine</code> 工厂；
+        进度回帖到实例会话（selfiter 回帖模式）；bot_step KB 按 bot 自身可见性解析（P1 权限不继承）。
+        dark launch：未启用时 API 全部 403、worker 任务死信不重试。</li>
+      <li><strong>② 白名单冻结（f6d1b4c）</strong>：approve/promote 时从 DSL 推导 tool_step 工具集写入
+        <code>workflow_definitions.tool_whitelist_json</code>（未注册工具拒绝批准，P1 fail-closed）；
+        实例启动冻结 <code>workflow_instances.scope_snapshot_json</code>
+        （tools + bot 身份/scope + approved_by + frozen_at）；执行期 tool_step 不在快照白名单内一律拒绝，
+        bot_step scope 按快照；新版本批准不影响运行中实例。</li>
+      <li><strong>③ idempotency（ed66aca）</strong>：无显式键时自动推导
+        <code>SHA-256(definition_id + dsl_version + 规范化 inputs)</code>（journal 双键设计同源）；
+        DSL 幂等键模板按 initial_inputs 渲染占位符；并发同键提交由 UNIQUE 索引裁决、
+        IntegrityError 回读既有实例（record_run upsert 同型）；irreversible 节点执行前写
+        journal <code>started</code> 写前哨兵，崩溃窗口（副作用已执行、终态未落）由
+        <code>_unresolved_started</code> 直接查库裁决（与重放游标解耦），默认拒绝自动重放，
+        <code>resume(type=retry, force_side_effect=true)</code> 显式接管并记
+        <code>side_effect_forced_retry</code> 审计事件；force 标志随事件持久化，跨进程生效。</li>
+      <li><strong>④ 事件 seq 并发（cc3262c）</strong>：新增 <code>uq_workflow_events_seq</code>
+        唯一索引 (instance_id, definition_id, seq)；<code>_append_event</code> /
+        <code>_append_definition_event</code> 进程内 <code>_event_lock</code> 串行分配 +
+        有界重试（仅唯一约束冲突；PG 边界在注释如实写明）；同实例变更
+        （record_resume / cancel）收进实例锁，锁内重读状态——修复并发 resume 的
+        SQLite 写饥饿（实测 4 并发 resume 报 database is locked，收锁后全部收敛）。</li>
+      <li><strong>架构交付物</strong>：<code>architecture/2027-01-02-workflow-wiring.svg</code>
+        （新数据流：API → 入队 → worker 消费 → 回帖；存储增量列/索引）+
+        current-architecture.html 工作流段落改写为接线后形态 + manifest 索引。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>验证</h2>
+    <ul>
+      <li>新增测试 25 例：<code>test_workflow_wiring.py</code>（wiring 8 + whitelist 6 + idempotency 6
+        + seq 并发 3，快套件）+ <code>tests_slow/test_workflow_api.py</code> 3 例
+        （dark launch 403 / 队列端到端 / 无队列内联，create_app 慢故入 tests_slow）。</li>
+      <li>回归：test_workflow 28（含 1 例期望更新：mismatch 重放 journal +7，写前哨兵占两条）+
+        context_tree / soft_delete / eval_gate / jobs / worker_bots / worker_checkpoints /
+        infra / pg_migrate 62 例全绿；tests_slow/test_api 34 例全绿；secret scan 0。</li>
+      <li>evals v2 前后对比：改动前后全量跑一遍（SQLite KB、mock provider），
+        hit_rate / MRR / abstention 全部指标零漂移（本任务不触检索面）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>未做 / 风险</h2>
+    <ul>
+      <li>会话内 pi 插件层（workflow_tools.ts 四工具）与对话自定义编译回路——阶段一后半/阶段三；</li>
+      <li>跨进程同实例并发互斥依赖 worker 队列串行消费 + DB 唯一约束兜底（引擎注释如实写明），
+        多 worker 部署前需要 DB 级实例租约；</li>
+      <li>PG 两新列（tool_whitelist_json / scope_snapshot_json）为 owner-led ALTER，
+        部署前须手工执行（语句在 db.py 注释内）；SQLite 由 _ensure_columns 幂等迁移；</li>
+      <li>审批 UI（前端审批卡片）未做，当前经 API / 回帖驱动。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>下一步</h2>
+    <ul>
+      <li>评审进程 cherry-pick 后：pilot 工作流（文档整理）真跑一轮验证回帖体验；</li>
+      <li>阶段三：会话内 pi 插件层（draft/dry_run 四工具）+ 委托拓扑 + eval 场景机械门禁全量接入。</li>
+    </ul>
+  </section>
+
+  <section id="todo">
+    <h2>Todo 快照</h2>
+    <p class="muted">阶段一 4 条未接线项已全部落地（gate 默认关，dark launch）；剩余待办如下。</p>
+    <table class="todo-table">
+      <thead><tr><th>优先级</th><th>事项</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td>P1</td><td>会话内 pi 插件层：workflow.draft_create / draft_update / dry_run / status</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P1</td><td>审批 UI 卡片（前端）与回帖指令解析（对话内审批/补槽位）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>pilot 工作流真跑（文档整理）验证回帖与挂起恢复体验</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>多 worker 部署前的 DB 级实例租约（跨进程同实例互斥）</td><td><span class="status pending">待办</span></td></tr>
+        <tr><td>P2</td><td>阶段二报销域：form_slot 附件管线 + 多道审批路由 + Decimal 金额断言</td><td><span class="status pending">待办</span></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">依据：<code>webchat/docs/backlog/task-workflow-bots.md</code> 阶段一～三。</p>
+  </section>
+</article>

@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="980" viewBox="0 0 1240 980">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6ee7a0"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 L0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">工作流阶段一接线 · API / worker 队列进主流程（dark launch）</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2027-01-02 · 总开关 workflow_engine_enabled 默认 false（未启用全部 403 / 死信）· 开启后 API → 入队 → worker 消费 → 审批恢复端到端</text>
+
+  <!-- Row 1 · 触发入口 -->
+  <g>
+    <rect x="40" y="90" width="360" height="104" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="56" y="117" fill="#e6ebf4" font-size="15" font-weight="600">Web API · main.py /api/workflows*</text>
+    <text x="56" y="138" fill="#7c899d" font-size="10">定义 CRUD + 生命周期（approve/promote/reject）</text>
+    <text x="56" y="157" fill="#7c899d" font-size="10">实例创建 / 查询 / 事件 / resume（actor=登录用户）</text>
+    <text x="56" y="176" fill="#7c899d" font-size="10">未启用 → 403（dark launch，主聊天流程零变化）</text>
+  </g>
+  <g>
+    <rect x="440" y="90" width="360" height="104" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="456" y="117" fill="#e6ebf4" font-size="15" font-weight="600">两段式拆分（P9）</text>
+    <text x="456" y="138" fill="#7c899d" font-size="10">create_instance：只建实例（含 scope 快照），不执行</text>
+    <text x="456" y="157" fill="#7c899d" font-size="10">record_resume：只落恢复事件，不执行</text>
+    <text x="456" y="176" fill="#7c899d" font-size="10">执行一律 engine.run（幂等，重投递安全）</text>
+  </g>
+  <g>
+    <rect x="840" y="90" width="360" height="104" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="856" y="117" fill="#e6ebf4" font-size="15" font-weight="600">Worker · worker.py workflow_run</text>
+    <text x="856" y="138" fill="#7c899d" font-size="10">Redis/InMemory 队列消费；无队列部署 API 内联 run 兜底</text>
+    <text x="856" y="157" fill="#7c899d" font-size="10">引擎未启用 / 缺 instance_id / 实例不存在 → 死信不重试</text>
+    <text x="856" y="176" fill="#7c899d" font-size="10">web 与 worker 同一 wire_workflow_engine 工厂</text>
+  </g>
+
+  <!-- Row 2 · 引擎核心（既有，副标题更新） -->
+  <g>
+    <rect x="40" y="230" width="1160" height="100" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="257" fill="#e6ebf4" font-size="15" font-weight="600">WorkflowEngine（内置可信模块 · ae91883 核心 + 本次四项落地）</text>
+    <text x="56" y="278" fill="#7c899d" font-size="10">接线项 2 白名单：approve 冻结 tool_whitelist_json 进定义版本（未注册工具拒绝批准）→ 实例 scope_snapshot_json（tools + bot 身份/scope）→ 恢复/重放按快照，不随审批态漂移</text>
+    <text x="56" y="297" fill="#7c899d" font-size="10">接线项 3 幂等：无显式键 → auto = SHA-256(definition + version + inputs)；irreversible 节点写前 journal started 哨兵，崩溃窗口默认拒绝重放，force_side_effect 显式接管（记审计）</text>
+    <text x="56" y="316" fill="#7c899d" font-size="10">接线项 4 seq：事件分配进程内 _event_lock 串行 + uq_workflow_events_seq 唯一索引兜底；同实例触发/恢复/取消收进实例锁</text>
+  </g>
+
+  <!-- Row 3 · 并发与互斥 -->
+  <g>
+    <rect x="40" y="360" width="560" height="64" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="385" fill="#e6ebf4" font-size="14" font-weight="600">进程内互斥（threading）</text>
+    <text x="56" y="406" fill="#7c899d" font-size="10">实例锁：run / record_resume / cancel 锁内重读状态，不双跑不饥饿</text>
+  </g>
+  <g>
+    <rect x="640" y="360" width="560" height="64" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="656" y="385" fill="#e6ebf4" font-size="14" font-weight="600">跨进程兜底（DB 约束）</text>
+    <text x="656" y="406" fill="#7c899d" font-size="10">事件 seq 唯一索引 · journal position 唯一索引 · idempotency_key 唯一索引</text>
+  </g>
+
+  <!-- Row 4 · 回帖与升级 -->
+  <g>
+    <rect x="40" y="454" width="1160" height="64" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="56" y="479" fill="#e6ebf4" font-size="14" font-weight="600">进度回帖（selfiter 回帖模式）→ 实例 conversation_id</text>
+    <text x="56" y="500" fill="#7c899d" font-size="10">节点完成 / 挂起 / 失败 → repo.add_message（meta answer_mode=workflow_progress，best-effort）· 挂起超时升级 → 升级通知回帖</text>
+  </g>
+
+  <!-- Row 5 · bot_step KB 解析（P1） -->
+  <g>
+    <rect x="40" y="548" width="1160" height="64" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62"/>
+    <text x="56" y="573" fill="#e6ebf4" font-size="14" font-weight="600">bot_step KB 解析 · P1 权限不继承</text>
+    <text x="56" y="594" fill="#7c899d" font-size="10">bot_kb_resolver 按 bot 自身可见性解析（registry.for_user(bot_user)），发起人的 KB 不传导给 bot；scope 取实例快照</text>
+  </g>
+
+  <!-- Row 6 · 存储（增量列） -->
+  <g>
+    <rect x="40" y="642" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="669" fill="#e6ebf4" font-size="14" font-weight="600">workflow_definitions</text>
+    <text x="56" y="690" fill="#7c899d" font-size="10">+ tool_whitelist_json（审批冻结）</text>
+    <text x="56" y="709" fill="#7c899d" font-size="10">PG 为 owner-led ALTER（非运行时 DDL）</text>
+  </g>
+  <g>
+    <rect x="333" y="642" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="349" y="669" fill="#e6ebf4" font-size="14" font-weight="600">workflow_instances</text>
+    <text x="349" y="690" fill="#7c899d" font-size="10">+ scope_snapshot_json（权限快照）</text>
+    <text x="349" y="709" fill="#7c899d" font-size="10">idempotency_key UNIQUE（auto 输入哈希键）</text>
+  </g>
+  <g>
+    <rect x="626" y="642" width="280" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="642" y="669" fill="#e6ebf4" font-size="14" font-weight="600">workflow_events</text>
+    <text x="642" y="690" fill="#7c899d" font-size="10">+ uq_workflow_events_seq 唯一索引</text>
+    <text x="642" y="709" fill="#7c899d" font-size="10">+ side_effect_forced_retry 审计事件</text>
+  </g>
+  <g>
+    <rect x="919" y="642" width="281" height="92" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="935" y="669" fill="#e6ebf4" font-size="14" font-weight="600">workflow_journal</text>
+    <text x="935" y="690" fill="#7c899d" font-size="10">+ status=started 写前哨兵条目</text>
+    <text x="935" y="709" fill="#7c899d" font-size="10">崩溃窗口 = started 为该输入末条</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="220" y1="194" x2="220" y2="230" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="228" y="216" fill="#657187" font-size="9">create / record_resume / run</text>
+  <line x1="1020" y1="194" x2="620" y2="230" stroke="#6ee7a0" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="900" y="222" fill="#6ee7a0" font-size="9">队列消费 → engine.run（幂等）</text>
+  <line x1="473" y1="330" x2="473" y2="360" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="767" y1="330" x2="767" y2="360" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="424" x2="620" y2="454" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="518" x2="620" y2="548" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="180" y1="612" x2="180" y2="642" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="473" y1="612" x2="473" y2="642" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="766" y1="612" x2="766" y2="642" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="1059" y1="612" x2="1059" y2="642" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <text x="40" y="780" fill="#657187" font-size="10">solid = 已实现并测试   green = 本次新增数据流（队列消费路径）   ·   上游图 2027-01-01-workflow-engine.svg（引擎核心）只追加不覆盖</text>
+  <text x="40" y="802" fill="#657187" font-size="10">已知边界：跨进程同实例并发依赖 worker 队列串行消费 + DB 唯一约束兜底（引擎注释如实写明）；PG 新列为 owner-led ALTER，部署前须手工执行</text>
+  <text x="40" y="824" fill="#657187" font-size="10">本图不含：会话内 pi 插件层（workflow_tools.ts）、报销域附件管线、定时触发（评审裁决不做）</text>
+</svg>

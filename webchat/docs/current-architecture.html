@@ -39,7 +39,7 @@
         <tr><td>DeepSeek API</td><td>外部 HTTPS</td><td>回答模型；本地 hash embedding</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Tavily / Web</td><td>外部 HTTPS</td><td>web_search / web_fetch</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Corporate SSO</td><td>OIDC</td><td>企业身份源；内置开发 IdP 可本地演练</td><td><span class="status done">已接入</span></td></tr>
-        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat 进程内置模块）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表</td><td><span class="status pending">已实现 · gate 默认关</span></td></tr>
+        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat/worker 同工厂接线）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表 · 白名单冻结/幂等/seq 并发落地 · API + worker 队列进主流程</td><td><span class="status pending">已接线 · gate 默认关</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -78,13 +78,16 @@ Conversation history (v2 · context_tree.enabled 默认 false)
   → 支线检测（embedding 相似度 <0.35 持续 2 轮开新支线，栈式切回）+ 跨支线实体边
   → [主线摘要] / [支线] / [最近对话] fresh tail 装配
 
-Workflow（阶段一引擎核心 · workflow_engine_enabled 默认 false）
-  定义 draft → approved → promoted（条件 UPDATE + 事件追加）
-  → 实例钉住 DSL 版本 → 拓扑推进（节点经 workflow_node capability 派发）
-  → 每步 input_hash 入 workflow_journal → 崩溃后前缀重放，已完成节点不重跑
+Workflow（阶段一已接线 · workflow_engine_enabled 默认 false，dark launch）
+  API /api/workflows*（未启用全部 403）→ create_instance（只建不跑，含 scope 快照）
+  → workflow_run 入队 → Worker 消费 → engine.run（幂等，重投递安全；无队列部署内联 run 兑底）
+  → 定义 draft → approved（冻结 tool 白名单）→ promoted → 实例钉住 DSL 版本 + scope_snapshot
+  → 拓扑推进（节点经 workflow_node capability 派发；tool_step 按冻结白名单 fail-closed）
+  → 每步 input_hash 入 workflow_journal（irreversible 节点写前 started 哨兵）
+  → 崩溃后前缀重放，已完成节点不重跑；崩溃窗口默认拒绝重放，force_side_effect 显式接管
   → approval_gate / form_slot / 预算耗尽 → 挂起（坐在 DB，不占线程）
-  → resume(instance_id, event) → 重入执行循环
-  → 全部状态流转 append-only 写 workflow_events</pre>
+  → resume 事件落库（record_resume）→ 再入队 → worker 执行；进度回帖到实例会话
+  → 全部状态流转 append-only 写 workflow_events（seq 进程内串行 + 唯一索引兑底）</pre>
   </section>
 
   <section>
@@ -97,7 +100,7 @@ Workflow（阶段一引擎核心 · workflow_engine_enabled 默认 false）
         <tr><td>Object Store / 文件</td><td>artifacts、memory_media</td><td>是</td></tr>
         <tr><td>SQLite <code>webchat.sqlite3</code></td><td>迁移前控制面备份（KB SQLite 已删除）</td><td>否（回滚）</td></tr>
         <tr><td>pgvector</td><td>vector(256) + HNSW cosine 索引</td><td>是</td></tr>
-        <tr><td>workflow_* 四表</td><td>definitions / instances / events（append-only）/ journal（SQLite/PG 同构）</td><td>否（gate 默认关）</td></tr>
+        <tr><td>workflow_* 四表</td><td>definitions / instances / events（append-only，seq 唯一索引）/ journal（含 started 哨兵）；白名单冻结列 + scope 快照列（PG 为 owner-led ALTER）</td><td>否（gate 默认关）</td></tr>
       </tbody>
     </table>
   </section>
@@ -133,9 +136,11 @@ pg_isready -h 127.0.0.1 -p 5432</pre>
       <li>常驻 Bot 的「常驻」指持久身份与现场记忆，不含定时/自主触发；</li>
       <li>Code Mode（code_mode.run 回调编排）默认关闭（<code>WEBCHAT_CODE_MODE_ENABLED</code>），
           回调仅 LocalSubprocessRunner 支持，Apple Container / Docker 是预留扩展点；</li>
-      <li>工作流引擎（<code>WEBCHAT_WORKFLOW_ENGINE</code> + kb.config <code>workflow.enabled</code> 双开关）默认关闭，
-          关闭时所有入口拒绝、聊天主流程零变化；API / worker 队列接线与会话内 pi 插件层尚未实施，
-          当前只经 <code>WorkflowEngine</code> Python API 驱动。</li>
+      <li>工作流引擎（<code>WEBCHAT_WORKFLOW_ENGINE</code> + kb.config <code>workflow.enabled</code> 双开关）默认关闭（dark launch），
+          关闭时所有 API 入口 403、worker workflow_run 任务死信、聊天主流程零变化；阶段一已接线：
+          API + worker 队列消费 + 审批恢复端到端 + tool 白名单随审批冻结 + 实例级输入哈希幂等键
+          + 不可逆节点写前哨兵 + 事件 seq 唯一约束（见 architecture/2027-01-02-workflow-wiring.svg）；
+          会话内 pi 插件层（workflow_tools.ts）尚未实施；PG 两新列为 owner-led ALTER，部署前须手工执行。</li>
     </ul>
   </section>
 

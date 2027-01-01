@@ -3,6 +3,16 @@
   "updated_at": "2027-01-02",
   "iterations": [
     {
+      "id": "2027-01-02-02",
+      "title": "工作流阶段一接线：API + worker 队列进主流程（dark launch）",
+      "date": "2027-01-02",
+      "summary": "4 条未接线项落地：① main.py 路由 + worker 队列消费（两段式 create_instance/record_resume + 幂等 run，未启用全 403/死信）；② tool 白名单随审批冻结进定义版本，scope 快照随实例持久化，恢复/重放不漂移；③ 实例级输入哈希幂等键 + irreversible 写前 started 哨兵（崩溃窗口默认拒绝重放，force 显式接管）；④ 事件 seq 进程内串行 + 唯一索引兜底，同实例变更收进实例锁。新增测试 25 例，回归 97 例全绿，evals 零漂移。",
+      "record": "iterations/2027-01-02-02.html",
+      "diagrams": [
+        "architecture/2027-01-02-workflow-wiring.svg"
+      ]
+    },
+    {
       "id": "2027-01-02-01",
       "title": "慢测试目录收尾（快套件 8m01s）· checkpoint 小修 · 弃答护栏诊断 · 工作流引擎阶段一",
       "date": "2027-01-02",
@@ -1274,6 +1284,13 @@
       "date": "2026-12-31",
       "src": "architecture/2026-12-31-code-mode.svg",
       "note": "引擎框副标题 + code_run 回调编排；Local subprocess 副标题补 code_mode stdio 回调（gate 默认关）；无新增框/箭头，取代 2026-12-30-current-architecture.svg 作为当前视图。"
+    },
+    {
+      "id": "2027-01-02-workflow-wiring",
+      "label": "2027-01-02 · Workflow Wiring（阶段一接线）",
+      "date": "2027-01-02",
+      "src": "architecture/2027-01-02-workflow-wiring.svg",
+      "note": "引擎进主流程：API /api/workflows* + worker workflow_run 消费（dark launch 默认关）；白名单随审批冻结、实例级输入哈希幂等键 + 写前哨兵、事件 seq 唯一索引；新增 API→队列→worker→回帖数据流。"
     }
   ]
 }
