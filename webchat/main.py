@@ -92,6 +92,7 @@ from .runtime.cancel import ActiveRuns
 from .runtime.failures import RunCancelled, classify_exception
 from .runtime import AgentKernel
 from .runtime.plugins import load_plugin_host
+from .workflow import WorkflowDisabledError, WorkflowError, wire_workflow_engine
 from .security import (
     COOKIE_NAME,
     hash_password,
@@ -280,6 +281,35 @@ class BotScriptTestIn(BaseModel):
 
 class BotScriptsDirIn(BaseModel):
     path: str = Field(min_length=1, max_length=500)
+
+
+class WorkflowCreateIn(BaseModel):
+    dsl: dict[str, Any]
+    description: str = ""
+    scope: str = "personal"
+    scope_id: str = ""
+    eval_scenarios: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkflowVersionIn(BaseModel):
+    dsl: dict[str, Any]
+
+
+class WorkflowInstanceIn(BaseModel):
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str = Field(default="", max_length=200)
+    conversation_id: str = ""
+
+
+class WorkflowResumeIn(BaseModel):
+    type: str = "retry"
+    node_id: str = ""
+    decision: str = ""
+    reason: str = Field(default="", max_length=500)
+    values: dict[str, Any] = Field(default_factory=dict)
+    add_llm_calls: int = 0
+    add_total_tokens: int = 0
+    force_side_effect: bool = False
 
 
 # -------------------------------------------------------------------- utils
@@ -631,6 +661,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.queue_url:
         job_queue = RedisJobQueue(settings.queue_url, name=settings.queue_name)
 
+    # Workflow engine（阶段一接线）：web 进程与 worker 同工厂同参；引擎门禁
+    # （workflow_engine_enabled 默认 false）在引擎内兜底，未启用时 API 入口
+    # 全部 403（dark launch，主聊天流程零变化）。
+    workflow_engine = wire_workflow_engine(
+        settings,
+        kb_cfg_service=(registry.get(registry.infos[0].id) if registry.infos else None),
+        kb_registry=registry,
+        kernel=kernel,
+        bots=BotStore(settings.db_path),
+        tools=tools,
+        sandbox=sandbox,
+    )
+
     conn = connect(settings.db_path)
     try:
         if settings.seed_demo_users:
@@ -773,6 +816,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.pi_usage_store = pi_usage_store
     app.state.runner = runner
     app.state.kernel = kernel
+    app.state.workflow_engine = workflow_engine
     app.state.tools = tools
     app.state.connector_service = connector_service
     app.state.plugin_host = plugin_host
@@ -3049,6 +3093,212 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if detail is None:
             raise HTTPException(status_code=404, detail="实体不存在")
         return detail
+
+    # ------------------------------------------------------------- workflows
+    # 阶段一接线（dark launch）：总开关 workflow_engine_enabled 默认 false，
+    # 未启用时所有入口 403，主聊天流程零变化（P3）；开启后端到端可走通——
+    # 定义生命周期 / 实例创建入队 / worker 消费 / 审批恢复。
+
+    def _require_workflow_enabled() -> None:
+        if not workflow_engine.enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="工作流引擎未启用（workflow_engine_enabled 默认关闭；"
+                "设置 WEBCHAT_WORKFLOW_ENGINE=1 且 kb.config workflow.enabled=true 后开放）",
+            )
+
+    def _workflow_call(fn):
+        try:
+            return fn()
+        except WorkflowDisabledError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except WorkflowError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    def _visible_definition_or_404(definition_id: str, user: dict[str, Any]) -> dict[str, Any]:
+        definition = workflow_engine.get_definition(definition_id)
+        if definition is None or not workflow_engine.can_view_definition(user, definition):
+            raise HTTPException(status_code=404, detail="工作流不存在")
+        return definition
+
+    def _instance_visible_or_404(instance_id: str, user: dict[str, Any]) -> dict[str, Any]:
+        instance = workflow_engine.get_instance(instance_id)
+        if instance is None:
+            raise HTTPException(status_code=404, detail="工作流实例不存在")
+        is_owner = str(instance.get("created_by") or "") == str(user.get("id") or "")
+        if not is_owner and str(user.get("role") or "") != "admin":
+            raise HTTPException(status_code=404, detail="工作流实例不存在")
+        return instance
+
+    def _enqueue_workflow_run(instance: dict[str, Any], user: dict[str, Any]) -> dict[str, Any] | None:
+        if job_queue is None:
+            return None
+        job = new_job(
+            user["id"],
+            str(instance.get("conversation_id") or ""),
+            kind="workflow_run",
+            payload={
+                "instance_id": str(instance.get("id") or ""),
+                "definition_id": str(instance.get("definition_id") or ""),
+            },
+        )
+        job_queue.enqueue(job)
+        return job.public()
+
+    @app.get("/api/workflows")
+    def list_workflows(user: dict[str, Any] = User) -> dict[str, Any]:
+        _require_workflow_enabled()
+        return {"workflows": _workflow_call(lambda: workflow_engine.visible_definitions(user))}
+
+    @app.post("/api/workflows")
+    def create_workflow(payload: WorkflowCreateIn, user: dict[str, Any] = User) -> dict[str, Any]:
+        _require_workflow_enabled()
+        definition = _workflow_call(
+            lambda: workflow_engine.create_definition(
+                user,
+                payload.dsl,
+                description=payload.description,
+                scope=payload.scope,
+                scope_id=payload.scope_id,
+                eval_scenarios=payload.eval_scenarios,
+            )
+        )
+        return {"definition": definition}
+
+    @app.get("/api/workflows/instances/{instance_id}")
+    def get_workflow_instance(
+        instance_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        instance = _instance_visible_or_404(instance_id, user)
+        return {"instance": workflow_engine.instance_summary(instance)}
+
+    @app.get("/api/workflows/instances/{instance_id}/events")
+    def list_workflow_instance_events(
+        instance_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _instance_visible_or_404(instance_id, user)
+        return {"events": _workflow_call(lambda: workflow_engine.list_events(instance_id))}
+
+    @app.post("/api/workflows/instances/{instance_id}/resume")
+    def resume_workflow_instance(
+        instance_id: str, payload: WorkflowResumeIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        """审批 / 补槽位 / 预算追加 / 重试 / 取消。审批人权限由引擎按事件快照校验。"""
+        _require_workflow_enabled()
+        _instance_visible_or_404(instance_id, user)
+        event = {
+            "type": payload.type,
+            "node_id": payload.node_id,
+            "decision": payload.decision,
+            "reason": payload.reason,
+            "values": payload.values,
+            "add_llm_calls": payload.add_llm_calls,
+            "add_total_tokens": payload.add_total_tokens,
+            "force_side_effect": payload.force_side_effect,
+            # actor 恒取登录用户（服务端裁决），不接受客户端指定。
+            "actor": {
+                "id": str(user.get("id") or ""),
+                "username": str(user.get("username") or ""),
+                "role": str(user.get("role") or "member"),
+                "department": str(user.get("department") or ""),
+            },
+        }
+        if job_queue is not None:
+            # 事件先落库（record_resume），再入队由 worker 执行（P9：入队失败
+            # 事件已在真相层，重试安全；不占 API 线程跑节点）。
+            summary = _workflow_call(lambda: workflow_engine.record_resume(instance_id, event))
+            job = None
+            if summary.get("status") == "running":
+                job = _enqueue_workflow_run(summary, user)
+            return {"instance": summary, "job": job}
+        summary = _workflow_call(lambda: workflow_engine.resume(instance_id, event))
+        return {"instance": summary}
+
+    @app.post("/api/workflows/{definition_id}/instances")
+    def start_workflow_instance(
+        definition_id: str, payload: WorkflowInstanceIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _visible_definition_or_404(definition_id, user)
+        conversation_id = payload.conversation_id.strip()
+        if conversation_id:
+            db = connect(settings.db_path)
+            try:
+                conversation = repo.get_conversation(
+                    db, conversation_id=conversation_id, user_id=user["id"]
+                )
+            finally:
+                db.close()
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="会话不存在")
+        summary = _workflow_call(
+            lambda: workflow_engine.create_instance(
+                definition_id,
+                user=user,
+                conversation_id=conversation_id,
+                inputs=payload.inputs,
+                idempotency_key=payload.idempotency_key,
+            )
+        )
+        job = None
+        if summary.get("status") == "running":
+            if job_queue is not None:
+                # 生产路径：入队由 worker 消费（执行不占 API 线程，P9）。
+                job = _enqueue_workflow_run(summary, user)
+                if job is None:  # pragma: no cover - job_queue 存在则必入队
+                    summary = _workflow_call(lambda: workflow_engine.run(summary["instance_id"]))
+            else:
+                # 无队列部署（dark launch 单机）：内联执行，端到端仍可走通。
+                summary = _workflow_call(lambda: workflow_engine.run(summary["instance_id"]))
+        return {"instance": summary, "job": job}
+
+    @app.get("/api/workflows/{definition_id}")
+    def get_workflow(
+        definition_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        definition = _visible_definition_or_404(definition_id, user)
+        return {"definition": definition}
+
+    @app.post("/api/workflows/{definition_id}/versions")
+    def new_workflow_version(
+        definition_id: str, payload: WorkflowVersionIn, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _visible_definition_or_404(definition_id, user)
+        definition = _workflow_call(
+            lambda: workflow_engine.new_definition_version(definition_id, user, payload.dsl)
+        )
+        return {"definition": definition}
+
+    @app.post("/api/workflows/{definition_id}/approve")
+    def approve_workflow(
+        definition_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _visible_definition_or_404(definition_id, user)
+        definition = _workflow_call(lambda: workflow_engine.approve_definition(definition_id, user))
+        return {"definition": definition}
+
+    @app.post("/api/workflows/{definition_id}/promote")
+    def promote_workflow(
+        definition_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _visible_definition_or_404(definition_id, user)
+        definition = _workflow_call(lambda: workflow_engine.promote_definition(definition_id, user))
+        return {"definition": definition}
+
+    @app.post("/api/workflows/{definition_id}/reject")
+    def reject_workflow(
+        definition_id: str, user: dict[str, Any] = User
+    ) -> dict[str, Any]:
+        _require_workflow_enabled()
+        _visible_definition_or_404(definition_id, user)
+        definition = _workflow_call(lambda: workflow_engine.reject_definition(definition_id, user))
+        return {"definition": definition}
 
     # --------------------------------------------------------------- static
 

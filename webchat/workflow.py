@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -1226,7 +1227,7 @@ def _handle_bot_step(ctx: NodeContext) -> NodeResult:
         user=bot_user,
         conversation={"id": f"workflow:{ctx.instance['id']}", "kb_id": ""},
         history=[],
-        kb=engine.kb,
+        kb=engine._resolve_bot_kb(bot),
         persona=str(bot.get("persona") or ""),
         bot_id=str(bot.get("id") or ""),
     )
@@ -1291,6 +1292,22 @@ def _instance_summary(instance: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _definition_summary(definition: dict[str, Any]) -> dict[str, Any]:
+    """列表视图：不带 dsl 正文（详情走 get_definition）。"""
+    return {
+        "id": definition.get("id") or "",
+        "name": definition.get("name") or "",
+        "description": definition.get("description") or "",
+        "scope": definition.get("scope") or "personal",
+        "scope_id": definition.get("scope_id") or "",
+        "owner_id": definition.get("owner_id") or "",
+        "version": int(definition.get("version") or 0),
+        "status": definition.get("status") or "",
+        "created_at": definition.get("created_at") or "",
+        "updated_at": definition.get("updated_at") or "",
+    }
+
+
 class WorkflowEngine:
     """阶段一引擎核心：DSL 解析 / 环检测 / 拓扑调度 / journal 前缀重放 / 挂起恢复。
 
@@ -1312,6 +1329,7 @@ class WorkflowEngine:
         tools: Any = None,
         sandbox: Any = None,
         chat: Any = None,
+        bot_kb_resolver: Callable[[dict[str, Any]], Any] | None = None,
         escalation_handler: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
         progress_poster: Callable[[dict[str, Any], str], None] | None = None,
     ) -> None:
@@ -1323,8 +1341,16 @@ class WorkflowEngine:
         self.tools = tools
         self.sandbox = sandbox
         self.chat = chat
+        # bot_step 的 KB 解析 seam（接线用）：主流程注入「按 bot 自身可见性解析 KB」
+        # 的回调（P1 权限不继承——不用实例发起人的 KB）；未注入时回退 engine.kb
+        # （测试形态）。
+        self.bot_kb_resolver = bot_kb_resolver
         self.escalation_handler = escalation_handler
         self.progress_poster = progress_poster
+        # 同实例运行互斥（进程内，P9）：并发触发/恢复串行化，锁内重读状态。
+        # 跨进程以 worker 队列串行消费 + journal 重放幂等兑顶。
+        self._locks_guard = threading.Lock()
+        self._instance_locks: dict[str, threading.Lock] = {}
         self.cfg = self._resolve_config()
         if host is None:
             from .runtime.plugins import PluginHost
@@ -1521,9 +1547,50 @@ class WorkflowEngine:
             item = dict(row)
             item["dsl"] = load_json(item.pop("dsl_json"), {})
             item["eval_scenarios"] = load_json(item.pop("eval_scenarios"), [])
+            item["tool_whitelist"] = load_json(item.pop("tool_whitelist_json", "[]"), [])
             return item
         finally:
             conn.close()
+
+    @staticmethod
+    def can_view_definition(user: dict[str, Any], definition: dict[str, Any]) -> bool:
+        """定义可见性（与 bots.list_for 同一套 scope 分级）：
+
+        admin 全量；作者任意状态可见；department/org 仅 approved/promoted 后
+        对同部门/全员可见；draft 只有作者（spec §4.2：draft 绑定创建者）。
+        """
+        role = str(user.get("role") or "member")
+        if role == "admin":
+            return True
+        if str(user.get("id") or "") == str(definition.get("owner_id") or ""):
+            return True
+        scope = str(definition.get("scope") or "personal")
+        status = str(definition.get("status") or "")
+        if status not in {"approved", "promoted"}:
+            return False
+        if scope == "department":
+            return str(definition.get("scope_id") or "") == str(user.get("department") or "")
+        if scope == "org":
+            return True
+        return False
+
+    def visible_definitions(self, user: dict[str, Any]) -> list[dict[str, Any]]:
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workflow_definitions ORDER BY created_at DESC, id"
+            ).fetchall()
+        finally:
+            conn.close()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["dsl"] = load_json(item.pop("dsl_json"), {})
+            item["eval_scenarios"] = load_json(item.pop("eval_scenarios"), [])
+            item["tool_whitelist"] = load_json(item.pop("tool_whitelist_json", "[]"), [])
+            if self.can_view_definition(user, item):
+                items.append(_definition_summary(item))
+        return items
 
     def _can_approve_definition(self, definition: dict[str, Any], actor: dict[str, Any]) -> bool:
         role = str(actor.get("role") or "member")
@@ -1664,7 +1731,38 @@ class WorkflowEngine:
         inputs: dict[str, Any] | None = None,
         idempotency_key: str = "",
     ) -> dict[str, Any]:
-        """创建并运行实例。业务幂等键命中时返回既有实例（P9：重复提交不重放副作用）。"""
+        """创建并同步运行实例（接线前的引擎内入口，保留给测试/内联模式）。
+
+        业务幂等键命中时返回既有实例摘要（P9：重复提交不重放副作用），不重入执行。
+        生产路径走 ``create_instance`` + 队列（见 main.py / worker.py 接线）。
+        """
+        self._ensure_enabled()
+        summary = self.create_instance(
+            definition_id,
+            user=user,
+            conversation_id=conversation_id,
+            inputs=inputs,
+            idempotency_key=idempotency_key,
+        )
+        if summary.get("status") != "running":
+            return summary  # 幂等命中既有实例：不重入执行循环（P9）。
+        return self._serialized_run(str(summary["instance_id"]))
+
+    def create_instance(
+        self,
+        definition_id: str,
+        *,
+        user: dict[str, Any],
+        conversation_id: str = "",
+        inputs: dict[str, Any] | None = None,
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        """只创建实例（status=running），不执行任何节点——接线拆分的一半。
+
+        API 创建后把 ``workflow_run`` 任务入队，由 worker 消费执行（P9：执行
+        不占 API 线程；任务重投递安全，``run`` 对终态实例幂等）。无队列部署
+        （单机 dark launch）由 API 侧内联 ``run`` 兑现端到端。
+        """
         self._ensure_enabled()
         definition = self.get_definition(definition_id)
         if definition is None:
@@ -1738,7 +1836,7 @@ class WorkflowEngine:
         instance["created_by_user"] = creator or {}
         instance["initial_inputs"] = _jsonable(inputs or {})
         instance["definition_scope"] = str(definition.get("scope") or "")
-        return self._run_loop(instance)
+        return _instance_summary(instance)
 
     def get_instance(self, instance_id: str) -> dict[str, Any] | None:
         conn = self._conn()
@@ -1758,6 +1856,10 @@ class WorkflowEngine:
             return instance
         finally:
             conn.close()
+
+    def instance_summary(self, instance: dict[str, Any]) -> dict[str, Any]:
+        """公共摘要视图（API 用）：状态 / 挂起原因 / 节点进度 / 用量。"""
+        return _instance_summary(instance)
 
     def cancel_instance(self, instance_id: str, actor: dict[str, Any], reason: str = "") -> dict[str, Any]:
         self._ensure_enabled()
@@ -1938,8 +2040,39 @@ class WorkflowEngine:
 
     # ----------------------------------------------------------- run loop
 
+    def _instance_lock(self, instance_id: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._instance_locks.get(instance_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._instance_locks[instance_id] = lock
+            return lock
+
+    def _serialized_run(self, instance_id: str) -> dict[str, Any]:
+        """同实例并发触发/恢复串行化（P9，进程内）：锁内重读状态再入循环。
+
+        只允许 running 实例入循环；挂起实例做超时升级检查后返回（恢复必须
+        走 record_resume/resume 注入外部事件，防止并发触发把挂起实例重跑成
+        双份 node_started）。跨进程互斥由 worker 队列串行消费 + journal 幂等
+        兑顶（不可逆节点另有写前标记，见 _try_replay）。
+        """
+        with self._instance_lock(instance_id):
+            instance = self.get_instance(instance_id)
+            if instance is None:
+                raise WorkflowError("工作流实例不存在")
+            if instance["status"] in {"completed", "failed", "cancelled"}:
+                return _instance_summary(instance)
+            if instance["status"] == "suspended":
+                self._maybe_escalate_suspend_timeout(instance)
+                return _instance_summary(self.get_instance(instance_id) or instance)
+            return self._run_loop(instance)
+
     def run(self, instance_id: str) -> dict[str, Any]:
-        """入口（幂等）：完成/失败/取消的实例直接返回；挂起实例只做超时升级检查。"""
+        """入口（幂等）：完成/失败/取消的实例直接返回；挂起实例只做超时升级检查。
+
+        同实例并发调用串行化（进程内锁）：第二个调用等第一个落地后重读状态，
+        看到的要么是终态（直接返回）要么是挂起（只做升级检查）——不会双跑。
+        """
         self._ensure_enabled()
         instance = self.get_instance(instance_id)
         if instance is None:
@@ -1949,10 +2082,16 @@ class WorkflowEngine:
         if instance["status"] == "suspended":
             self._maybe_escalate_suspend_timeout(instance)
             return _instance_summary(self.get_instance(instance_id) or instance)
-        return self._run_loop(instance)
+        return self._serialized_run(instance_id)
 
-    def resume(self, instance_id: str, event_payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """注入外部事件（审批/补槽位/预算追加/重试/取消）后重入执行循环。"""
+    def record_resume(
+        self, instance_id: str, event_payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """只落库恢复事件（不执行）：接线拆分的另一半。
+
+        API 校验并写事件后把 ``workflow_run`` 入队，worker 再 ``run`` ——
+        事件先于状态翻转落库（P5/P9），入队失败时事件已在真相层，重试安全。
+        """
         self._ensure_enabled()
         instance = self.get_instance(instance_id)
         if instance is None:
@@ -2001,12 +2140,18 @@ class WorkflowEngine:
                 )
         finally:
             conn.close()
+        return _instance_summary(self.get_instance(instance_id) or instance)
+
+    def resume(self, instance_id: str, event_payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """注入外部事件（审批/补槽位/预算追加/重试/取消）后重入执行循环（内联模式）。"""
+        self._ensure_enabled()
+        summary = self.record_resume(instance_id, event_payload)
         instance = self.get_instance(instance_id)
         if instance is None:  # pragma: no cover
             raise WorkflowError("实例在恢复后消失")
         if instance["status"] in {"completed", "failed", "cancelled"}:
-            return _instance_summary(instance)
-        return self._run_loop(instance)
+            return summary
+        return self._serialized_run(instance_id)
 
     def _resume_approval(
         self, conn: Any, instance: dict[str, Any], payload: dict[str, Any], actor: dict[str, Any]
@@ -2557,3 +2702,146 @@ class WorkflowEngine:
             self.progress_poster(instance, message)
         except Exception as exc:  # noqa: BLE001 - 回帖失败不阻断引擎
             LOG.warning("workflow progress poster failed: %s", exc)
+
+    def _resolve_bot_kb(self, bot: dict[str, Any]) -> Any:
+        """bot_step 的 KB 解析（P1 权限不继承）：接线注入的 resolver 按 bot
+        自身可见性解析；未注入（测试形态）回退 engine.kb。"""
+        if self.bot_kb_resolver is not None:
+            try:
+                return self.bot_kb_resolver(bot)
+            except Exception as exc:  # noqa: BLE001 - 解析失败软失败（P4）
+                LOG.warning("workflow bot kb resolver failed: %s", exc)
+                return None
+        return self.kb
+
+
+# --------------------------------------------------------------------------
+# 接线工厂（main.py / worker.py 共用；阶段一任务：把引擎接进产品主流程）
+# --------------------------------------------------------------------------
+
+
+def make_conversation_progress_poster(settings: Any) -> Callable[[dict[str, Any], str], None]:
+    """进度回帖到实例的目标会话（selfiter_worker._post_conversation_message 同形）。
+
+    Best-effort：会话不存在 / 写入失败只记日志，绝不阻断执行循环（P4）。
+    """
+
+    def _poster(instance: dict[str, Any], message: str) -> None:
+        conversation_id = str(instance.get("conversation_id") or "")
+        user_id = str(instance.get("created_by") or "")
+        if not conversation_id or not user_id:
+            return
+        try:
+            from . import repository as repo  # 延迟导入：保持引擎 import 轻量
+
+            conn = connect(settings.db_path)
+            try:
+                if repo.get_conversation(
+                    conn, conversation_id=conversation_id, user_id=user_id
+                ) is None:
+                    return
+                repo.add_message(
+                    conn,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    role="assistant",
+                    content=f"⚙️ 工作流 {instance.get('id', '')}：{message}",
+                    meta={
+                        "answer_mode": "workflow_progress",
+                        "workflow_instance_id": str(instance.get("id") or ""),
+                        "workflow_status": str(instance.get("status") or ""),
+                    },
+                )
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - 回帖失败不阻断引擎
+            LOG.warning("workflow progress message failed: %s", exc)
+
+    return _poster
+
+
+def _make_escalation_notifier(
+    poster: Callable[[dict[str, Any], str], None]
+) -> Callable[[dict[str, Any], dict[str, Any]], None]:
+    """挂起超时升级通知（死锁兜底）：给发起人回帖，绝不抛出。"""
+
+    def _notify(instance: dict[str, Any], event: dict[str, Any]) -> None:
+        try:
+            reason = str((event or {}).get("suspend_reason") or "")
+            age = (event or {}).get("age_hours")
+            poster(
+                instance,
+                f"挂起已超过升级阈值（{reason or '未知原因'}，约 {age} 小时），已通知相关人介入；"
+                "实例保持挂起，等待审批或补槽位事件恢复。",
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("workflow escalation notify failed: %s", exc)
+
+    return _notify
+
+
+def _chat_from_kb_service(service: Any) -> Any:
+    """从 KB 服务取 LLM chat provider（main.py summary_chat 同形）；无则 None。"""
+    try:
+        provider = getattr(service, "provider", None)
+        return getattr(provider, "chat", None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def wire_workflow_engine(
+    settings: Any,
+    *,
+    kb_cfg_service: Any = None,
+    kb_registry: Any = None,
+    kernel: Any = None,
+    bots: Any = None,
+    tools: Any = None,
+    sandbox: Any = None,
+) -> WorkflowEngine:
+    """把引擎接进主流程的统一工厂（web 进程与 worker 进程同参同行为）。
+
+    - ``kb_cfg_service``：提供 ``.cfg`` 的 KB 服务（workflow 配置段来源）；
+    - ``kb_registry``：KnowledgeRegistry，用于 bot_step 按 **bot 自身可见性**
+      解析 KB（P1 权限不继承：发起人的 KB 不传导给 bot）；
+    - 进度回帖 / 挂起超时升级通知统一接到实例的目标会话（best-effort）。
+
+    引擎门禁（workflow_engine_enabled 默认 false）在引擎内兜底：未启用时
+    所有入口抛 WorkflowDisabledError，主流程行为零变化（P3 dark launch）。
+    """
+    poster = make_conversation_progress_poster(settings)
+    return WorkflowEngine(
+        settings.db_path,
+        settings=settings,
+        kb=kb_cfg_service,
+        kernel=kernel,
+        bots=bots,
+        tools=tools,
+        sandbox=sandbox,
+        chat=_chat_from_kb_service(kb_cfg_service),
+        bot_kb_resolver=_make_bot_kb_resolver(kb_registry),
+        progress_poster=poster,
+        escalation_handler=_make_escalation_notifier(poster),
+    )
+
+
+def _make_bot_kb_resolver(kb_registry: Any) -> Callable[[dict[str, Any]], Any] | None:
+    if kb_registry is None:
+        return None
+    for_user = getattr(kb_registry, "for_user", None)
+    if not callable(for_user):
+        return None
+
+    def _resolve(bot: dict[str, Any]) -> Any:
+        scope = str(bot.get("scope") or "personal")
+        scope_id = str(bot.get("scope_id") or "")
+        bot_user = {
+            "id": f"bot:{bot.get('id')}",
+            "username": f"bot-{bot.get('name') or bot.get('id')}",
+            "role": "member",
+            "department": scope_id if scope == "department" else "",
+        }
+        allowed = for_user(bot_user)
+        return allowed[0] if allowed else None
+
+    return _resolve

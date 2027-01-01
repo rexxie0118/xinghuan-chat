@@ -41,6 +41,7 @@ from .runtime import AgentKernel
 from .sandbox import build_sandbox_runner
 from .tools import build_tool_registry
 from .user_memory import UserMemoryService
+from .workflow import WorkflowError, wire_workflow_engine
 
 LOG = logging.getLogger("webchat.worker")
 _stop = False
@@ -67,6 +68,26 @@ class Worker:
             settings.bot_scripts_dir or settings.data_dir / "bot_scripts",
             AppSettingsStore(settings.db_path),
         )
+        # Workflow engine（阶段一接线）：与 web 进程同参同行为；门禁在引擎内兜底
+        # （workflow_engine_enabled 默认 false，未启用时 workflow_run 任务直接
+        # 失败不重试，主 agent 路径零变化）。
+        self.workflow_engine = wire_workflow_engine(
+            settings,
+            kb_cfg_service=self._primary_kb_service(),
+            kb_registry=self.registry,
+            kernel=self.kernel,
+            bots=self.bots,
+            tools=tools,
+            sandbox=sandbox,
+        )
+
+    def _primary_kb_service(self):
+        """第一个 KB 服务（提供 .cfg 配置段）；无 KB 时返回 None（软失败）。"""
+        try:
+            infos = self.registry.infos
+            return self.registry.get(infos[0].id) if infos else None
+        except Exception:  # noqa: BLE001 - workflow 配置缺失不阻断 worker 启动
+            return None
 
     def _kb_for(self, user: dict, conversation: dict):
         allowed = self.registry.for_user(user)
@@ -76,6 +97,11 @@ class Worker:
         return None
 
     def process(self, job) -> None:
+        if job.kind == "workflow_run":
+            # 工作流执行不走 agent 路径：无会话/KB 前置检查（实例自带
+            # conversation_id 回帖；可见性已在 API 创建时校验过）。
+            self._process_workflow_run(job)
+            return
         db = connect(self.settings.db_path)
         try:
             user_row = repo.get_user(db, job.user_id)
@@ -253,6 +279,36 @@ class Worker:
                 self.checkpoints.clear(job.id)
         finally:
             db.close()
+
+    def _process_workflow_run(self, job) -> None:
+        """消费 workflow_run 任务：引擎 run 幂等（重投递/续跑安全，P9）。"""
+        engine = self.workflow_engine
+        if not engine.enabled:
+            self.queue.fail(
+                job, "工作流引擎未启用（workflow_engine_enabled 默认关闭，dark launch）",
+                retryable=False,
+            )
+            return
+        instance_id = str((job.payload or {}).get("instance_id") or "")
+        if not instance_id:
+            self.queue.fail(job, "workflow_run 任务缺少 instance_id", retryable=False)
+            return
+        try:
+            summary = engine.run(instance_id)
+        except WorkflowError as exc:
+            # 引擎层校验/生命周期错误（实例不存在等）不可重试。
+            self.queue.fail(job, f"工作流任务永久失败：{exc}", retryable=False)
+            return
+        self.queue.complete(
+            job,
+            {
+                "instance_id": instance_id,
+                "status": summary.get("status") or "",
+                "suspend_reason": summary.get("suspend_reason") or "",
+                "done_nodes": summary.get("done_nodes"),
+                "total_nodes": summary.get("total_nodes"),
+            },
+        )
 
     def _write_assistant_message(self, db, job, result) -> dict:
         # Deterministic id derived from the job id makes the write idempotent:
