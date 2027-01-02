@@ -1,0 +1,3 @@
+# pip-audit 基线（Item 40，2027-01-02 生成，pip-audit 2.10.1，-r requirements.txt -r requirements-infra.txt 全传递闭包）
+# 格式: <count>\t<package>\t<advisory_id>  —— 门禁只拦「新增 (package, advisory) 组合」，存量只减不增
+# 生成时点审计结果：65 个依赖（含传递闭包）零已知 CVE，故本文件无数据行；出现任何 CVE 行即新增，门禁判失败

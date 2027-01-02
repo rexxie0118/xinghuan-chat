@@ -60,6 +60,16 @@ night-runner.sh 门禁只拦「新增违规」，存量留给后续清理小件�
 - 配置注记：bandit 不会自动读 pyproject，门禁显式传 `-c pyproject.toml`；
   `exclude_dirs=["tests","tests_slow"]` 生效后 B101 127→58、B108 41→4
 
+## ③ pip-audit 基线（runtime 依赖全传递闭包）
+
+- 审计范围：`requirements.txt` + `requirements-infra.txt`（解析后 **65 个依赖，含传递闭包**）；
+  dev 工具（ruff/bandit/pip-audit 自身）按设计不纳入（不部署到生产）
+- 结果（2027-01-02）：**零已知 CVE** → 基线文件无数据行；任何 CVE 出现即新增，门禁判失败
+- 口径注记：未用 `--no-deps`——传递依赖同样是攻击面，与生产真实解析面一致；
+  `>=` 范围版本意味着上游发新版可能引入新 CVE → 门禁失败属真实信号，按「升级另行立项」处理，
+  **不做自动升版**（owner 拍板：升级另行立项）
+- 单次审计需联网解析 PyPI，实测约 86s
+
 ## 门禁口径
 
 - night-runner.sh `static_scan_ruff()`（后续 bandit/pip-audit 同段接入）：
