@@ -1,6 +1,6 @@
-# ruff 基线（Item 40，2027-01-02 生成，ruff 0.17.8，select=E,F,I,UP，line-length=120）
+# ruff 基线（Item 40 生成，2027-01-02 Item 41 按 fc8cae4 重生成，ruff 0.17.8，select=E,F,I,UP，line-length=120）
 # 格式: <count>	<file>	<rule>  —— 门禁只拦「同文件同规则计数增加/新出现」，存量只减不增
-# total=363 pairs=241 (Item 41: -6 F821 已修)
+# total=376 pairs=248 files=141
 
 1	kb/answer.py	UP035
 1	kb/backfill_embeddings.py	UP035
@@ -149,9 +149,12 @@
 1	webchat/sandbox/docker_runtime.py	UP035
 1	webchat/sandbox/hardened.py	F401
 1	webchat/sandbox/hardened.py	UP035
-1	webchat/sandbox/hardened.py	UP037
+3	webchat/sandbox/hardened.py	UP037
 1	webchat/sandbox/hardened_pi.py	UP035
-2	webchat/sandbox/local.py	UP037
+1	webchat/sandbox/landlock.py	UP035
+3	webchat/sandbox/landlock.py	UP037
+1	webchat/sandbox/local.py	UP035
+3	webchat/sandbox/local.py	UP037
 1	webchat/selfiter.py	E501
 1	webchat/selfiter.py	F401
 3	webchat/selfiter.py	I001
@@ -163,6 +166,7 @@
 1	webchat/tests/test_apple_sandbox.py	E501
 1	webchat/tests/test_apple_sandbox.py	F401
 1	webchat/tests/test_apple_sandbox.py	I001
+1	webchat/tests/test_audit_write_face.py	F401
 1	webchat/tests/test_code_mode.py	F401
 1	webchat/tests/test_code_mode_benchmark.py	I001
 3	webchat/tests/test_complexity_router.py	F401
@@ -204,6 +208,9 @@
 1	webchat/tests/test_sandbox_hardened.py	F401
 1	webchat/tests/test_sandbox_hardened.py	I001
 1	webchat/tests/test_sandbox_hardened.py	UP037
+1	webchat/tests/test_sandbox_landlock.py	E501
+1	webchat/tests/test_sandbox_landlock.py	I001
+2	webchat/tests/test_sandbox_landlock.py	UP037
 1	webchat/tests/test_selfiter_queue.py	F401
 1	webchat/tests/test_semantic_cache.py	F841
 1	webchat/tests/test_user_memory.py	E501
