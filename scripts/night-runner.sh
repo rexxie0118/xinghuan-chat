@@ -137,6 +137,41 @@ static_scan_ruff() {
   rm -f "$cur"
 }
 
+static_scan_bandit() {
+  log "──── 静态扫描门禁 2/3：bandit（基线 diff，新增即失败）────"
+  if [ ! -x "$REPO/.venv/bin/bandit" ]; then
+    log "✗ bandit 不可用，门禁判失败"; SCAN_FAIL=$((SCAN_FAIL+1)); return 1
+  fi
+  local baseline="$REPO/scripts/quality-baselines/bandit-baseline.txt"
+  local cur="/tmp/xh-bandit-current.$$"
+  (cd "$REPO" && "$REPO/.venv/bin/bandit" -c pyproject.toml -r webchat kb scripts -f json -q -o "$cur") >/dev/null 2>&1 || true
+  if [ ! -s "$cur" ]; then
+    log "✗ bandit 未产出结果（工具失败？），门禁判失败"; rm -f "$cur"; SCAN_FAIL=$((SCAN_FAIL+1)); return 1
+  fi
+  "$REPO/.venv/bin/python" - "$cur" <<'PY' > "$cur.counts"
+import json, sys, collections
+res = json.load(open(sys.argv[1]))["results"]
+c = collections.Counter((r["filename"], r["test_id"]) for r in res)
+for (f, t), n in sorted(c.items()):
+    print(f"{n}\t{f}\t{t}")
+PY
+  if awk '
+    NR==FNR { if ($0 !~ /^#/) { split($0, f, "\t"); base[f[2] " " f[3]] = f[1] + 0; next } }
+    { split($0, f, "\t"); if (length(f) >= 3) cur[f[2] " " f[3]] = f[1] + 0 }
+    END {
+      bad = 0
+      for (k in cur) { b = (k in base) ? base[k] : 0
+        if (cur[k] > b) { printf "  NEW %s: %d (基线 %d)\n", k, cur[k], b; bad++ } }
+      exit bad
+    }' "$baseline" "$cur.counts"; then
+    log "✓ bandit 无新增违规"
+  else
+    log "✗ bandit 门禁失败：新增违规（存量勿动，新增请修复）"
+    SCAN_FAIL=$((SCAN_FAIL+1))
+  fi
+  rm -f "$cur" "$cur.counts"
+}
+
 # ---------- 写本轮任务的切片说明书 ----------
 mkdir -p /tmp/night-specs
 cat > /tmp/night-specs/curator-s2.md <<'MSG'
@@ -190,10 +225,11 @@ if [ "${NIGHT_RUNNER_LIB_ONLY:-0}" = "1" ]; then
 fi
 log "════════ 星环夜间迭代启动 ════════"
 full_suite
-ensure_scan_tools ruff
+ensure_scan_tools ruff bandit
 static_scan_ruff
-[ "$SCAN_FAIL" -gt 0 ] && log "✗ 静态扫描门禁失败 $SCAN_FAIL 项（1/3 本轮接入，新增违规需人工处理）" \
-                        || log "✓ 静态扫描门禁全绿（1/3 已接入）"
+static_scan_bandit
+[ "$SCAN_FAIL" -gt 0 ] && log "✗ 静态扫描门禁失败 $SCAN_FAIL 项（2/3 本轮接入，新增违规需人工处理）" \
+                        || log "✓ 静态扫描门禁全绿（2/3 已接入）"
 run_task "curator-sweep"      "Curator 生命周期 sweep（第二刀）"   /tmp/night-specs/curator-s2.md
 run_task "procedural-load"    "程序性记忆：pi 加载技能（第二刀）"  /tmp/night-specs/procedural-s2.md
 run_task "idle-recycle"       "容器级 idle 回收（运维）"           /tmp/night-specs/idle-recycle.md

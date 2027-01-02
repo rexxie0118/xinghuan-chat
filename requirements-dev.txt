@@ -2,3 +2,4 @@
 # night-runner.sh 门禁缺失时自动 `pip install -r requirements-dev.txt`。
 
 ruff==0.17.8
+bandit==1.9.4

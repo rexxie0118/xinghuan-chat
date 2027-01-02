@@ -28,6 +28,14 @@ extend-exclude = ["venv", ".venv", "backups", "data", "webchat/data", "build", "
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 
+[tool.bandit]
+# Item 40 之二。测试目录排除（断言/固定值误报为主）；探针脚本 scripts/*.py
+# 实扫零命中，无需额外路径排除（2027-01-02 实测）。生产代码存量违规不修，
+# 由 scripts/quality-baselines/bandit-baseline.txt 锁定，门禁只拦新增。
+# 注意：bandit 不会自动读 pyproject，必须显式 -c pyproject.toml。
+exclude_dirs = ["tests", "tests_slow"]
+skips = []
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

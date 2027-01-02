@@ -49,6 +49,17 @@ night-runner.sh 门禁只拦「新增违规」，存量留给后续清理小件�
   - `kb/cli.py`：10；`webchat/pi_agent.py`：9；`kb/retrieval.py`：8；`webchat/main.py`：8；`webchat/agent.py`：7；`kb/extraction.py`：6；`webchat/runtime/plugins.py`：6；`scripts/benchmark_retrieval_latency.py`：5；`webchat/context_tree.py`：5
 - 行长依据：全仓 Python 约 6.7 万行（bandit loc 口径），>120 行仅约 158 行（0.3%）→ line-length=120 兼容现状，尾部进基线。
 
+## ② bandit 基线（-c pyproject.toml；排除 tests/tests_slow）
+
+- 总量：**229 条 / 56 个文件**（LOW 151 / MEDIUM 75 / HIGH 3；测试目录已全排除，探针脚本实扫零命中无需排除）
+- 按严重度分布：HIGH 3（全部 B324 非加密摘要误用面：`kb/util.py:45` sha1 / `context_tree.py:585` / `conversation_compact.py:66`，
+  均为完整性搮要非密码学用途）；MEDIUM 75（B608 SQL 拼接 ×68、B108 /tmp 固定路径 ×4、B310 urllib 审计 ×3）；
+  LOW 151（B101 assert ×58、B110 try-except-pass ×43 等）
+- 按文件分布（Top 6）：`webchat/memory_evals.py` 45、`webchat/user_memory.py` 15、`webchat/evals.py` 13、
+  `webchat/tools.py` 13、`webchat/selfiter.py` 9、`webchat/pi_agent.py` 8
+- 配置注记：bandit 不会自动读 pyproject，门禁显式传 `-c pyproject.toml`；
+  `exclude_dirs=["tests","tests_slow"]` 生效后 B101 127→58、B108 41→4
+
 ## 门禁口径
 
 - night-runner.sh `static_scan_ruff()`（后续 bandit/pip-audit 同段接入）：
