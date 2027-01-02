@@ -6,6 +6,7 @@ warning-only handling.
 """
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import shutil
@@ -33,7 +34,15 @@ FIXTURE_PATH = (
     / "evals/workflows/fixtures/expense-3hop.workflow.json"
 )
 
-J1_VALID = {"mode": "agent", "engine": "local", "answer_mode": "kb", "confidence": 0.9}
+J1_VALID = {
+    "mode": "agent",
+    "engine": "local",
+    "answer_mode": "kb",
+    "confidence": 0.9,
+    "request_id": "req_1",
+    "auto_skill": True,
+    "skill_match": {"id": "s1", "name": "报销", "score": 0.9, "source": "x", "method": "name", "department": "财务部"},
+}
 J2_VALID = {
     "schema_ver": 1,
     "op": "delete",
@@ -108,6 +117,38 @@ class SchemaSampleTest(unittest.TestCase):
             validate_contract("bot_state", {"": "empty key"})
         with self.assertRaises(ContractValidationError):
             validate_contract("bot_state", {f"k{i}": i for i in range(33)})
+
+    def test_j1_allowlist_covers_production_meta_keys(self):
+        """Guard: every statically visible producer key must be in the schema."""
+        root = Path(__file__).resolve().parents[1]
+        allowed = set(load_schema("message_meta")["properties"])
+        keys: set[str] = set()
+        for path in root.glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+                    target = node.value
+                    is_meta = (
+                        (isinstance(target, ast.Attribute) and target.attr == "meta")
+                        or (isinstance(target, ast.Name) and target.id == "meta")
+                    )
+                    key = node.slice
+                    if is_meta and isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        keys.add(key.value)
+                if isinstance(node, ast.Call):
+                    name = node.func.id if isinstance(node.func, ast.Name) else (
+                        node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                    )
+                    if name not in {"add_message", "AgentResult"}:
+                        continue
+                    for kw in node.keywords:
+                        if kw.arg == "meta" and isinstance(kw.value, ast.Dict):
+                            for k in kw.value.keys:
+                                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                                    keys.add(k.value)
+        self.assertTrue(keys, "no producer keys discovered")
+        missing = keys - allowed
+        self.assertEqual(missing, set(), f"unregistered J1 meta keys: {sorted(missing)}")
 
     def test_eval_scenarios_fixture_valid_and_wrong_terminal_rejected(self):
         fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))

@@ -17,6 +17,8 @@
     "agent_name": {"type": "string"},
     "agent_service": {"type": "string"},
     "api_calls": {"type": ["array", "integer", "object"]},
+    "complexity": {"type": "object"},
+    "tier_route": {"type": "object"},
     "bot_id": {"type": ["string", "null"]},
     "cache": {"type": ["boolean", "object", "string"]},
     "cache_hit": {"type": "boolean"},
@@ -42,7 +44,26 @@
     "pipeline": {"type": "object"},
     "quota": {"type": ["object", "string"]},
     "queued": {"type": "boolean"},
+    "request_id": {"type": "string"},
     "requires_model": {"type": "boolean"},
+    "skill_match": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "score": {"type": "number"},
+            "source": {"type": "string"},
+            "method": {"type": "string"},
+            "department": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "auto_skill": {"type": "boolean"},
     "retrieval": {"type": ["object", "string"]},
     "selfiter_job": {"type": ["object", "string"]},
     "session_file": {"type": "string"},
