@@ -274,13 +274,18 @@ class WorkflowEvalScopeIsolationApiTest(unittest.TestCase):
                         json={"type": "approval", "node_id": "gate", "decision": "approved"},
                     )
                     self.assertEqual(decided.status_code, 200, decided.text)
-                    events = client.get(
-                        f"/api/workflows/instances/{instance_id}/events"
-                    ).json()["events"]
+                    events = engine.list_events(instance_id)
                     self.assertIn("approval_decided", [e["event_type"] for e in events])
-                    # 卡点决断后非发起人审批人可见面收回
+                    # 卡点决断后非发起人审批人可见面收回（待办空、详情/事件 404）
                     self.assertEqual(
                         client.get("/api/workflows/approvals").json()["approvals"], []
+                    )
+                    self.assertEqual(
+                        client.get(f"/api/workflows/instances/{instance_id}").status_code, 404
+                    )
+                    self.assertEqual(
+                        client.get(f"/api/workflows/instances/{instance_id}/events").status_code,
+                        404,
                     )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
