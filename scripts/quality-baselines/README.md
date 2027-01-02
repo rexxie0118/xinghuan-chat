@@ -1,0 +1,62 @@
+# 静态扫描三件套基线（Item 40，2027-01-02）
+
+owner 拍板：ruff + bandit + pip-audit 三件接入（mypy 不在本批；DAST 明确不做）。
+**原则：存量违规不修**（在飞并行分支多，避免冲突），由本目录基线文件锁定；
+night-runner.sh 门禁只拦「新增违规」，存量留给后续清理小件另行立项。
+
+## 基线文件与门禁算法
+
+| 文件 | 工具 | 基线键 | 生成命令（在仓库根执行） |
+|---|---|---|---|
+| `ruff-baseline.txt` | ruff 0.17.8 | `<count>\t<file>\t<rule>` | `.venv/bin/ruff check --output-format=concise .` |
+| `bandit-baseline.txt` | bandit 1.9.4 | `<count>\t<file>\t<test_id>` | `.venv/bin/bandit -c pyproject.toml -r webchat kb scripts -f json -q` |
+| `pip-audit-baseline.txt` | pip-audit 2.10.1 | `<count>\t<package>\t<advisory_id>` | `.venv/bin/pip-audit -r requirements.txt -r requirements-infra.txt -f json` |
+
+门禁比较（三者一致）：当前键计数 **>** 基线键计数，或出现基线没有的新键 → **判失败**；
+计数减少（存量被顺手修掉）→ 放行。工具版本钉死在 `requirements-dev.txt`（升级工具后需重新生成基线并经 owner/评审确认）。
+
+## ① ruff 基线（select = E,F,I,UP；line-length=120）
+
+- 总量：**369 条违规 / 139 个文件**（工具版本 ruff 0.17.8；target py310；排除 venv/backups/data 目录）
+- 按规则分布：
+
+| 规则 | 数量 | 说明 |
+|---|---|---|
+| I001 | 63 | import 未排序（isort） |
+| E501 | 61 | 行超 120（按仓库现状选定：>120 行约 147 行 / 6.7 万行） |
+| F401 | 59 | 未使用 import |
+| UP035 | 53 | 废弃 import（typing.List 等，py3.10+ 有替代） |
+| UP037 | 28 | 注解内多余引号 |
+| UP031 | 26 | printf 式 % 格式化 → f-string |
+| E702 | 16 | 一行多语句分号 |
+| UP009 | 13 | UTF-8 编码声明（py3 已默认） |
+| E701 | 13 | 一行多语句冒号 |
+| F841 | 8 | 赋值未使用变量 |
+| F405 | 8 | `import *` 带来的未定义名 |
+| **F821** | **7** | **未定义名（潜在真 bug，见下）** |
+| E402 | 5 | import 不在文件头 |
+| 其余（UP012/F811/UP033/E401/F403/F541/F722） | 10 | 见基线文件 |
+
+- **F821 重点（潜在运行时炸点，清理小件优先，本批不修）**：
+  - `webchat/main.py:453` — `workspace_service` 未定义
+  - `webchat/main.py:2874/2881` — `exc` 未定义
+  - `webchat/pi_agent.py:933` — `LOG` 未定义
+  - `webchat/user_memory.py:349` — `ContractValidationError` 未定义
+  - `kb/providers/openai_compat.py:169` — `Callable` 未定义
+  - （另 `webchat/tests/test_workflow_wiring.py:73` ROOT 未定义、素材中心生成脚本 `mapdata5`）
+- 按文件分布（Top 10，全量见基线文件）：
+  - `webchat/knowledge-personal/personal/素材中心/.../生成脚本_genmap5.py`：69（素材生成脚本，多为 E501/行内风格）
+  - `kb/cli.py`：10；`webchat/pi_agent.py`：9；`kb/retrieval.py`：8；`webchat/main.py`：8；`webchat/agent.py`：7；`kb/extraction.py`：6；`webchat/runtime/plugins.py`：6；`scripts/benchmark_retrieval_latency.py`：5；`webchat/context_tree.py`：5
+- 行长依据：全仓 Python 约 6.7 万行（bandit loc 口径），>120 行仅约 158 行（0.3%）→ line-length=120 兼容现状，尾部进基线。
+
+## 门禁口径
+
+- night-runner.sh `static_scan_ruff()`（后续 bandit/pip-audit 同段接入）：
+  跑结果 vs 基线 diff，**新增违规 → ✗ 记日志**；口径与 full_suite 相同（不阻塞队列，早晨人工处理）。
+- 何时允许更新基线：① 新增违规确属无法避免（评审说明）经批准后按**新增后**总量重生成；
+  ② 工具升级 → 重跑全量并重生成，评审确认 diff 只含工具版本语义变化。
+
+## 生成环境
+
+- macOS / Python 3.13.3 / 工具版本见 requirements-dev.txt（钉死）
+- 生成脚本：见各工具小节命令；基线含 3 行注释头（`#` 开头，门禁跳过）

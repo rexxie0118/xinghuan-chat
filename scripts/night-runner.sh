@@ -91,6 +91,52 @@ full_suite() {
   if [ "$fails" = "0" ]; then log "✓ 夜间全量套件全绿（快 + slow）"; else log "✗ 夜间全量套件 $fails 个目录未过，详见了 LOG"; fi
 }
 
+# ---------- 静态扫描三件套门禁（Item 40：ruff + bandit + pip-audit）----------
+# 原则（owner 拍板 2027-01-02）：存量违规由 scripts/quality-baselines/ 基线锁定，
+# 门禁只拦「新增」（同文件同规则计数上升或新键出现）；不做全仓自动改写、不修存量。
+# 口径与 full_suite 相同：结果记日志、不阻塞任务队列；✗ 项需早晨人工处理。
+# 工具版本钉死在 requirements-dev.txt，缺失时自动装入 $REPO/.venv。
+# 基线格式：<count>\t<key1>\t<key2>；门禁比较式：cur[key] > base[key] 即失败。
+
+SCAN_FAIL=0
+
+ensure_scan_tools() {
+  local need=0 t
+  for t in "$@"; do
+    [ -x "$REPO/.venv/bin/$t" ] || need=1
+  done
+  if [ "$need" = "1" ]; then
+    log "  静态扫描工具缺失，安装 requirements-dev.txt ..."
+    "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements-dev.txt" >> "$LOG" 2>&1 \
+      || log "  ⚠ 扫描工具安装失败，静态门禁本轮不可用（人工核查）"
+  fi
+}
+
+static_scan_ruff() {
+  log "──── 静态扫描门禁 1/3：ruff（基线 diff，新增即失败）────"
+  if [ ! -x "$REPO/.venv/bin/ruff" ]; then
+    log "✗ ruff 不可用，门禁判失败"; SCAN_FAIL=$((SCAN_FAIL+1)); return 1
+  fi
+  local baseline="$REPO/scripts/quality-baselines/ruff-baseline.txt"
+  local cur="/tmp/xh-ruff-current.$$"
+  (cd "$REPO" && "$REPO/.venv/bin/ruff" check --output-format=concise . >"$cur" 2>&1) || true
+  if awk '
+    NR==FNR { if ($0 !~ /^#/) { split($0, f, "\t"); base[f[2] " " f[3]] = f[1] + 0 } next }
+    { split($0, f, ":"); if (length(f) >= 4) { split(f[4], a, " "); cur[f[1] " " a[1]]++ } }
+    END {
+      bad = 0
+      for (k in cur) { b = (k in base) ? base[k] : 0
+        if (cur[k] > b) { printf "  NEW %s: %d (基线 %d)\n", k, cur[k], b; bad++ } }
+      exit bad
+    }' "$baseline" "$cur"; then
+    log "✓ ruff 无新增违规"
+  else
+    log "✗ ruff 门禁失败：新增违规（存量勿动，新增请修复）"
+    SCAN_FAIL=$((SCAN_FAIL+1))
+  fi
+  rm -f "$cur"
+}
+
 # ---------- 写本轮任务的切片说明书 ----------
 mkdir -p /tmp/night-specs
 cat > /tmp/night-specs/curator-s2.md <<'MSG'
@@ -137,8 +183,17 @@ cat > /tmp/night-specs/idle-recycle.md <<'MSG'
 MSG
 
 # ---------- 任务队列（顺序执行） ----------
+if [ "${NIGHT_RUNNER_LIB_ONLY:-0}" = "1" ]; then
+  # 仅加载函数定义（供门禁单点测试/干跑），不执行队列
+  log "（NIGHT_RUNNER_LIB_ONLY=1：函数已加载，跳过队列执行）"
+  return 0 2>/dev/null || exit 0
+fi
 log "════════ 星环夜间迭代启动 ════════"
 full_suite
+ensure_scan_tools ruff
+static_scan_ruff
+[ "$SCAN_FAIL" -gt 0 ] && log "✗ 静态扫描门禁失败 $SCAN_FAIL 项（1/3 本轮接入，新增违规需人工处理）" \
+                        || log "✓ 静态扫描门禁全绿（1/3 已接入）"
 run_task "curator-sweep"      "Curator 生命周期 sweep（第二刀）"   /tmp/night-specs/curator-s2.md
 run_task "procedural-load"    "程序性记忆：pi 加载技能（第二刀）"  /tmp/night-specs/procedural-s2.md
 run_task "idle-recycle"       "容器级 idle 回收（运维）"           /tmp/night-specs/idle-recycle.md

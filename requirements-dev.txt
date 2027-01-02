@@ -1,0 +1,4 @@
+# Item 40 静态扫描三件套：版本钉死，保证基线可复现。
+# night-runner.sh 门禁缺失时自动 `pip install -r requirements-dev.txt`。
+
+ruff==0.17.8
