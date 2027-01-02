@@ -129,6 +129,38 @@
 ⑤ retry 入 params 后该节点 input_hash 变化——同一定义内自洽，跨恢复复用按同一
 哈希命中（测试覆盖）。
 
+**节点级委托 handoff（Item 28，阶段三，已落地）**：节点可选类型
+`{"id": "delegate", "type": "handoff", "bot": "<bot id 或名称>"}`——控制标记节点：
+本节点完成即把**后续节点段**（有效图下游闭包：声明边 + condition 分支边）的
+**执行身份**移交给被委托 bot 接手。区别于 bot_step 的单步派发：bot_step 是一跳
+任务、控制权从未离开引擎；handoff 是段级移交，但控制权同样仍在引擎（P1 可信核）——
+bot 不能驱动引擎，移交的是 persona/记忆/KB/分账归属：
+
+- **dark launch 双门禁默认关**（沿阶段一模式）：`settings.workflow_handoff_enabled`
+  AND `kb.config workflow.handoff_enabled`；缺省 = 无 handoff 节点，既有 workflow
+  零行为变化（`_delegated_segment` 空集）。门禁守定义面（create/new_version）与
+  新建实例；运行中实例钉住版本不受翻转影响；
+- **一跳为限（定义级结构保证）**：一个定义最多一个 handoff 节点；被委托段不得含
+  `bot_step`（被委托 bot 不得再转发：防预算传染与责任链模糊，spec §5.2）；
+  handoff 不支持 `irreversible`（控制标记节点无副作用，写前哨兵/force 语义不适用）；
+- **归属与 bot_step 同源不串**：段内 `llm_step` 改走被委托 bot 的完整执行面
+  （`kernel.run`：`bot:` 前缀 user、persona 注入、按 bot 自身可见性解析 KB、
+  不写 bot 跨会话现场）；scope 优先取实例冻结快照（与 bot_step 同一规则，
+  恢复/重放不漂移）；P8 分账记到被委托 bot（`usage.by_bot`）；kernel 未配置时
+  fail-closed 拒绝静默降级（裸 chat 会丢 persona/记忆归属）；段内 llm_step 的
+  `system`/`max_tokens` 不生效（走 bot 完整执行面）；
+- **权限面不随委托扩大**：工具白名单/审批人不变（均随实例冻结）；`tool_step`/
+  `script_step`/`transform`/`condition`/`form_slot`/`approval_gate` 执行语义零变化
+  （仅审计事件 `node_started` 增 `executor_bot_id` 标注执行身份）；
+- **journal/事件零写序变化（P5/P9）**：被委托段静态可算（下游闭包），跨恢复/重放
+  按同一 DSL 重算结果不变，`input_hash` 公式不变；`handoff_started` 事件按节点
+  幂等去重（同 approval_requested 模式），journal done 条目是委托发生的真相层
+  证据；不新增队列任务形态、挂起原因、API；不做 UI 编排器（8.5 清单思维：
+  只做引擎契约）。验收测试：DSL 解析/段校验、双门禁默认关、委托后归属断言、
+  被委托 bot 失败路径（失联/停用/执行崩溃/retry）、崩溃重放幂等（含段内审批卡点）。
+  与 §5.2「委托/咨询」（运行中 bot 调 handoff 工具做一次性任务）是两个面：
+  本条是**节点级段委托**（定义级 DSL）；会话内 handoff 工具未接线。
+
 **引擎本体为内置模块，不做插件**——理由：执行面开放、信任边界收紧的既定中间态。
 节点 handler 是可插拔的开放面（第三方/新类型可扩展）；调度器、journal 重放器、状态机
 是 P1/P9 核心面，进 webchat 进程内置（trusted in-process，与 webchat/plugins 的
@@ -339,6 +371,7 @@ GitHub 仓库一致性比对。本任务不安装任何第三方包。
   （pi structured output → schema 校验 → draft，§6）；
 - bot_step 多节点 + 实例预算分账（每 bot_step 花销单独记账）；
 - 委托工具（handoff_brief 契约 + ExternalAgentClient 形状，一跳为限，§5.2）；
+  节点级委托 handoff（段级执行身份移交）已先行落地，见 §3 同名条目；
 - subgraph 组合（工作流引用工作流，编译期展开 + 环检测复检）；
 - eval 场景门禁全量接入（definition 无 eval_scenarios 不可 promoted，机械门禁）。
 - 验收：编译器输出通过 DSL schema 校验；bot_step 权限不继承（bot 无权 KB 在 step 内被拒，

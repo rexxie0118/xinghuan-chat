@@ -23,6 +23,7 @@ from webchat.workflow import (
     WorkflowDisabledError,
     WorkflowEngine,
     WorkflowError,
+    _delegated_segment,
     eval_expr,
     parse_dsl,
 )
@@ -1358,6 +1359,7 @@ class WorkflowTest(unittest.TestCase):
         expected = {
             "llm_step", "tool_step", "script_step", "transform",
             "form_slot", "approval_gate", "condition", "bot_step",
+            "handoff",
         }
         registered = {
             cap.name for cap in host.capabilities.get("workflow_node", [])
@@ -1671,6 +1673,479 @@ class WorkflowTest(unittest.TestCase):
 
 def Decimalish(value):
     return str(value)
+
+
+# ---------------------------------------------------------------- handoff
+# 节点级委托（Item 28）：handoff 标记节点把后续节点段的有效图下游闭包委托给
+# 另一个 bot 接手执行（执行身份移交；控制权仍在引擎）。dark launch 双门禁
+# 默认关；persona/记忆/budget 归属与 bot_step 同源不串；一跳为限。
+
+
+def handoff_dsl(name: str = "handoff-demo") -> dict:
+    """collect → draft（默认身份）→ delegate（handoff）→ polish/echo（被委托段）。"""
+    return {
+        "name": name,
+        "nodes": [
+            {"id": "collect", "type": "form_slot", "schema": {"topic": "string"}},
+            {"id": "draft", "type": "llm_step", "prompt": "起草 {collect.topic}"},
+            {"id": "delegate", "type": "handoff", "bot": "bot-review"},
+            {"id": "polish", "type": "llm_step", "prompt": "润色 {draft.text}"},
+            {"id": "echo", "type": "tool_step", "tool": "test.echo"},
+        ],
+        "edges": [
+            {"from": "collect", "to": "draft"},
+            {"from": "draft", "to": "delegate"},
+            {"from": "delegate", "to": "polish"},
+            {"from": "polish", "to": "echo"},
+        ],
+    }
+
+
+class FailingKernel(FakeKernel):
+    def run(self, **kwargs):
+        raise RuntimeError("被委托执行崩溃")
+
+
+class WorkflowHandoffTest(unittest.TestCase):
+    _name_seq = 0
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="workflow-handoff-test-"))
+        self.db_path = self.tmp / "webchat.sqlite3"
+        init_db(self.db_path)
+        self.chat = FakeChat(reply="默认执行身份产出")
+        self.tools = FakeTools()
+        self.kernel = FakeKernel(answer="被委托 bot 产出")
+        self.bots = FakeBots({})
+        self.sandbox = FakeSandbox()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------- helpers
+
+    def engine(self, *, workflow_cfg=None, kernel="default", bots=None, dispatcher=None,
+               **settings_kw):
+        return WorkflowEngine(
+            self.db_path,
+            settings=settings(**settings_kw),
+            kb=FakeKB(workflow_cfg),
+            chat=self.chat,
+            tools=self.tools,
+            kernel=self.kernel if kernel == "default" else kernel,
+            bots=self.bots if bots is None else bots,
+            sandbox=self.sandbox,
+            bot_step_dispatcher=dispatcher,
+        )
+
+    def handoff_engine(self, **kw):
+        """引擎门禁开 + handoff 双门禁全开（其余同 self.engine）。"""
+        return self.engine(
+            workflow_handoff_enabled=True, workflow_cfg={"handoff_enabled": True}, **kw
+        )
+
+    def seed_user(self, user=MEMBER):
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO users(id, username, display_name, password_hash,"
+                    " department, role, created_at) VALUES(?,?,?,?,?,?,?)",
+                    (user["id"], user["username"], user["username"], "x",
+                     user["department"], user["role"], "2027-01-01T00:00:00"),
+                )
+        finally:
+            conn.close()
+
+    def approved_definition(self, engine, dsl=None, *, owner=MEMBER):
+        dsl = dict(dsl or handoff_dsl())
+        WorkflowHandoffTest._name_seq += 1
+        dsl["name"] = f"{dsl['name']}-{WorkflowHandoffTest._name_seq}"
+        definition = engine.create_definition(owner, dsl)
+        engine.approve_definition(definition["id"], owner)
+        return engine.get_definition(definition["id"])
+
+    def run_through(self, engine, definition, *, topic="年度总结"):
+        """collect → slot_fill 恢复（后续无挂起的用例直接跑到终态）。"""
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        if summary["status"] == "suspended" and summary["suspend_reason"] == "form_slot_pending":
+            summary = engine.resume(summary["instance_id"], {
+                "type": "slot_fill", "node_id": "collect", "values": {"topic": topic},
+            })
+        return summary
+
+    def add_reviewer(self, *, status="active", scope="department", scope_id="质量部",
+                     persona="你是评审专员"):
+        self.bots._bots["bot-review"] = {
+            "id": "bot-review", "name": "reviewer", "persona": persona,
+            "scope": scope, "scope_id": scope_id, "status": status, "enabled": 1,
+        }
+
+    @staticmethod
+    def event_types(engine, instance_id):
+        return [e["event_type"] for e in engine.list_events(instance_id)]
+
+    @staticmethod
+    def started_payloads(engine, instance_id):
+        return {
+            e["payload"]["node_id"]: e["payload"]
+            for e in engine.list_events(instance_id)
+            if e["event_type"] == "node_started"
+        }
+
+    # ------------------------------------------------------------- DSL 解析
+
+    def test_handoff_dsl_parse_segment_and_structural_rules(self):
+        """DSL 最小面：handoff 只带 bot；被委托段 = 有效图下游闭包；
+        一跳为限（≤1 个 handoff、段内无 bot_step）与无副作用标记在定义级拒绝。"""
+        spec = parse_dsl(handoff_dsl())
+        self.assertEqual(_delegated_segment(spec), {"polish", "echo"})
+        engine = self.handoff_engine()
+        # 双 handoff：一跳为限，定义级拒绝
+        double = handoff_dsl()
+        double["nodes"].append({"id": "again", "type": "handoff", "bot": "bot-review"})
+        double["edges"].append({"from": "echo", "to": "again"})
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(double)
+        self.assertIn("一跳为限", str(ctx.exception))
+        # 被委托段内 bot_step：被委托 bot 不得再转发，定义级拒绝（保留节点 id，
+        # 只换类型——避免边引用悬空干扰断言）
+        forward = handoff_dsl()
+        forward["nodes"][3] = {"id": "polish", "type": "bot_step", "bot": "bot-other",
+                               "prompt": "转发"}
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(forward)
+        self.assertIn("不得再转发", str(ctx.exception))
+        # handoff 上游的 bot_step 允许（转发禁的是被委托段内）
+        upstream = handoff_dsl()
+        upstream["nodes"].insert(0, {"id": "prep", "type": "bot_step", "bot": "bot-other",
+                                     "prompt": "准备"})
+        upstream["edges"].insert(0, {"from": "prep", "to": "collect"})
+        self.assertTrue(_delegated_segment(parse_dsl(upstream)))
+        # 缺 bot / irreversible 标记：定义级拒绝
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl({"name": "x", "nodes": [{"id": "h", "type": "handoff"}],
+                       "edges": []})
+        self.assertIn("缺少 bot", str(ctx.exception))
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl({"name": "x", "nodes": [
+                {"id": "h", "type": "handoff", "bot": "b", "irreversible": True}],
+                "edges": []})
+        self.assertIn("irreversible", str(ctx.exception))
+        # 无 handoff 的 DSL：段为空集（缺省零行为变化）
+        self.assertEqual(_delegated_segment(parse_dsl(demo_dsl())), set())
+        self.assertTrue(engine)  # 引擎可用
+
+    # ------------------------------------------------------------- 双门禁
+
+    def test_handoff_gate_default_off_double_gate(self):
+        """dark launch 双门禁默认关（沿阶段一模式）：settings AND kb.cfg 缺一不可；
+        门禁守定义面与新建实例，运行中实例不受翻转影响。"""
+        self.seed_user()
+        self.add_reviewer()
+        dsl = handoff_dsl()
+        # 缺省：只开引擎 → 显式拒绝（不是静默忽略）
+        base = self.engine()
+        with self.assertRaises(WorkflowError) as ctx:
+            base.create_definition(MEMBER, dsl)
+        self.assertIn("handoff 未启用", str(ctx.exception))
+        # 只开 settings 门 / 只开 cfg 门：同样拒绝（双门禁缺一不可）
+        with self.assertRaises(WorkflowError):
+            self.engine(workflow_handoff_enabled=True).create_definition(MEMBER, dsl)
+        with self.assertRaises(WorkflowError):
+            self.engine(workflow_cfg={"handoff_enabled": True}).create_definition(MEMBER, dsl)
+        # 双开：定义可建可批
+        both = self.handoff_engine()
+        definition = self.approved_definition(both, dsl)
+        # 已批准定义 + 门禁翻关：新建实例被拒，运行中实例继续跑完（钉住版本）
+        summary = both.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["suspend_reason"], "form_slot_pending")
+        off = self.engine()
+        # 不同输入 → 不同幂等键，走到 DSL 解析后的 handoff 门禁被拒
+        with self.assertRaises(WorkflowError) as ctx:
+            off.start_instance(definition["id"], user=MEMBER, inputs={"x": 1})
+        self.assertIn("handoff 未启用", str(ctx.exception))
+        final = off.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"topic": "t"},
+        })
+        self.assertEqual(final["status"], "completed")
+        # 编辑既有定义加 handoff：门禁关时同样拒绝
+        plain = dict(demo_dsl())
+        WorkflowHandoffTest._name_seq += 1
+        plain["name"] = f"plain-{WorkflowHandoffTest._name_seq}"
+        plain_def = base.create_definition(MEMBER, plain)
+        edited = dict(handoff_dsl())
+        edited["name"] = plain_def["name"]
+        with self.assertRaises(WorkflowError) as ctx:
+            base.new_definition_version(plain_def["id"], MEMBER, edited)
+        self.assertIn("handoff 未启用", str(ctx.exception))
+
+    # ------------------------------------------------------------- 归属断言
+
+    def test_delegated_llm_step_identity_budget_and_provenance(self):
+        """委托后归属断言：persona/记忆/KB/budget 归被委托 bot（与 bot_step
+        同源不串）；默认身份节点不受影响；handoff_started 事件按节点幂等。"""
+        self.seed_user()
+        self.add_reviewer()
+        state_writes: list[tuple[str, dict]] = []
+
+        class StatefulBots(FakeBots):
+            def set_state(self, bot_id, state):  # 记忆归属探针：工作流不应触达
+                state_writes.append((bot_id, dict(state)))
+
+        bots = StatefulBots(dict(self.bots._bots))
+        engine = self.handoff_engine(bots=bots)
+        definition = self.approved_definition(engine)
+        summary = self.run_through(engine, definition)
+        self.assertEqual(summary["status"], "completed")
+        instance_id = summary["instance_id"]
+        # 执行身份：draft 走默认 chat 面；polish 以被委托 bot 身份走 kernel
+        self.assertEqual(self.chat.calls, 1)
+        self.assertEqual(len(self.kernel.calls), 1)
+        kwargs = self.kernel.calls[0]
+        self.assertEqual(kwargs["persona"], "你是评审专员")
+        self.assertEqual(kwargs["bot_id"], "bot-review")
+        self.assertEqual(kwargs["user"]["id"], "bot:bot-review")
+        self.assertEqual(kwargs["user"]["department"], "质量部")
+        self.assertIn("年度总结", self.chat.prompts[0])  # draft 以默认身份起草
+        self.assertIn("润色", kwargs["question"])
+        self.assertIn("默认执行身份产出", kwargs["question"])  # raw-fact 直传下游
+        # 记忆归属：工作流不写 bot 跨会话现场（与 bot_step 同一纪律）
+        self.assertEqual(state_writes, [], "委托段不得触碰 bot 跨会话状态")
+        # P8 分账：被委托段的 LLM 花销记到被委托 bot
+        instance = engine.get_instance(instance_id)
+        usage = instance["usage"]
+        self.assertEqual(usage["by_bot"]["bot-review"]["llm_calls"], 1)
+        self.assertEqual(usage["by_node"]["polish"]["llm_calls"], 1)
+        self.assertTrue(any(
+            step.get("bot_id") == "bot-review" and step["node_id"] == "polish"
+            for step in usage["steps"]
+        ))
+        # journal 产物归属：polish 带 provenance + 被委托产出；draft 是默认产出
+        journal = {e.node_id: e for e in engine.list_journal(instance_id)
+                   if e.status == "done"}
+        self.assertEqual(journal["draft"].output["text"], "默认执行身份产出")
+        self.assertEqual(journal["polish"].output["text"], "被委托 bot 产出")
+        self.assertEqual(journal["polish"].output["provenance"]["bot_id"], "bot-review")
+        self.assertEqual(journal["delegate"].output["delegated_to"], "bot-review")
+        # 事件审计：handoff_started 恰一次（带段清单与快照 scope）；
+        # node_started 只有被委托段节点带 executor_bot_id
+        events = engine.list_events(instance_id)
+        handoffs = [e for e in events if e["event_type"] == "handoff_started"]
+        self.assertEqual(len(handoffs), 1)
+        payload = handoffs[0]["payload"]
+        self.assertEqual(payload["segment"], ["echo", "polish"])
+        self.assertEqual(payload["bot_scope"], {"scope": "department", "scope_id": "质量部"})
+        started = self.started_payloads(engine, instance_id)
+        self.assertNotIn("executor_bot_id", started["draft"])
+        self.assertEqual(started["polish"]["executor_bot_id"], "bot-review")
+        self.assertEqual(started["echo"]["executor_bot_id"], "bot-review")
+        # 工具面不随委托变化：echo 正常走冻结白名单执行
+        self.assertIn("test.echo", [name for name, _ in self.tools.calls])
+        # 实例快照冻结了被委托 bot 的 scope
+        self.assertEqual(instance["scope_snapshot"]["bots"]["delegate"]["scope"], "department")
+
+    def test_handoff_llm_step_without_kernel_fails_closed(self):
+        """kernel 未配置：委托段 llm_step 显式失败（P2 fail-closed），
+        不静默退回裸 chat 丢 persona/记忆归属；handoff 标记本身照常落地。"""
+        self.seed_user()
+        self.add_reviewer()
+        engine = self.handoff_engine(kernel=None)
+        definition = self.approved_definition(engine)
+        summary = self.run_through(engine, definition)
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["current_node_id"], "polish")
+        instance_id = summary["instance_id"]
+        journal = {e.node_id: e.status for e in engine.list_journal(instance_id)}
+        self.assertEqual(journal["draft"], "done")  # 默认身份节点不受影响
+        self.assertEqual(journal["delegate"], "done")  # 委托标记已落地
+        self.assertEqual(journal["polish"], "failed")
+        failed = [e for e in engine.list_events(instance_id)
+                  if e["event_type"] == "node_failed"]
+        self.assertEqual(failed[0]["payload"]["node_id"], "polish")
+        self.assertIn("fail-closed", failed[0]["payload"]["error"])
+
+    # ------------------------------------------------------- 被委托失败路径
+
+    def test_handoff_delegate_bot_execution_failure_and_retry(self):
+        """被委托执行崩溃：无 retry → 实例失败、journal failed 条目（规则 2）;
+        声明 retry → 重试留痕后耗尽（失败不重放为成功）。"""
+        self.seed_user()
+        self.add_reviewer()
+        # (a) 无 retry：直接失败
+        engine = self.handoff_engine(kernel=FailingKernel())
+        definition = self.approved_definition(engine)
+        summary = self.run_through(engine, definition)
+        self.assertEqual(summary["status"], "failed")
+        instance_id = summary["instance_id"]
+        journal = [e for e in engine.list_journal(instance_id)
+                   if e.node_id == "polish"]
+        self.assertEqual(len(journal), 1)
+        self.assertEqual(journal[0].status, "failed")
+        self.assertEqual(self.kernel.calls if hasattr(self.kernel, "calls") else [], [])
+        # (b) 声明 retry：中间失败留痕，重试耗尽后失败
+        dsl = handoff_dsl()
+        dsl["nodes"][3] = {"id": "polish", "type": "llm_step",
+                           "prompt": "润色 {draft.text}",
+                           "retry": {"max_attempts": 2}}
+        engine2 = self.handoff_engine(kernel=FailingKernel())
+        definition2 = self.approved_definition(engine2, dsl)
+        summary2 = self.run_through(engine2, definition2)
+        self.assertEqual(summary2["status"], "failed")
+        events = self.event_types(engine2, summary2["instance_id"])
+        self.assertEqual(events.count("node_retry_scheduled"), 1)
+        self.assertEqual(events.count("node_retry_exhausted"), 1)
+        journal2 = [e for e in engine2.list_journal(summary2["instance_id"])
+                    if e.node_id == "polish"]
+        self.assertEqual([e.status for e in journal2], ["failed", "failed"])
+
+    def test_handoff_delegate_bot_missing_or_inactive_fails_at_marker(self):
+        """被委托 bot 失联/停用：handoff 标记节点本身失败，段内节点零执行
+        （不烧 token），实例显式失败（P2）。"""
+        self.seed_user()
+        engine = self.handoff_engine()  # 无任何 bot
+        definition = self.approved_definition(engine)
+        summary = self.run_through(engine, definition)
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["current_node_id"], "delegate")
+        self.assertEqual(self.kernel.calls, [])
+        self.assertEqual(self.tools.calls, [])  # echo（被委托段）零执行
+        failed = [e for e in engine.list_events(summary["instance_id"])
+                  if e["event_type"] == "node_failed"]
+        self.assertEqual(failed[0]["payload"]["node_id"], "delegate")
+        self.assertIn("不存在或未启用", failed[0]["payload"]["error"])
+        # inactive bot 同样在标记处失败
+        self.add_reviewer(status="inactive")
+        engine2 = self.handoff_engine()
+        definition2 = self.approved_definition(engine2)
+        summary2 = self.run_through(engine2, definition2)
+        self.assertEqual(summary2["status"], "failed")
+        self.assertEqual(summary2["current_node_id"], "delegate")
+
+    # ------------------------------------------------------------- 幂等重放
+
+    def test_handoff_idempotent_replay_after_crash(self):
+        """崩溃重放：段内审批卡点崩溃 → journal 前缀重放，handoff 不重复发事件/
+        不重复落 done；恢复后段内节点仍以被委托 bot 身份真实执行。"""
+        self.seed_user()
+        self.add_reviewer()
+        dsl = handoff_dsl("handoff-crash")
+        # 把审批卡点放进被委托段（delegate → gate → polish → echo），制造
+        # 「handoff 已完成、段未跑完」的崩溃窗口。
+        dsl["nodes"].insert(3, {"id": "gate", "type": "approval_gate",
+                                "approvers": "manager(scope)"})
+        dsl["edges"].insert(2, {"from": "delegate", "to": "gate"})
+        dsl["edges"][3] = {"from": "gate", "to": "polish"}
+        engine = self.handoff_engine()
+        definition = self.approved_definition(engine, dsl)
+        summary = self.run_through(engine, definition)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["suspend_reason"], "approval_pending")
+        handoff_events = [e for e in engine.list_events(instance_id)
+                          if e["event_type"] == "handoff_started"]
+        self.assertEqual(len(handoff_events), 1)
+        # 进程死亡（states 丢失、journal 完整）→ 重放
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        replayed = engine.run(instance_id)
+        self.assertEqual(replayed["status"], "suspended")  # gate 未决，重新挂起
+        # handoff_started 不重复、delegate done 不重复（journal 前缀重放）
+        handoff_events = [e for e in engine.list_events(instance_id)
+                          if e["event_type"] == "handoff_started"]
+        self.assertEqual(len(handoff_events), 1)
+        delegate_entries = [e for e in engine.list_journal(instance_id)
+                            if e.node_id == "delegate" and e.status == "done"]
+        self.assertEqual(len(delegate_entries), 1)
+        self.assertEqual(self.kernel.calls, [])  # 段内真实执行未开始
+        # 审批恢复：polish 以被委托 bot 身份真实执行一次
+        final = engine.resume(instance_id, {
+            "type": "approval", "node_id": "gate", "decision": "approved",
+            "actor": MANAGER,
+        })
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(len(self.kernel.calls), 1)
+        self.assertEqual(self.kernel.calls[0]["bot_id"], "bot-review")
+        self.assertEqual(self.kernel.calls[0]["persona"], "你是评审专员")
+        handoff_events = [e for e in engine.list_events(instance_id)
+                          if e["event_type"] == "handoff_started"]
+        self.assertEqual(len(handoff_events), 1)
+        usage = engine.get_instance(instance_id)["usage"]
+        self.assertEqual(usage["by_bot"]["bot-review"]["llm_calls"], 1)
+
+    # ------------------------------------------------- 快照冻结 / 队列形态
+
+    def test_handoff_scope_snapshot_freeze_and_live_persona(self):
+        """scope 归属随实例冻结快照（恢复/重放不漂移），persona 取 bot 现值
+        （与 bot_step 同一规则）。"""
+        self.seed_user()
+        self.add_reviewer()
+        engine = self.handoff_engine()
+        definition = self.approved_definition(engine)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        # 发起后 bot 被改 scope/persona：scope 按快照，persona 按现值
+        self.add_reviewer(scope="personal", scope_id="", persona="改行后的 persona")
+        final = engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect", "values": {"topic": "t"},
+        })
+        self.assertEqual(final["status"], "completed")
+        kwargs = self.kernel.calls[0]
+        self.assertEqual(kwargs["user"]["department"], "质量部")  # 快照冻结
+        self.assertEqual(kwargs["persona"], "改行后的 persona")  # 与 bot_step 同源
+
+    def test_handoff_queue_mode_no_new_task_kind(self):
+        """队列部署形态：委托不引入新队列任务/挂起原因——段内节点仍在引擎
+        循环内联执行（kernel 同步调用），无 workflow_bot_step 派发。"""
+        self.seed_user()
+        self.add_reviewer()
+        dispatches: list[tuple[str, dict]] = []
+
+        def _dispatch(kind, payload):
+            dispatches.append((kind, dict(payload)))
+
+        engine = self.handoff_engine(dispatcher=_dispatch)
+        definition = self.approved_definition(engine)
+        summary = self.run_through(engine, definition)
+        self.assertEqual(summary["status"], "completed")
+        kinds = {kind for kind, _ in dispatches}
+        self.assertNotIn("workflow_bot_step", kinds)
+        # start_instance 内联同步跑完，无任何队列任务（委托不新增任务形态）
+        self.assertEqual(dispatches, [])
+        self.assertEqual(len(self.kernel.calls), 1)
+        self.assertEqual(self.kernel.calls[0]["bot_id"], "bot-review")
+
+    def test_handoff_absent_workflow_unchanged_with_gate_on(self):
+        """缺省零行为变化钉子：双门禁全开但 DSL 无 handoff —— 无委托事件、
+        llm 走默认 chat 面、快照无委托条目。"""
+        self.seed_user()
+        self.add_reviewer()
+        engine = self.handoff_engine()
+        dsl = {
+            "name": "no-handoff",
+            "nodes": [
+                {"id": "one", "type": "llm_step", "prompt": "第一步"},
+                {"id": "two", "type": "tool_step", "tool": "test.echo"},
+            ],
+            "edges": [{"from": "one", "to": "two"}],
+        }
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "completed")
+        instance_id = summary["instance_id"]
+        events = self.event_types(engine, instance_id)
+        self.assertNotIn("handoff_started", events)
+        self.assertEqual(self.chat.calls, 1)
+        self.assertEqual(self.kernel.calls, [])
+        self.assertEqual(engine.get_instance(instance_id)["scope_snapshot"]["bots"], {})
 
 
 if __name__ == "__main__":

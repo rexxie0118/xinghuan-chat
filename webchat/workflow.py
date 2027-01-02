@@ -79,6 +79,7 @@ NODE_TYPES = (
     "approval_gate",
     "condition",
     "bot_step",
+    "handoff",
 )
 #: 计入实例 LLM 预算（P8）的节点类型。
 LLM_NODE_TYPES = frozenset({"llm_step", "bot_step"})
@@ -90,6 +91,9 @@ EXPR_FUNCS = frozenset({"sum", "min", "max", "round", "abs", "len"})
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
+    # 节点级委托 handoff 的 dark launch 双门禁（沿阶段一模式，默认关）：
+    # settings.workflow_handoff_enabled AND kb.config workflow.handoff_enabled。
+    "handoff_enabled": False,
     "suspend_timeout_hours": 48,
     # 挂起超时策略：notify = 只写事件并调用升级钩子；cancel = 同时取消实例。
     "suspend_timeout_action": "notify",
@@ -613,6 +617,16 @@ def _validate_node(raw: Any) -> NodeSpec:
     elif node_type == "bot_step":
         bot = str(params.get("bot") or "").strip()
         _require(bot, f"节点 {node_id}（bot_step）缺少 bot（目标 bot 的 id 或名称）")
+    elif node_type == "handoff":
+        # 节点级委托（Item 28）：控制标记节点——本节点完成即把后续节点段
+        # （有效图下游闭包）的执行身份移交给被委托 bot；控制权仍在引擎。
+        bot = str(params.get("bot") or "").strip()
+        _require(bot, f"节点 {node_id}（handoff）缺少 bot（被委托 bot 的 id 或名称）")
+        # 控制标记节点无副作用：写前哨兵/force 接管语义不适用（P2 显式拒绝）。
+        _require(
+            not bool(params.get("irreversible")),
+            f"节点 {node_id}（handoff）不支持 irreversible：委托标记节点本身无副作用",
+        )
     # L4 节点级 retry（Item 23）：可选字段，缺省 = 单次尝试，行为零变化。
     retry_raw = params.get("retry")
     if retry_raw is not None:
@@ -658,6 +672,49 @@ def _node_retry_policy(node: NodeSpec) -> dict[str, int] | None:
         "max_attempts": int(raw["max_attempts"]),
         "backoff_seconds": int(raw.get("backoff_seconds") or 0),
     }
+
+
+def _handoff_nodes(spec: WorkflowSpec) -> list[NodeSpec]:
+    """定义内的 handoff 节点（节点级委托标记，Item 28）；无 = 空表。"""
+    return [node for node in spec.nodes if node.type == "handoff"]
+
+
+def _downstream_closure(
+    starts: list[str], effective_edges: list[tuple[str, str]]
+) -> set[str]:
+    """有效图（声明边 + condition 分支边）上从 starts 出发的下游闭包。"""
+    adj: dict[str, list[str]] = {}
+    for src, dst in effective_edges:
+        adj.setdefault(src, []).append(dst)
+    seen: set[str] = set()
+    stack = list(starts)
+    while stack:
+        current = stack.pop()
+        for nxt in adj.get(current, []):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
+def _delegated_segment(spec: WorkflowSpec) -> set[str]:
+    """被委托段 = handoff 节点的有效图下游闭包（节点 id 集）。
+
+    结构化定义而非「运行时序」（DAG 并行波次无稳定先后）：审批人看定义
+    即可数清哪些节点归被委托 bot；恢复/重放按同一 DSL 静态重算，结果
+    不变（P9 确定性）。无 handoff = 空集（缺省 workflow 零行为变化）。
+    """
+    starts = [node.id for node in _handoff_nodes(spec)]
+    if not starts:
+        return set()
+    effective_edges = list(spec.edges)
+    for node in spec.nodes:
+        if node.type == "condition":
+            for branch in node.params.get("branches") or []:
+                target = str(branch.get("to") or "")
+                if target:
+                    effective_edges.append((node.id, target))
+    return _downstream_closure(starts, effective_edges)
 
 
 def parse_dsl(data: Any, *, max_nodes: int = 200) -> WorkflowSpec:
@@ -766,6 +823,26 @@ def parse_dsl(data: Any, *, max_nodes: int = 200) -> WorkflowSpec:
                 f"不可逆节点 {node.id}（irreversible=true）必须 approval_gate 前置："
                 "不可逆副作用前必须有人审（撤销只回滚到最近可逆点）",
             )
+
+    # 节点级委托 handoff（Item 28）结构校验：一跳为限——一个定义最多一个
+    # handoff 节点；被委托段（有效图下游闭包）不得含 bot_step（被委托 bot
+    # 不得再转发给其他 bot：防预算传染与责任链模糊，spec §5.2）。
+    handoff_ids = [node.id for node in nodes if node.type == "handoff"]
+    if handoff_ids:
+        _require(
+            len(handoff_ids) == 1,
+            f"handoff 委托一跳为限：一个定义最多一个 handoff 节点，"
+            f"得到 {len(handoff_ids)} 个：{handoff_ids}",
+        )
+        forwarded = sorted(
+            nid for nid in _downstream_closure(handoff_ids, effective_edges)
+            if node_map[nid].type == "bot_step"
+        )
+        _require(
+            not forwarded,
+            f"被委托段包含 bot_step 节点 {forwarded}（一跳为限："
+            "被委托 bot 不得再转发给其他 bot）",
+        )
 
     budget_raw = data.get("budget") or {}
     _require(isinstance(budget_raw, dict), "DSL budget 必须是对象")
@@ -1035,6 +1112,11 @@ class NodeContext:
     # 挂起恢复/重放按快照执行，不随当前审批态漂移（P1）。
     tool_whitelist: frozenset[str] = frozenset()
     bot_snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 节点级委托（Item 28）：本步以被委托 bot 身份执行（handoff 段内节点）。
+    # None = 引擎默认执行身份（缺省 workflow 零变化）。形状
+    # {"bot": <bot 行>, "bot_id", "scope", "scope_id"}，scope 优先取实例冻结快照
+    # （与 bot_step 同一归属规则，不随当前审批态漂移）。
+    executor: dict[str, Any] | None = None
     conn: Any = None
 
     def render(self, text: str) -> str:
@@ -1078,7 +1160,64 @@ class NodeResult:
     error: str = ""
 
 
+def _run_llm_step_as_bot(ctx: NodeContext) -> NodeResult:
+    """委托段内的 llm_step：以被委托 bot 身份走 bot 执行面（Item 28）。
+
+    与 bot_step 同一套 persona/记忆/KB 归属规则（kernel.run：bot_user 前缀、
+    persona 注入、按 bot 自身可见性解析 KB、工作流不写 bot 跨会话现场），
+    P8 分账记到被委托 bot（budget.record(bot_id=…)）。kernel 未配置时显式
+    失败（P2 fail-closed）——静默退回裸 chat 会丢 persona/记忆归属。
+    llm_step 的 system/max_tokens 在委托段内不生效（走 bot 完整执行面）。
+    """
+    engine = ctx.engine
+    kernel = engine.kernel
+    bot = dict(ctx.executor.get("bot") or {}) if ctx.executor else {}
+    bot_id = str(ctx.executor.get("bot_id") or "") if ctx.executor else ""
+    if kernel is None or not bot_id:
+        return NodeResult(
+            status="failed",
+            error=f"节点 {ctx.node.id}（llm_step）在被委托段内需要 AgentKernel 与"
+            "被委托 bot 身份（persona/记忆/KB 归属与 bot_step 同源）；"
+            "引擎未配置 kernel 或被委托 bot 已不存在，fail-closed 拒绝静默降级",
+        )
+    ctx.budget.check_llm_headroom()
+    scope = str(ctx.executor.get("scope") or bot.get("scope") or "personal")
+    scope_id = str(ctx.executor.get("scope_id") or bot.get("scope_id") or "")
+    prompt = ctx.render(str(ctx.node.params.get("prompt") or ctx.node.params.get("question") or ""))
+    bot_user = {
+        "id": f"bot:{bot_id}",
+        "username": f"bot-{bot.get('name') or bot_id}",
+        "role": "member",
+        "department": scope_id if scope == "department" else "",
+    }
+    result = kernel.run(
+        question=prompt,
+        mode="rag",
+        user=bot_user,
+        conversation={"id": f"workflow:{ctx.instance['id']}", "kb_id": ""},
+        history=[],
+        kb=engine._resolve_bot_kb(bot),
+        persona=str(bot.get("persona") or ""),
+        bot_id=bot_id,
+    )
+    answer = str(getattr(result, "answer", "") or "")
+    total_tokens = estimate_tokens(prompt) + estimate_tokens(answer)
+    ctx.budget.record(node_id=ctx.node.id, llm_calls=1, total_tokens=total_tokens, bot_id=bot_id)
+    output: dict[str, Any] = {
+        "text": answer,
+        "prompt": prompt,
+        "provenance": _bot_step_provenance(ctx.node, ctx, bot_id, scope, scope_id),
+    }
+    citations = getattr(result, "citations", None)
+    if citations:
+        output["citations"] = _jsonable(citations)
+    return NodeResult(status="done", output=output)
+
+
 def _handle_llm_step(ctx: NodeContext) -> NodeResult:
+    if ctx.executor is not None:
+        # 节点级委托（Item 28）：以被委托 bot 身份执行（归属规则与 bot_step 同源）。
+        return _run_llm_step_as_bot(ctx)
     chat = ctx.engine.chat
     if chat is None:
         return NodeResult(
@@ -1447,6 +1586,59 @@ def _handle_bot_step(ctx: NodeContext) -> NodeResult:
     )
 
 
+def _handle_handoff(ctx: NodeContext) -> NodeResult:
+    """节点级委托（Item 28）：控制标记节点——本节点完成即移交执行身份。
+
+    - 控制权仍在引擎（P1 可信核）：bot 不能驱动引擎；委托只换**执行身份**
+      （persona/记忆/KB/分账归被委托 bot，与 bot_step 同一套归属规则），
+      权限面不扩大（工具白名单/审批人不变，均随实例冻结）；
+    - 幂等：handoff_started 事件按节点去重（同 approval_requested 模式），
+      journal done 条目是委托发生的真相层证据（P5/P9 重放安全）；
+    - 一跳为限已在定义级保证（≤1 个 handoff、段内无 bot_step，parse_dsl）。
+    """
+    engine = ctx.engine
+    bots = engine.bots
+    if bots is None:
+        return NodeResult(status="failed", error="handoff 需要 BotStore（引擎未配置 bot 服务）")
+    node = ctx.node
+    bot = engine._find_bot(str(node.params.get("bot") or ""))
+    if bot is None or not bool(bot.get("enabled", True)):
+        return NodeResult(
+            status="failed", error=f"被委托 bot {node.params.get('bot')!r} 不存在或未启用"
+        )
+    if str(bot.get("status") or "active") != "active":
+        return NodeResult(
+            status="failed",
+            error=f"被委托 bot {bot.get('name') or bot.get('id')} 不是 active 状态",
+        )
+    # scope 优先取实例冻结快照（与 bot_step 同一规则：恢复/重放不漂移）。
+    snapshot = (ctx.bot_snapshots or {}).get(node.id) or {}
+    scope = str(snapshot.get("scope") or bot.get("scope") or "personal")
+    scope_id = str(snapshot.get("scope_id") or bot.get("scope_id") or "")
+    bot_id = str(bot.get("id") or "")
+    if ctx.latest_event("handoff_started", node_id=node.id) is None:
+        ctx.emit_event(
+            "handoff_started",
+            {
+                "node_id": node.id,
+                "bot_id": bot_id,
+                "bot_name": str(bot.get("name") or ""),
+                "bot_scope": {"scope": scope, "scope_id": scope_id},
+                "segment": sorted(_delegated_segment(ctx.spec)),
+                "input_hash": ctx.input_hash[:8],
+            },
+        )
+    return NodeResult(
+        status="done",
+        output={
+            "node_id": node.id,
+            "delegated_to": bot_id,
+            "bot_name": str(bot.get("name") or ""),
+            "segment": sorted(_delegated_segment(ctx.spec)),
+        },
+    )
+
+
 NODE_HANDLERS: dict[str, Callable[[NodeContext], NodeResult]] = {
     "llm_step": _handle_llm_step,
     "tool_step": _handle_tool_step,
@@ -1456,6 +1648,7 @@ NODE_HANDLERS: dict[str, Callable[[NodeContext], NodeResult]] = {
     "approval_gate": _handle_approval_gate,
     "condition": _handle_condition,
     "bot_step": _handle_bot_step,
+    "handoff": _handle_handoff,
 }
 
 
@@ -1625,7 +1818,10 @@ class WorkflowEngine:
         raw = getattr(self.kb, "cfg", None) if self.kb is not None else None
         section = (raw or {}).get("workflow") if isinstance(raw, dict) else None
         if isinstance(section, dict):
-            for key in ("enabled", "suspend_timeout_hours", "suspend_timeout_action", "max_nodes"):
+            for key in (
+                "enabled", "handoff_enabled", "suspend_timeout_hours",
+                "suspend_timeout_action", "max_nodes",
+            ):
                 if key in section and section[key] is not None:
                     cfg[key] = section[key]
             if isinstance(section.get("default_budget"), dict):
@@ -1638,6 +1834,27 @@ class WorkflowEngine:
         settings_gate = bool(getattr(self.settings, "workflow_engine_enabled", False))
         config_gate = self.cfg.get("enabled", True)
         return settings_gate and bool(config_gate)
+
+    @property
+    def handoff_enabled(self) -> bool:
+        """节点级委托 handoff 的 dark launch 双门禁（沿阶段一模式，默认关）。
+
+        settings.workflow_handoff_enabled AND kb.config workflow.handoff_enabled；
+        门禁守定义面与新建实例（运行中实例钉住版本不受影响，P3 零回归）。
+        """
+        settings_gate = bool(getattr(self.settings, "workflow_handoff_enabled", False))
+        config_gate = bool(self.cfg.get("handoff_enabled", False))
+        return settings_gate and config_gate
+
+    def _ensure_handoff_allowed(self, spec: WorkflowSpec) -> None:
+        if not _handoff_nodes(spec):
+            return
+        if not self.handoff_enabled:
+            raise WorkflowError(
+                "节点级委托 handoff 未启用（dark launch 默认关）：携带 handoff 节点的"
+                "定义需要 settings.workflow_handoff_enabled=true 且 kb.config "
+                "workflow.handoff_enabled=true；缺省 workflow 零行为变化"
+            )
 
     def _ensure_enabled(self) -> None:
         if not self.enabled:
@@ -1652,7 +1869,7 @@ class WorkflowEngine:
     # ------------------------------------------------------- capabilities
 
     def register_node_handlers(self, host: Any = None) -> None:
-        """把八种节点 handler 注册为 workflow_node capability（P6 开放面）。"""
+        """把全部节点 handler 注册为 workflow_node capability（P6 开放面）。"""
         target = host or self.host
         for name in NODE_TYPES:
             target.register_capability(
@@ -1688,6 +1905,7 @@ class WorkflowEngine:
     ) -> dict[str, Any]:
         self._ensure_enabled()
         spec = parse_dsl(dsl, max_nodes=self.cfg.get("max_nodes", 200))
+        self._ensure_handoff_allowed(spec)
         role = str(owner.get("role") or "member")
         if scope not in VALID_SCOPES:
             raise WorkflowError(f"scope 必须是 {sorted(VALID_SCOPES)}")
@@ -1757,6 +1975,7 @@ class WorkflowEngine:
         data = dict(dsl)
         data["version"] = int(definition.get("version") or 0) + 1
         spec = parse_dsl(data, max_nodes=self.cfg.get("max_nodes", 200))
+        self._ensure_handoff_allowed(spec)
         if spec.name != str(definition.get("name") or ""):
             raise WorkflowError("新版本不能改名（name 是定义的身份）")
         old_status = str(definition.get("status") or "")
@@ -2060,7 +2279,7 @@ class WorkflowEngine:
         tools = list(definition.get("tool_whitelist") or []) or _compute_tool_whitelist(spec)
         bots: dict[str, dict[str, Any]] = {}
         for node in spec.nodes:
-            if node.type != "bot_step":
+            if node.type not in {"bot_step", "handoff"}:
                 continue
             bot = self._find_bot(str(node.params.get("bot") or ""))
             if bot is None:
@@ -2123,6 +2342,8 @@ class WorkflowEngine:
                 return _instance_summary(existing)
         dsl = dict(definition.get("dsl") or {})
         spec = parse_dsl(dsl, max_nodes=self.cfg.get("max_nodes", 200))
+        # handoff 门禁同样守新建实例（运行中实例钉住版本，不受门禁翻转影响）。
+        self._ensure_handoff_allowed(spec)
         budget = {**self.cfg.get("default_budget", {}), **spec.budget}
         snapshot = self._build_scope_snapshot(spec, definition)
         instance_id = new_id("wfi")
@@ -3165,6 +3386,11 @@ class WorkflowEngine:
     def _run_loop(self, instance: dict[str, Any]) -> dict[str, Any]:
         instance_id = str(instance["id"])
         spec = parse_dsl(instance.get("dsl") or {}, max_nodes=self.cfg.get("max_nodes", 200))
+        # 节点级委托（Item 28）：被委托段静态可算（有效图下游闭包），跨恢复/
+        # 重放按同一 DSL 重算结果不变（P9 确定性）；执行身份 = persona/记忆/
+        # KB/分账归被委托 bot（与 bot_step 同源），权限面不随委托扩大。
+        segment = _delegated_segment(spec)
+        handoff_spec = next((node for node in spec.nodes if node.type == "handoff"), None)
         stored_states = instance.get("node_states") or {}
         node_states: dict[str, str] = {
             node.id: str(stored_states.get(node.id, "pending")) for node in spec.nodes
@@ -3333,6 +3559,21 @@ class WorkflowEngine:
                     backoff_seconds = (
                         int(retry_policy.get("backoff_seconds") or 0) if retry_policy else 0
                     )
+                    # 节点级委托执行身份（每节点一次；重试各 attempt 共用）：
+                    # scope 优先取实例冻结快照（与 bot_step 同一规则）；被委托
+                    # bot 不存在时 bot_id 为空 → llm_step handler fail-closed。
+                    executor: dict[str, Any] | None = None
+                    if handoff_spec is not None and node.id in segment:
+                        snap = (instance.get("scope_snapshot") or {}).get("bots", {}).get(
+                            handoff_spec.id, {}
+                        ) or {}
+                        delegate = self._find_bot(str(handoff_spec.params.get("bot") or "")) or {}
+                        executor = {
+                            "bot": delegate,
+                            "bot_id": str(delegate.get("id") or ""),
+                            "scope": str(snap.get("scope") or delegate.get("scope") or "personal"),
+                            "scope_id": str(snap.get("scope_id") or delegate.get("scope_id") or ""),
+                        }
                     attempt = 0
                     while True:
                         attempt += 1
@@ -3352,14 +3593,22 @@ class WorkflowEngine:
                                 str(tool) for tool in (scope_snapshot.get("tools") or [])
                             ),
                             bot_snapshots=dict(scope_snapshot.get("bots") or {}),
+                            executor=executor,
                             conn=conn,
                         )
-                        with conn:
-                            self._append_event(
-                                conn, instance_id, "node_started",
-                                {"node_id": node.id, "node_type": node.type,
-                                 "input_hash": input_hash[:8], "attempt": attempt},
+                        started_payload: dict[str, Any] = {
+                            "node_id": node.id, "node_type": node.type,
+                            "input_hash": input_hash[:8], "attempt": attempt,
+                        }
+                        if executor is not None:
+                            # 节点级委托：审计事件带执行身份（P5 归属可追溯）。
+                            started_payload["executor_bot_id"] = str(
+                                executor.get("bot_id")
+                                or (executor.get("bot") or {}).get("id")
+                                or ""
                             )
+                        with conn:
+                            self._append_event(conn, instance_id, "node_started", started_payload)
                         try:
                             result = self._dispatch(node, ctx)
                         except WorkflowBudgetExceeded as exc:
