@@ -2424,21 +2424,25 @@ class WorkflowEngine:
             conn.close()
 
     @staticmethod
-    def _unresolved_started(
-        conn: Any, instance_id: str, node_id: str, input_hash: str
-    ) -> bool:
-        """该（节点，输入）最近一次尝试是否停在 started（崩溃窗口，结果未知）。
+    def _unresolved_started(conn: Any, instance_id: str, node_id: str) -> bool:
+        """该节点最近一次尝试是否停在 started（崩溃窗口，结果未知）。
 
         done/failed 总是紧随其 started 之后落库，故只看末条：started 为末条
         即副作用已执行但终态未写——默认拒绝重放（P9 防重复副作用），由
         force_side_effect 显式接管。实例级意图标记，与重放游标无关
         （node_states 保留时游标不会走到旧条目）。
+
+        按节点键（不含 input_hash）键控（Item 20）：input_hash 含 slots——
+        崩溃伴随 node_states 丢失且 slots 运行中变化时，同节点会以新
+        input_hash 重放（spec 规则 1 只规定哈希不匹配即停，对「节点上次尝试
+        结果未知」不感知），哨兵若按输入哈希键控就挡不住换哈希重放。不可逆
+        节点的哨兵面 = 节点最近一次尝试：只要末条是 started 就拒绝自动重放。
         """
         row = conn.execute(
             "SELECT status FROM workflow_journal WHERE instance_id=? AND node_id=?"
-            " AND input_hash=? AND status IN ('started','done','failed')"
+            " AND status IN ('started','done','failed')"
             " ORDER BY position DESC LIMIT 1",
-            (instance_id, node_id, input_hash),
+            (instance_id, node_id),
         ).fetchone()
         return bool(row) and str(row["status"]) == "started"
 
@@ -3221,20 +3225,25 @@ class WorkflowEngine:
 
                     irreversible = bool(node.params.get("irreversible"))
                     unresolved = (
-                        self._unresolved_started(conn, instance_id, node.id, input_hash)
+                        self._unresolved_started(conn, instance_id, node.id)
                         if irreversible
                         else False
                     )
                     if unresolved and not cursor.get("force"):
                         # 崩溃窗口哨兵（P9）：副作用已执行但结果未知——拒绝自动
-                        # 重放。不追加 journal failed 条目（保持 started 为该输入
-                        # 的末条），下一次重试仍被拦截，直到显式 force 接管。
+                        # 重放。哨兵按节点键（不含 input_hash，Item 20）：slots
+                        # 运行中变化导致的换哈希重放同样被拒（P2 显式失败并留
+                        # node_failed 审计事件，带本次尝试的输入哈希）。不追加
+                        # journal failed 条目（保持 started 为该节点末条），下一
+                        # 次重试仍被拦截，直到显式 force 接管。
                         return self._fail_instance(
                             conn, instance, node_states, node.id,
                             f"不可逆节点 {node.id} 的副作用结果未知（上次运行在副作用后"
-                            "中断，崩溃恢复窗口）：拒绝自动重放以防重复副作用；人工核对"
-                            "后用 resume(type='retry', force_side_effect=true) 显式重试",
+                            "中断，崩溃恢复窗口）：拒绝自动重放（含 slots 变化导致的"
+                            "换哈希重放）以防重复副作用；人工核对后用"
+                            " resume(type='retry', force_side_effect=true) 显式重试",
                             budget,
+                            input_hash=input_hash,
                         )
                     with conn:
                         node_states[node.id] = "running"

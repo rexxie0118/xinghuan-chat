@@ -904,6 +904,194 @@ class IdempotencyTest(unittest.TestCase):
             "强制重试记审计事件",
         )
 
+    def test_crash_with_slot_change_blocks_irreversible_hash_swap_replay(self):
+        """Item 20 角例：崩溃 + node_states 丢失 + slots 运行中变化。
+
+        journal input_hash 含 slots：崩溃窗口后 slots 变化会让同节点以新
+        input_hash 重放（spec 规则 1 对换哈希透明）。哨兵按节点键控后，
+        irreversible submit 的换哈希重放被拒（P2 显式失败 + 审计事件）；
+        可逆上游节点仍按 spec 规则 1 以新哈希真实重执行；force 接管可用。
+        """
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id = self._run_to_gate_approved(engine, definition)
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        submit_calls = len([c for c in self.tools.calls if c[0] == "test.submit"])
+        echo_calls = len([c for c in self.tools.calls if c[0] == "test.echo"])
+        self.assertEqual(submit_calls, 1)
+        # 模拟崩溃窗口：副作用已发生但 done 条目没来得及写 + node_states 丢失
+        # （白盒构造，语义同「进程死于工具返回之后且状态未落盘」）。
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "DELETE FROM workflow_journal WHERE instance_id=? AND node_id='submit'"
+                    " AND status='done'",
+                    (instance_id,),
+                )
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}', completed_at='' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        # 崩溃与恢复之间 slots 变化（真相层 slot_filled 事件；运行中实例可补录）。
+        engine.record_resume(
+            instance_id,
+            {"type": "slot_fill", "node_id": "collect", "values": {"amount": "310.00"}},
+        )
+        # 恢复：换哈希重放抵达 submit 必须被节点键哨兵拒绝。
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "failed")
+        events = engine.list_events(instance_id)
+        node_failed = [e for e in events if e["event_type"] == "node_failed"]
+        self.assertTrue(node_failed)
+        self.assertIn(
+            "副作用结果未知",
+            str(node_failed[-1]["payload"].get("error")),
+            "拦截语义进 node_failed 事件（真相层，P5）",
+        )
+        self.assertTrue(
+            node_failed[-1]["payload"].get("input_hash"),
+            "审计事件带本次尝试（新）输入哈希摘要",
+        )
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls,
+            "换哈希重放不得重执行不可逆节点",
+        )
+        statuses = [
+            entry.status for entry in engine.list_journal(instance_id)
+            if entry.node_id == "submit"
+        ]
+        self.assertEqual(statuses, ["started"], "拦截不追加 journal 条目，started 仍为末条")
+        # 可逆上游节点按 spec 规则 1 以新 input_hash 真实重执行（不被哨兵连坐）。
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.echo"]),
+            echo_calls + 1,
+            "可逆节点换哈希后真实重执行（spec 规则 1）",
+        )
+        parse_hashes = {
+            entry.input_hash
+            for entry in engine.list_journal(instance_id)
+            if entry.node_id == "parse" and entry.status == "done"
+        }
+        self.assertGreaterEqual(
+            len(parse_hashes), 2, "parse 以新旧两个 input_hash 各留一条 done 条目"
+        )
+        # force 显式接管仍可用：换哈希后人工接管恰好重执行一次并完成。
+        summary = engine.resume(
+            instance_id,
+            {"type": "retry", "force_side_effect": True, "actor": MANAGER},
+        )
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls + 1,
+            "force 后恰好重执行一次",
+        )
+        events = engine.list_events(instance_id)
+        self.assertTrue(
+            any(e["event_type"] == "side_effect_forced_retry" for e in events),
+            "强制重试记审计事件",
+        )
+
+    def test_crash_with_slot_change_blocks_irreversible_hash_swap_replay(self):
+        """Item 20 角例：崩溃 + node_states 丢失 + slots 运行中变化。
+
+        journal input_hash 含 slots：崩溃窗口后 slots 变化会让同节点以新
+        input_hash 重放（spec 规则 1 对换哈希透明）。哨兵按节点键控后，
+        irreversible submit 的换哈希重放被拒（P2 显式失败 + 审计事件）；
+        可逆上游节点仍按 spec 规则 1 以新哈希真实重执行；force 接管可用。
+        """
+        engine = self.engine()
+        definition = self.approved_definition(engine)
+        instance_id = self._run_to_gate_approved(engine, definition)
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "completed")
+        submit_calls = len([c for c in self.tools.calls if c[0] == "test.submit"])
+        echo_calls = len([c for c in self.tools.calls if c[0] == "test.echo"])
+        self.assertEqual(submit_calls, 1)
+        # 模拟崩溃窗口：副作用已发生但 done 条目没来得及写 + node_states 丢失
+        # （白盒构造，语义同「进程死于工具返回之后且状态未落盘」）。
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "DELETE FROM workflow_journal WHERE instance_id=? AND node_id='submit'"
+                    " AND status='done'",
+                    (instance_id,),
+                )
+                conn.execute(
+                    "UPDATE workflow_instances SET status='running', suspend_reason='',"
+                    " node_states_json='{}', completed_at='' WHERE id=?",
+                    (instance_id,),
+                )
+        finally:
+            conn.close()
+        # 崩溃与恢复之间 slots 变化（真相层 slot_filled 事件；运行中实例可补录）。
+        engine.record_resume(
+            instance_id,
+            {"type": "slot_fill", "node_id": "collect", "values": {"amount": "310.00"}},
+        )
+        # 恢复：换哈希重放抵达 submit 必须被节点键哨兵拒绝。
+        summary = engine.run(instance_id)
+        self.assertEqual(summary["status"], "failed")
+        events = engine.list_events(instance_id)
+        node_failed = [e for e in events if e["event_type"] == "node_failed"]
+        self.assertTrue(node_failed)
+        self.assertIn(
+            "副作用结果未知",
+            str(node_failed[-1]["payload"].get("error")),
+            "拦截语义进 node_failed 事件（真相层，P5）",
+        )
+        self.assertTrue(
+            node_failed[-1]["payload"].get("input_hash"),
+            "审计事件带本次尝试（新）输入哈希摘要",
+        )
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls,
+            "换哈希重放不得重执行不可逆节点",
+        )
+        statuses = [
+            entry.status for entry in engine.list_journal(instance_id)
+            if entry.node_id == "submit"
+        ]
+        self.assertEqual(statuses, ["started"], "拦截不追加 journal 条目，started 仍为末条")
+        # 可逆上游节点按 spec 规则 1 以新 input_hash 真实重执行（不被哨兵连坐）。
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.echo"]),
+            echo_calls + 1,
+            "可逆节点换哈希后真实重执行（spec 规则 1）",
+        )
+        parse_hashes = {
+            entry.input_hash
+            for entry in engine.list_journal(instance_id)
+            if entry.node_id == "parse" and entry.status == "done"
+        }
+        self.assertGreaterEqual(
+            len(parse_hashes), 2, "parse 以新旧两个 input_hash 各留一条 done 条目"
+        )
+        # force 显式接管仍可用：换哈希后人工接管恰好重执行一次并完成。
+        summary = engine.resume(
+            instance_id,
+            {"type": "retry", "force_side_effect": True, "actor": MANAGER},
+        )
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(
+            len([c for c in self.tools.calls if c[0] == "test.submit"]),
+            submit_calls + 1,
+            "force 后恰好重执行一次",
+        )
+        events = engine.list_events(instance_id)
+        self.assertTrue(
+            any(e["event_type"] == "side_effect_forced_retry" for e in events),
+            "强制重试记审计事件",
+        )
+
     def test_started_then_done_pair_replays_without_reexecution(self):
         """started+done 成对条目：重放复用 done，不重执行副作用（哨兵透明）。"""
         engine = self.engine()
