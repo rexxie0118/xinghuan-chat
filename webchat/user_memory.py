@@ -17,9 +17,10 @@ from typing import Any
 
 from kb.textutil import embed_tokens
 
-from .contracts import audit_metadata, validate_contract
+from .contracts import validate_contract
 from .db import connect, is_integrity_error
-from .util import dump_json, iso, new_id
+from .observability import record_event
+from .util import iso, new_id
 
 LOG = logging.getLogger("webchat.memory")
 
@@ -283,24 +284,18 @@ def _record_audit(
     status: str = "ok",
     metadata: dict[str, Any],
 ) -> None:
-    """Persist a lifecycle event in the caller's transaction."""
-    metadata_blob = audit_metadata({**metadata, "memory_id": memory_id})
-    conn.execute(
-        """
-        INSERT INTO audit_events(
-            id, user_id, event_type, component, action, status, metadata_json, created_at
-        ) VALUES(?,?,?,?,?,?,?,?)
-        """,
-        (
-            new_id("audit"),
-            user_id,
-            event_type,
-            "memory",
-            action,
-            status,
-            dump_json(metadata_blob),
-            iso(),
-        ),
+    """Persist a lifecycle event in the caller's transaction (R1 write face)."""
+    # metadata_max_len=None: undo_event restores full snapshots from this row,
+    # so metadata must not be truncated (pre-R1 behavior kept).
+    record_event(
+        conn,
+        event_type=event_type,
+        component="memory",
+        action=action,
+        status=status,
+        metadata={**metadata, "memory_id": memory_id},
+        user_id=user_id,
+        metadata_max_len=None,
     )
 
 

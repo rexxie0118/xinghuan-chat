@@ -34,6 +34,73 @@ def current_request_id() -> str:
     return request_id_var.get()
 
 
+# R1: the only INSERT INTO audit_events in webchat lives here; all writers
+# (AuditLog.record, grounding, user_memory, memory_curator) go through
+# record_event(). kb/audit.py keeps its own adapter copy on purpose: kb stays
+# decoupled from webchat imports (R1b follow-up, not in this batch's scope).
+_AUDIT_INSERT = """
+INSERT INTO audit_events(id, request_id, user_id, conversation_id,
+    run_id, event_type, component, action, status, duration_ms,
+    failure_class, metadata_json, created_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+"""
+
+
+def record_event(
+    conn: Any,
+    *,
+    event_type: str,
+    component: str = "",
+    action: str = "",
+    status: str = "ok",
+    duration_ms: int = 0,
+    failure_class: str = "",
+    metadata: dict[str, Any] | None = None,
+    user_id: str = "",
+    conversation_id: str = "",
+    run_id: str = "",
+    request_id: str = "",
+    created_at: str | None = None,
+    metadata_max_len: int | None = 8000,
+) -> str:
+    """Single write face for audit_events rows (R1).
+
+    Inserts inside the caller's transaction when one is open and raises on
+    failure (P2). Soft-fail callers (``AuditLog.record``, grounding, the
+    curator ledger) open their own connection, keep their own error policy,
+    and pass the connection in explicitly. Metadata is stamped and validated
+    via ``audit_metadata`` (J2); the check is idempotent, so callers that must
+    fail before a connection exists can pre-validate and pass the stamped
+    blob through. ``metadata_max_len`` mirrors the historical per-call-site
+    truncation; ``None`` keeps the row untruncated (undo snapshots must reach
+    ``undo_event`` byte-intact).
+    """
+    metadata_blob = audit_metadata(metadata)
+    event_id = new_id("evt")
+    blob_text = json.dumps(metadata_blob, ensure_ascii=False)
+    if metadata_max_len is not None:
+        blob_text = blob_text[:metadata_max_len]
+    conn.execute(
+        _AUDIT_INSERT,
+        (
+            event_id,
+            request_id,
+            user_id,
+            conversation_id,
+            run_id,
+            event_type,
+            component,
+            action[:160],
+            status,
+            max(0, int(duration_ms)),
+            failure_class[:80],
+            blob_text,
+            created_at or iso(),
+        ),
+    )
+    return event_id
+
+
 @dataclass
 class AuditEvent:
     event_type: str
@@ -82,32 +149,22 @@ class AuditLog:
         # an invalid metadata blob fails explicitly instead of being logged (P2).
         metadata_blob = audit_metadata(metadata)
         try:
-            event_id = new_id("evt")
             conn = self._conn()
             try:
                 with conn:
-                    conn.execute(
-                        """
-                        INSERT INTO audit_events(id, request_id, user_id, conversation_id,
-                            run_id, event_type, component, action, status, duration_ms,
-                            failure_class, metadata_json, created_at)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        """,
-                        (
-                            event_id,
-                            request_id if request_id is not None else current_request_id(),
-                            user_id if user_id is not None else user_id_var.get(),
-                            conversation_id,
-                            run_id,
-                            event_type,
-                            component,
-                            action[:160],
-                            status,
-                            max(0, int(duration_ms)),
-                            failure_class[:80],
-                            json.dumps(metadata_blob, ensure_ascii=False)[:8000],
-                            iso(),
-                        ),
+                    record_event(
+                        conn,
+                        event_type=event_type,
+                        component=component,
+                        action=action,
+                        status=status,
+                        duration_ms=duration_ms,
+                        failure_class=failure_class,
+                        metadata=metadata_blob,
+                        user_id=user_id if user_id is not None else user_id_var.get(),
+                        conversation_id=conversation_id,
+                        run_id=run_id,
+                        request_id=request_id if request_id is not None else current_request_id(),
                     )
             finally:
                 conn.close()

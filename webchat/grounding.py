@@ -14,23 +14,16 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
-from uuid import uuid4
 
 from kb.rag import enabled
 from kb.textutil import split_sentences
 from kb.util import truncate
 from webchat.contracts import audit_metadata
-from webchat.observability import request_id_var, user_id_var
+from webchat.observability import record_event, request_id_var, user_id_var
 
 _MARK = "（模型扩展）"
 _LEXICAL_MARK_THRESHOLD = 0.20
 _RENDER_SENTENCE_RE = re.compile(r"(?<=[。！？!?；;])")
-_INSERT = """
-INSERT INTO audit_events(id, request_id, user_id, conversation_id,
-    run_id, event_type, component, action, status, duration_ms,
-    failure_class, metadata_json, created_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-"""
 
 
 def enabled_grounding(*_config: Any) -> bool:
@@ -242,26 +235,22 @@ def record_grounding_check(
         conn = _connect(db_path)
         if conn is None:
             return 0
-        placeholders = "%s" if getattr(conn, "is_postgres", False) else "?"
-        sql = _INSERT.replace("?", placeholders)
         with conn:
-            conn.execute(
-                sql,
-                (
-                    f"evt-{uuid4()}",
-                    request_id,
-                    user_id,
-                    conversation_id,
-                    "",
-                    "grounding_check",
-                    "kb_answer",
-                    "sentence_grounding",
-                    status,
-                    max(0, int(duration_ms or 0)),
-                    str(report.get("failure_class") or "")[:80],
-                    _sqlite_json(metadata),
-                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                ),
+            record_event(
+                conn,
+                event_type="grounding_check",
+                component="kb_answer",
+                action="sentence_grounding",
+                status=status,
+                duration_ms=duration_ms,
+                failure_class=str(report.get("failure_class") or ""),
+                metadata=metadata,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                request_id=request_id,
+                # Row-level fidelity: grounding rows keep the historical
+                # second-precision created_at (R1 zero-change rule).
+                created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             )
         return 1
     except Exception:  # noqa: BLE001 - audit is intentionally non-blocking
@@ -272,12 +261,6 @@ def record_grounding_check(
                 conn.close()
         except Exception:
             pass
-
-
-def _sqlite_json(value: dict[str, Any]) -> str:
-    import json
-
-    return json.dumps(value, ensure_ascii=False)[:8000]
 
 
 def _connect(db_path: Path | str | None):

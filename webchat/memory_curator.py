@@ -67,6 +67,7 @@ from typing import Any, Iterable
 from .contracts import audit_metadata
 from .cost_guard import TokenBudget, TokenBudgetExceeded
 from .db import connect
+from .observability import record_event
 from .util import dump_json, iso, load_json, new_id
 from .user_memory import (
     MAX_CONTENT_CHARS,
@@ -1506,30 +1507,16 @@ class MemoryCurator:
         metadata: dict[str, Any],
         conversation_id: str = "",
     ) -> None:
-        """Insert one audit row inside an existing transaction."""
-        metadata_blob = audit_metadata(metadata)
-        conn.execute(
-            """
-            INSERT INTO audit_events(id, request_id, user_id, conversation_id,
-                run_id, event_type, component, action, status, duration_ms,
-                failure_class, metadata_json, created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                new_id("evt"),
-                "",
-                user_id,
-                conversation_id,
-                "",
-                event_type,
-                component,
-                action[:160],
-                status,
-                0,
-                "",
-                dump_json(metadata_blob)[:8000],
-                iso(),
-            ),
+        """Insert one audit row inside an existing transaction (R1 write face)."""
+        record_event(
+            conn,
+            event_type=event_type,
+            component=component,
+            action=action,
+            status=status,
+            user_id=user_id,
+            metadata=metadata,
+            conversation_id=conversation_id,
         )
 
     def current_lifecycle_report(self, user_id: str) -> dict[str, int]:
@@ -1769,28 +1756,17 @@ class MemoryCurator:
             conn = connect(self.db_path)
             try:
                 with conn:
-                    conn.execute(
-                        """
-                        INSERT INTO audit_events(id, request_id, user_id, conversation_id,
-                            run_id, event_type, component, action, status, duration_ms,
-                            failure_class, metadata_json, created_at)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        """,
-                        (
-                            new_id("evt"),
-                            "",
-                            "",
-                            conversation_id,
-                            "",
-                            "memory_curator",
-                            "memory",
-                            "ledger",
-                            "ok",
-                            0,
-                            "",
-                            dump_json(ledger_metadata),
-                            iso(),
-                        ),
+                    # metadata_max_len=None: the ledger row keeps the full
+                    # message-id list untruncated (pre-R1 behavior kept).
+                    record_event(
+                        conn,
+                        event_type="memory_curator",
+                        component="memory",
+                        action="ledger",
+                        status="ok",
+                        metadata=ledger_metadata,
+                        conversation_id=conversation_id,
+                        metadata_max_len=None,
                     )
             finally:
                 conn.close()
