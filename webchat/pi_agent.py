@@ -930,7 +930,11 @@ class PiAgentManager:
                     conversation_id=conversation_id,
                 )
         except Exception as exc:  # noqa: BLE001 - audit is best effort
-            LOG.warning("pi extension event ingestion failed: %s", exc)
+            # F821 fix: this module has no module-level logger; match the
+            # existing inline logging.getLogger("webchat.pi_agent") callsites.
+            logging.getLogger("webchat.pi_agent").warning(
+                "pi extension event ingestion failed: %s", exc
+            )
 
     def _observe_events(
         self,

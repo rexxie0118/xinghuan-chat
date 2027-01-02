@@ -442,6 +442,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     container_runtime = AppleContainerRuntime(settings)
     for _warning in check_pi_runtime_cli(settings):
         LOG.warning(_warning)
+    # F821 fix: constructed here (not below) so the apple branch can share the
+    # same instance; constructor only stores fields, order is otherwise a no-op.
+    workspace_service = ContainerWorkspaceService(settings, container_runtime)
     pi_runtime_kind = str(settings.pi_container_runtime).lower()
     pi_container_runtime = None
     pi_workspace_service = None
@@ -454,7 +457,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     container_pool = None
     if settings.sandbox.startswith("apple") and settings.apple_pool_enabled:
         container_pool = AppleContainerPool(settings, container_runtime)
-    workspace_service = ContainerWorkspaceService(settings, container_runtime)
     active_runs = ActiveRuns()
     gate = ConcurrencyGate(
         max_concurrent=settings.max_concurrent_runs,
@@ -2851,7 +2853,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     refresh_conversation_summary(user["id"], conversation_id)
                     # L0/L1 curation: fire-and-forget, never blocks the stream.
                     schedule_memory_curation(user["id"], conversation_id)
-                except RunCancelled:
+                except RunCancelled as exc:
                     audit.record(
                         event_type="chat_run",
                         component="agent",

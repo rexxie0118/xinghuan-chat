@@ -17,7 +17,7 @@ from typing import Any
 
 from kb.textutil import embed_tokens
 
-from .contracts import validate_contract
+from .contracts import ContractValidationError, validate_contract
 from .db import connect, is_integrity_error
 from .observability import record_event
 from .util import iso, new_id

@@ -1,6 +1,6 @@
 # ruff 基线（Item 40，2027-01-02 生成，ruff 0.17.8，select=E,F,I,UP，line-length=120）
 # 格式: <count>	<file>	<rule>  —— 门禁只拦「同文件同规则计数增加/新出现」，存量只减不增
-# total=369 pairs=245
+# total=363 pairs=241 (Item 41: -6 F821 已修)
 
 1	kb/answer.py	UP035
 1	kb/backfill_embeddings.py	UP035
@@ -38,7 +38,6 @@
 1	kb/providers/local_fastembed.py	UP037
 1	kb/providers/mock.py	UP035
 1	kb/providers/openai_compat.py	F401
-1	kb/providers/openai_compat.py	F821
 1	kb/providers/openai_compat.py	I001
 1	kb/providers/openai_compat.py	UP035
 1	kb/rag.py	UP035
@@ -115,7 +114,6 @@
 1	webchat/knowledge.py	UP035
 2	webchat/main.py	E501
 1	webchat/main.py	F401
-3	webchat/main.py	F821
 1	webchat/main.py	I001
 1	webchat/main.py	UP035
 1	webchat/memory_curator.py	E501
@@ -127,7 +125,6 @@
 1	webchat/oidc_idp.py	F541
 1	webchat/oidc_idp.py	F841
 2	webchat/pi_agent.py	E501
-1	webchat/pi_agent.py	F821
 1	webchat/pi_agent.py	I001
 1	webchat/pi_agent.py	UP012
 1	webchat/pi_agent.py	UP035
@@ -235,7 +232,6 @@
 1	webchat/tests_slow/test_workflow_api.py	I001
 1	webchat/tools.py	I001
 1	webchat/tools.py	UP037
-1	webchat/user_memory.py	F821
 1	webchat/user_profile.py	I001
 1	webchat/vaultcli.py	I001
 1	webchat/vaultcli.py	UP035
