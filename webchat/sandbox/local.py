@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..object_store import build_artifact_store
 from . import CALLBACK_MARKER, CodeModeSpec, RunRequest, RunResult
@@ -89,6 +89,15 @@ class LocalSubprocessRunner:
             )
         return [node, "--no-warnings", request.entrypoint, request.question[:4000]]
 
+    def _preexec_hook(self, request: RunRequest, input_dir: Path) -> "Callable[[], None] | None":
+        """Popen 前置钩子扩展点（fork 后子进程内执行；缺省 None，行为不变）。
+
+        landlock 后端经此在子进程内施内核沙箱（无包装二进制的后端形态）；
+        seatbelt/bwrap 不用此钩子（它们包装 argv）。钩子构造失败应抛异常，
+        由 ``run`` 转 ran=False（fail-closed）。
+        """
+        return None
+
     def run(self, request: RunRequest) -> RunResult:
         if not request.entrypoint:
             return RunResult(
@@ -146,6 +155,15 @@ class LocalSubprocessRunner:
             if isinstance(built, RunResult):
                 return built
             command = built
+            try:
+                preexec_extra = self._preexec_hook(request, input_dir)
+            except Exception as exc:  # noqa: BLE001 - 钩子构造失败 = 拒绝执行（fail-closed）
+                return RunResult(
+                    ran=False,
+                    reason=f"{type(exc).__name__}: {exc}",
+                    runner=self.name,
+                    run_id=request.run_id,
+                )
 
             payload = json.dumps(
                 {
@@ -174,6 +192,20 @@ class LocalSubprocessRunner:
                 "NODE_NO_WARNINGS": "1",
             }
             env.update({str(k): str(v) for k, v in request.env.items()})
+            # preexec 顺序：landlock 钩子先行（子进程内要开 FD 加规则，需要完整
+            # fd 余量），随后 _safe_limit 收紧 rlimit——与既有行为等价（landlock
+            # 不用钩子时 preexec_fn 仍是 _safe_limit，P3 零回归）。
+            preexec_fn = None
+            if os.name == "posix":
+                if preexec_extra is None:
+                    preexec_fn = _safe_limit
+                else:
+
+                    def _preexec(_extra=preexec_extra):  # noqa: E306
+                        _extra()
+                        _safe_limit()
+
+                    preexec_fn = _preexec
             proc = subprocess.Popen(
                 command,
                 cwd=str(input_dir),
@@ -183,7 +215,7 @@ class LocalSubprocessRunner:
                 env=env,
                 text=True,
                 start_new_session=True,
-                preexec_fn=_safe_limit if os.name == "posix" else None,
+                preexec_fn=preexec_fn,
             )
             if request.code_mode is not None and request.runtime != "python":
                 return RunResult(

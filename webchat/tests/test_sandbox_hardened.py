@@ -523,7 +523,13 @@ class BwrapArgvContractTest(unittest.TestCase):
             backend = _select_backend(platform="linux", which=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
             self.assertIsNotNone(backend)
             self.assertEqual(backend.key, "bwrap")
-            self.assertIsNone(_select_backend(platform="linux", which=lambda _: None))
+            # Item 35：无 bwrap 时回退 landlock（内核 ABI ≥4 才可选），否则仍 fail-closed
+            self.assertIsNone(
+                _select_backend(platform="linux", which=lambda _: None, abi_probe=lambda: 2)
+            )
+            fallback = _select_backend(platform="linux", which=lambda _: None, abi_probe=lambda: 4)
+            self.assertIsNotNone(fallback)
+            self.assertEqual(fallback.key, "landlock")
         finally:
             hardened_mod._BACKENDS.clear()
             hardened_mod._BACKENDS.update(saved)

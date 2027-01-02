@@ -1315,6 +1315,13 @@
       "date": "2027-01-02",
       "src": "architecture/2027-01-02-sandbox-local-hardened.svg",
       "note": "SandboxRunner 注册表新增 local-hardened（默认）：seatbelt（本机实测）/ bwrap（未实测，landlock 仅文档）+ 借用清单语义（可写面/只读+凭据拒读/断网/fail-closed）；无沙箱 local 降级 dev-only（WEBCHAT_SANDBOX=local 一键回退）；selfiter pi 后端接 HardenedPiProcessFactory（net 档，WEBCHAT_PI_SANDBOX_HARDENED=0 回退）；协议零改动（P6）。"
+    },
+    {
+      "id": "2027-01-02-landlock-linux-fallback",
+      "label": "2027-01-02 · landlock Linux 回退档（Item 35）",
+      "date": "2027-01-02",
+      "src": "architecture/2027-01-02-landlock-linux-fallback.svg",
+      "note": "Linux 选择链 bwrap → landlock → 拒绝（fail-closed）：bwrap 缺失且内核 landlock ABI≥4（内核≥6.7）时回退 landlock（landlock.py，ctypes 直调 syscall 444/445/446，零依赖）；白名单模型自 / 枚举：可写面三条读写规则、其余只读、凭据 8 项连列举不可、脚本档托管 TCP 断网、pi 档出站放行；无包装二进制，约束经 preexec 钩子在子进程内挂载（local.py 新增 _preexec_hook 缺省 None，seatbelt/bwrap 路径零改动）；已知降级（断网仅 TCP、含特殊路径目录不可列举、无挂载隔离）在 profiles/README.md 声明；纯逻辑单测+桩测试 40 例，真实 Linux 未实测（P2 如实，Phase B-1 门禁复跑）；协议零改动（P6）。"
     }
   ]
 }

@@ -1,4 +1,4 @@
-"""LocalHardenedRunner：OS 原语沙箱档（macOS seatbelt / Linux bwrap）。
+"""LocalHardenedRunner：OS 原语沙箱档（macOS seatbelt / Linux bwrap 首选 + landlock 回退）。
 
 协议零改动（P6）：继承 LocalSubprocessRunner 的 in/out 目录契约、artifacts 与
 code_mode 回调，只在子进程命令外面包一层 OS 沙箱原语。语义对齐借用清单
@@ -14,8 +14,11 @@ code_mode 回调，只在子进程命令外面包一层 OS 沙箱原语。语义
   说明，绝不静默回退到无沙箱的 ``local``（回退是显式开关 ``WEBCHAT_SANDBOX=local``，
   仅限本机开发）。
 
-依赖约束（P1）：sandbox-exec 与 bwrap 都是 OS 自带能力，本模块不引入任何
-pip/npm 依赖。Linux 备选 landlock 仅有文档说明（profiles/README.md），未实现。
+依赖约束（P1）：sandbox-exec、bwrap、landlock 都是 OS 自带能力，本模块不引入
+任何 pip/npm 依赖。Linux 选择链（fail-closed）：bwrap 二进制存在 → 首选；
+缺失且内核 landlock ABI ≥ 4 → 回退 landlock（``landlock.py``，preexec 钩子
+在子进程内施内核限制，无包装二进制）；两者皆不可 → 拒绝执行（``reason``
+指明显式回退开关），绝不静默裸跑。landlock 未在真实 Linux 宿主实测（P2 如实）。
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import RunRequest, RunResult, register_runner
+from . import landlock as landlock_mod
 from .local import LocalSubprocessRunner
 
 
@@ -36,9 +40,9 @@ class HardenedSandboxError(RuntimeError):
 
 @dataclass(frozen=True)
 class _Backend:
-    """一个已选定的沙箱后端（key + 二进制绝对路径）。"""
+    """一个已选定的沙箱后端（key + 二进制绝对路径；landlock 无二进制，binary 为空串）。"""
 
-    key: str  # "seatbelt" | "bwrap"
+    key: str  # "seatbelt" | "bwrap" | "landlock"
     binary: str
 
 
@@ -150,10 +154,20 @@ def _bwrap_command(
     return argv
 
 
+def _landlock_command(**_: object) -> list[str]:
+    """防御位：landlock 没有 argv 包装二进制，调用方必须走 preexec 钩子路径。"""
+    raise HardenedSandboxError(
+        "landlock 不使用 argv 包装；OS 约束由 preexec 钩子在子进程内施加"
+        "（见 landlock.py::runner_preexec），不应调用 backend_command"
+    )
+
+
 #: 后端注册表：key -> argv 包装器。包装器签名见 ``backend_command``。
+#: landlock 也在册但无 argv 包装（防御性抛错）；真正的约束经 ``_preexec_hook`` 挂载。
 _BACKENDS: dict[str, Callable[..., list[str]]] = {
     "seatbelt": _seatbelt_command,
     "bwrap": _bwrap_command,
+    "landlock": _landlock_command,
 }
 
 
@@ -193,23 +207,36 @@ def _select_backend(
     *,
     platform: str | None = None,
     which: Callable[[str], str | None] | None = None,
+    abi_probe: Callable[[], int] | None = None,
 ) -> _Backend | None:
-    """按平台选后端；任何一环不满足都返回 None（fail-closed，不回退）。"""
+    """按平台选后端；任何一环不满足都返回 None（fail-closed，不回退）。
+
+    Linux 选择链：bwrap 二进制存在 → 首选；缺失 → 尝试 landlock（内核 ABI ≥ 4
+    才可用，``abi_probe`` 注入便于桩测试）；仍不行 → None（拒绝执行）。
+    """
     platform = platform if platform is not None else sys.platform
     which = which or shutil.which
-    candidates: tuple[tuple[str, str, str], ...] = (
+    abi_probe = abi_probe or landlock_mod.probe_abi
+    # binary_name 为 None 的候选无二进制依赖（landlock），按内核能力探测
+    candidates: tuple[tuple[str, "str | None", str], ...] = (
         ("darwin", "sandbox-exec", "seatbelt"),
         ("linux", "bwrap", "bwrap"),
+        ("linux", None, "landlock"),
     )
     for plat, binary_name, key in candidates:
         if platform != plat:
             continue
         if key not in _BACKENDS:
             return None  # 检测得到但未实现 → 拒绝
-        binary = which(binary_name)
-        if not binary:
-            return None
-        return _Backend(key=key, binary=binary)
+        if binary_name is not None:
+            binary = which(binary_name)
+            if not binary:
+                continue  # 该后端缺二进制 → 试同平台下一候选（bwrap → landlock）
+            return _Backend(key=key, binary=binary)
+        abi = abi_probe()
+        if not landlock_mod.abi_supported(abi):
+            return None  # 内核不支持/ABI 过旧 → 拒绝执行（不静默回退 local）
+        return _Backend(key=key, binary="")
     return None
 
 
@@ -219,7 +246,10 @@ def unavailable_reason(platform: str | None = None) -> str:
     if platform == "darwin":
         detail = "sandbox-exec 不可用"
     elif platform == "linux":
-        detail = "bwrap 不可用（Linux 备选 landlock 仅有文档，见 webchat/sandbox/profiles/README.md）"
+        detail = (
+            "bwrap 缺失且 landlock 不可用（需内核 landlock ABI ≥ 4 / 内核 ≥ 6.7；"
+            "见 webchat/sandbox/profiles/README.md）"
+        )
     else:
         detail = f"不支持的平台：{platform}"
     return (
@@ -229,11 +259,13 @@ def unavailable_reason(platform: str | None = None) -> str:
 
 
 class LocalHardenedRunner(LocalSubprocessRunner):
-    """OS 原语沙箱档 runner（macOS seatbelt / Linux bwrap）。
+    """OS 原语沙箱档 runner（macOS seatbelt / Linux bwrap 首选 + landlock 回退）。
 
     与 ``local`` 完全同构（in/out 目录、artifacts、code_mode 回调、超时/终止
-    行为），仅把子进程命令包进 sandbox-exec/bwrap；调用方零改动（P6）。
-    后端不可用时 fail-closed 拒绝执行，不静默降级（P1）。
+    行为），仅把子进程命令包进 sandbox-exec/bwrap；landlock 无包装二进制，
+    改由 ``_preexec_hook`` 在子进程内施内核限制（Popen preexec 路径，协议面
+    不变）。调用方零改动（P6）。后端不可用时 fail-closed 拒绝执行，不静默降级
+    （P1）。
     """
 
     name = "local-hardened"
@@ -264,6 +296,9 @@ class LocalHardenedRunner(LocalSubprocessRunner):
                 runner=self.name,
                 run_id=request.run_id,
             )
+        if backend.key == "landlock":
+            # landlock 无包装二进制：命令原样，OS 约束由 _preexec_hook 在子进程内施加
+            return base
         root = input_dir.parent
         try:
             return backend_command(
@@ -282,3 +317,27 @@ class LocalHardenedRunner(LocalSubprocessRunner):
                 runner=self.name,
                 run_id=request.run_id,
             )
+
+    def _preexec_hook(self, request: RunRequest, input_dir: Path) -> "Callable[[], None] | None":
+        """landlock 后端：返回子进程 preexec 钩子（其余后端 None，行为不变）。
+
+        可写面 = 运行根（脚本档 WORKSPACE/TMPSPACE/DATASPACE 三者同为运行根，
+        与 backend_command 传参一致）；凭据拒读清单复用同一 ``credential_deny_params``
+        （单一真相源）；脚本档断网（network=False）。
+
+        构造（探测/枚举/规则协商）在此处（父进程，线程安全）完成；构造失败抛
+        ``HardenedSandboxError``，由 ``LocalSubprocessRunner.run`` 转 ran=False
+        （fail-closed）；钩子体在 fork 后子进程执行，失败同样导致拒绝执行。
+        """
+        backend = self._ensure_backend()
+        if backend is None or backend.key != "landlock":
+            return None
+        root = _canonical(input_dir.parent)
+        try:
+            return landlock_mod.runner_preexec(
+                write_paths=[root, root, root],
+                credential_paths=sorted(set(credential_deny_params().values())),
+                network=False,
+            )
+        except landlock_mod.LandlockError as exc:
+            raise HardenedSandboxError(str(exc)) from exc

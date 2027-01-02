@@ -2,7 +2,8 @@
 
 与 ``pi_agent.ContainerPiProcessFactory`` 同形——这是一个 pi 进程工厂适配器，
 **不是** SandboxRunner：pi 进程需要长连 RPC + 出站网络（调 LLM API）+
-worktree 读写，走 hardened 的 net 档（seatbelt-hardened-net.sb / bwrap net 变体）。
+worktree 读写，走 hardened 的 net 档（seatbelt-hardened-net.sb / bwrap net 变体 /
+landlock net 档）。
 
 可写面（偏差已在 profiles/README.md 声明）：
 - ``WORKSPACE`` = selfiter worktree（任务工作区）
@@ -22,7 +23,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from .hardened import _canonical, _select_backend, backend_command
+from . import landlock as landlock_mod
+from .hardened import _canonical, _select_backend, backend_command, credential_deny_params
 
 
 def hardened_pi_enabled(settings: Any) -> bool:
@@ -53,20 +55,27 @@ class HardenedPiProcessFactory:
         return _select_backend(which=self._which)
 
     def wrap_argv(self, argv: list[str], cwd: str) -> list[str]:
-        """把 pi argv 包进沙箱 argv（net 档：出站放行，其余只读 + 凭据拒读）。"""
+        """把 pi argv 包进沙箱 argv（net 档：出站放行，其余只读 + 凭据拒读）。
+
+        landlock 无包装二进制：返回解析后的原样 argv，OS 约束由 ``__call__``
+        以 preexec 钩子在子进程内施加。
+        """
         backend = self._ensure_backend()
         if backend is None:
             from ..pi_agent import PiProcessError
 
             raise PiProcessError(
-                "OS 沙箱后端不可用（macOS 需 sandbox-exec，Linux 需 bwrap），"
-                "fail-closed 拒绝在无沙箱下启动 pi；"
+                "OS 沙箱后端不可用（macOS 需 sandbox-exec，Linux 需 bwrap 或"
+                "内核 landlock ABI ≥ 4），fail-closed 拒绝在无沙箱下启动 pi；"
                 "回退请设 WEBCHAT_PI_SANDBOX_HARDENED=0 或走 mini fallback"
             )
         resolved = self._which(argv[0]) or argv[0]
+        command = [resolved, *argv[1:]]
+        if backend.key == "landlock":
+            return command
         return backend_command(
             backend=backend,
-            command=[resolved, *argv[1:]],
+            command=command,
             workspace=self._workspace,
             tmp=self._tmp,
             data=self._data,
@@ -74,9 +83,28 @@ class HardenedPiProcessFactory:
             chdir=_canonical(cwd),
         )
 
+    def _landlock_preexec(self) -> Callable[[], None]:
+        """landlock net 档 preexec 钩子；构造失败抛 PiProcessError（fail-closed）。"""
+        from ..pi_agent import PiProcessError
+
+        try:
+            return landlock_mod.runner_preexec(
+                write_paths=[self._workspace, self._tmp, self._data],
+                credential_paths=sorted(set(credential_deny_params().values())),
+                network=True,
+            )
+        except landlock_mod.LandlockError as exc:
+            raise PiProcessError(
+                f"landlock 沙箱建立失败：{exc}；回退请设 WEBCHAT_PI_SANDBOX_HARDENED=0"
+            ) from exc
+
     def __call__(self, argv: list[str], cwd: str, env: dict[str, str]):
         from ..pi_agent import PopenPiProcess  # lazy：防 sandbox 包 import pi_agent 环
 
+        backend = self._ensure_backend()
+        preexec_fn = None
+        if backend is not None and backend.key == "landlock":
+            preexec_fn = self._landlock_preexec()
         wrapped = self.wrap_argv(argv, cwd)
         proc = self._popen(
             wrapped,
@@ -86,5 +114,6 @@ class HardenedPiProcessFactory:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=0,
+            preexec_fn=preexec_fn,
         )
         return PopenPiProcess.attach(proc)

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="900" viewBox="0 0 1240 900">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 L0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">LocalHardenedRunner · landlock Linux 回退档（bwrap 缺失时的内核级备选）</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2027-01-02 · 协议零改动（P6）：同一 local-hardened 档内 Linux 选择链 bwrap → landlock → 拒绝执行 · 上游图 2027-01-02-sandbox-local-hardened.svg 只追加不覆盖</text>
+
+  <!-- Row 1 · 选择链 -->
+  <text x="40" y="100" fill="#7c899d" font-size="10">hardened._select_backend（fail-closed：任一环不满足 → ran=False / PiProcessError，绝不静默回退无沙箱 local）</text>
+  <g>
+    <rect x="40" y="110" width="360" height="110" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".55"/>
+    <text x="56" y="137" fill="#e6ebf4" font-size="14" font-weight="600">bwrap（Linux 首选 · 不变）</text>
+    <text x="56" y="158" fill="#7c899d" font-size="10">二进制存在 → 首选（argv 包装，--ro-bind / / + --unshare-net）</text>
+    <text x="56" y="176" fill="#7c899d" font-size="10">桩测试未实测（P2 如实，Item 34 先例）</text>
+    <text x="56" y="200" fill="#657187" font-size="10">缺二进制 → 落入 landlock 候选</text>
+  </g>
+  <g>
+    <rect x="440" y="110" width="430" height="110" rx="12" fill="#111722" stroke="#6ee7a0" stroke-opacity=".7"/>
+    <text x="456" y="137" fill="#e6ebf4" font-size="14" font-weight="600">landlock（新增回退 · webchat/sandbox/landlock.py）</text>
+    <text x="456" y="158" fill="#7c899d" font-size="10">无包装二进制：bwrap 缺失且内核 landlock ABI ≥ 4（内核 ≥ 6.7）才可选</text>
+    <text x="456" y="176" fill="#7c899d" font-size="10">ctypes 直调 syscall 444/445/446 + prctl(NO_NEW_PRIVS)，零 pip/npm 依赖（P1/P8）</text>
+    <text x="456" y="200" fill="#657187" font-size="10">探测（macOS ENOSYS→0）/ ABI&lt;4 → 拒绝执行</text>
+  </g>
+  <g>
+    <rect x="910" y="110" width="290" height="110" rx="12" fill="#111722" stroke="#ff8a8a" stroke-opacity=".5"/>
+    <text x="926" y="137" fill="#e6ebf4" font-size="14" font-weight="600">拒绝执行（fail-closed）</text>
+    <text x="926" y="158" fill="#7c899d" font-size="10">脚本面：RunResult ran=False + reason 指明</text>
+    <text x="926" y="176" fill="#7c899d" font-size="10">WEBCHAT_SANDBOX=local 显式回退（dev-only）</text>
+    <text x="926" y="200" fill="#657187" font-size="10">pi 面：PiProcessError → 既有 pi→mini 回退</text>
+  </g>
+  <line x1="400" y1="165" x2="440" y2="165" stroke="#566276" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="870" y1="165" x2="910" y2="165" stroke="#566276" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- Row 2 · landlock 机制 -->
+  <text x="40" y="255" fill="#7c899d" font-size="10">landlock 机制（白名单模型：只有 allow 规则、无 deny；无包装二进制 → 约束在子进程内挂载）</text>
+  <g>
+    <rect x="40" y="265" width="560" height="150" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".4"/>
+    <text x="56" y="292" fill="#e6ebf4" font-size="14" font-weight="600">父进程：探测 + 规则构造（线程安全，build 阶段）</text>
+    <text x="56" y="314" fill="#7c899d" font-size="10">① probe_abi：landlock_create_ruleset(NULL,0,VERSION) → ABI；&lt;4 拒绝</text>
+    <text x="56" y="332" fill="#7c899d" font-size="10">② build_fs_rules：自 / 逐层枚举——不含特殊路径的子树整树只读放行；</text>
+    <text x="56" y="350" fill="#7c899d" font-size="10">　含凭据/可写面的子树不下钻不放规则（凭据 8 项连列举都不可）；</text>
+    <text x="56" y="368" fill="#7c899d" font-size="10">　可写面 = WORKSPACE/TMPSPACE/DATASPACE 各一条读写规则（含 REFER/TRUNCATE）</text>
+    <text x="56" y="390" fill="#657187" font-size="10">规则互不重叠（多层级规则取交集，重叠会压掉写权限）；软链不建规则（收紧方向）</text>
+  </g>
+  <g>
+    <rect x="640" y="265" width="560" height="150" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".4"/>
+    <text x="656" y="292" fill="#e6ebf4" font-size="14" font-weight="600">子进程：Popen preexec 钩子（fork 后 exec 前施加）</text>
+    <text x="656" y="314" fill="#7c899d" font-size="10">create_ruleset(handled_fs 全位, handled_net=脚本档 BIND/CONNECT_TCP) → add_rule×N</text>
+    <text x="656" y="332" fill="#7c899d" font-size="10">→ prctl(PR_SET_NO_NEW_PRIVS) → restrict_self → exec；任一步失败拒绝 exec</text>
+    <text x="656" y="350" fill="#7c899d" font-size="10">脚本档（network=False）：托管 TCP 不授端口规则 = TCP 全断（断网）</text>
+    <text x="656" y="368" fill="#7c899d" font-size="10">pi 档（network=True）：只托管 BIND_TCP = 不放行 inbound/bind；CONNECT 不托管 = 出站放行（同 seatbelt net 档）</text>
+    <text x="656" y="390" fill="#657187" font-size="10">接线：LocalHardenedRunner._preexec_hook（新挂钩）/ HardenedPiProcessFactory.__call__</text>
+  </g>
+
+  <!-- Row 3 · 消费面与协议不变 -->
+  <g>
+    <rect x="40" y="445" width="1160" height="120" rx="12" fill="#111722" stroke="#6ee7a0" stroke-opacity=".5"/>
+    <text x="56" y="472" fill="#e6ebf4" font-size="14" font-weight="600">协议零改动（P6）· 语义对齐借用清单 §三-1</text>
+    <text x="56" y="494" fill="#7c899d" font-size="10">in/out 目录契约、artifacts、code_mode 回调、rlimit、RunRequest/RunResult 全部不变；landlock 档 argv 与 local 完全同形，OS 约束经 preexec 挂载（seatbelt/bwrap 仍走 argv 包装 + 原样 _safe_limit）</text>
+    <text x="56" y="514" fill="#7c899d" font-size="10">可写面 in/out 根（脚本档三者同为运行根）/ 其余只读 / 凭据拒读清单 8 项（与 seatbelt 同一 credential_deny_params，单一真相源）/ 脚本档断网 / fail-closed</text>
+    <text x="56" y="540" fill="#657187" font-size="10">local.py 新增 _preexec_hook 缺省 None（无 landlock 时 preexec_fn 仍是 _safe_limit，逐字节等价，P3）</text>
+  </g>
+
+  <!-- Row 4 · 已知降级与测试态 -->
+  <g>
+    <rect x="40" y="595" width="560" height="150" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".5"/>
+    <text x="56" y="622" fill="#e6ebf4" font-size="14" font-weight="600">landlock 已知降级（有意，P2 如实，README 偏差表已声明）</text>
+    <text x="56" y="644" fill="#7c899d" font-size="10">① 断网仅 TCP 语义：UDP / Unix socket 不在 landlock 网络控制面</text>
+    <text x="56" y="662" fill="#7c899d" font-size="10">　（弱于 bwrap --unshare-net 与 seatbelt deny network*）</text>
+    <text x="56" y="680" fill="#7c899d" font-size="10">② 含特殊路径的目录本身不可列举（/ 与 $HOME；深层文件读取不受影响）</text>
+    <text x="56" y="698" fill="#7c899d" font-size="10">③ 无挂载隔离：全盘「只读」是访问位语义，文件系统仍可见（与 seatbelt 同档）</text>
+    <text x="56" y="724" fill="#f4c47a" font-size="10">ABI 门槛 ≥4（内核 ≥6.7）：v2 REFER / v3 TRUNCATE / v4 TCP 任一缺失 = 洞 → 统一拒绝</text>
+  </g>
+  <g>
+    <rect x="640" y="595" width="560" height="150" rx="12" fill="#111722" stroke="#ff8a8a" stroke-opacity=".45"/>
+    <text x="656" y="622" fill="#e6ebf4" font-size="14" font-weight="600">测试态（P2 如实：未实测，同 bwrap 先例）</text>
+    <text x="656" y="644" fill="#7c899d" font-size="10">本开发机 macOS（probe ENOSYS）→ 交付纯逻辑单测 + 桩测试：</text>
+    <text x="656" y="662" fill="#7c899d" font-size="10">位协商 / 规则构造（真实文件系统树）/ 选择链 / syscall 序列与失败注入 /</text>
+    <text x="656" y="680" fill="#7c899d" font-size="10">runner 与 pi 工厂集成态（mock Popen）/ local 档 preexec 零回归（P3）</text>
+    <text x="656" y="724" fill="#ff8a8a" font-size="10">真实 Linux 执行未实测 → 与 bwrap 同构语义用例列入 Phase B-1 部署门禁复跑</text>
+  </g>
+
+  <text x="40" y="786" fill="#657187" font-size="10">回退链（不变）：WEBCHAT_SANDBOX=local（dev-only）· WEBCHAT_PI_SANDBOX_HARDENED=0（pi 裸跑，仅受控环境）· macOS seatbelt 路径零改动</text>
+  <text x="40" y="812" fill="#4a5568" font-size="9">worker: soapfish worktree · 分支 rexxie0118/feat-landlock-linux-fallback · 基于 origin/main e4b826a · 主 checkout 未动</text>
+</svg>
