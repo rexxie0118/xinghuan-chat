@@ -122,6 +122,25 @@ class FakeBots:
         return None
 
 
+class FlakyTools(FakeTools):
+    """指定工具前 fail_times 次调用失败，之后恢复（模拟瞬态故障）。"""
+
+    def __init__(self, fail_tool, fail_times, **kw):
+        super().__init__(**kw)
+        self._fail_tool = fail_tool
+        self._fail_times = fail_times
+
+    def call(self, name, arguments):
+        self.calls.append((name, dict(arguments or {})))
+        if name == self._fail_tool and self._fail_times > 0:
+            self._fail_times -= 1
+            return SimpleNamespace(ok=False, is_error=True, content="瞬态故障", structured=None)
+        if name in self.fail:
+            return SimpleNamespace(ok=False, is_error=True, content="工具执行失败", structured=None)
+        content = self.responses.get(name, f"ok:{name}")
+        return SimpleNamespace(ok=True, is_error=False, content=content, structured={"echo": arguments})
+
+
 MANAGER = {"id": "mgr-1", "username": "mgr", "role": "manager", "department": "产品部"}
 OTHER_MANAGER = {"id": "mgr-2", "username": "mgr2", "role": "manager", "department": "销售部"}
 MEMBER = {"id": "u-1", "username": "alice", "role": "member", "department": "产品部"}
@@ -1427,6 +1446,227 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(table, tables)
         # 幂等：重复 init_db 不报错。
         init_db(self.db_path)
+
+    # ------------------------------------------ L4 节点级 retry（Item 23）
+
+    def retry_dsl(self, *, retry=None, irreversible=False):
+        """flaky → end 线性流：flaky 可注入瞬态失败/不可逆语义。"""
+        flaky = {"id": "flaky", "type": "tool_step", "tool": "test.flaky"}
+        if irreversible:
+            flaky["irreversible"] = True
+        if retry is not None:
+            flaky["retry"] = retry
+        return {
+            "name": "retry-flow",
+            "nodes": [flaky, {"id": "end", "type": "tool_step", "tool": "test.echo"}],
+            "edges": [{"from": "flaky", "to": "end"}],
+        }
+
+    def flaky_tools(self, *, fail_times):
+        """前 fail_times 次调用 test.flaky 失败，之后成功（模拟瞬态故障）。"""
+        return FlakyTools("test.flaky", fail_times, known={"test.flaky", "test.echo"})
+
+    def flaky_calls(self):
+        return sum(1 for name, _ in self.tools.calls if name == "test.flaky")
+
+    def test_retry_field_validation_and_default_semantics(self):
+        # 合法形状：平铺或收进 params 均落入节点 params（进 input_hash）。
+        spec = parse_dsl(self.retry_dsl(retry={"max_attempts": 2, "backoff_seconds": 5}))
+        self.assertEqual(spec.node_map["flaky"].params["retry"],
+                         {"max_attempts": 2, "backoff_seconds": 5})
+        spec = parse_dsl(self.retry_dsl(retry={"max_attempts": 3}))
+        self.assertEqual(spec.node_map["flaky"].params["retry"],
+                         {"max_attempts": 3},
+                         "params 保原样（不注入默认值）；缺省 backoff 由运行期补 0")
+        # 非法形状逐项拒绝（P2 显式失败，不静默忽略）。
+        bad = [
+            {"retry": "x"},
+            {"retry": {}},
+            {"retry": {"max_attempts": 0}},
+            {"retry": {"max_attempts": 4}},          # 超硬顶 3（P8）
+            {"retry": {"max_attempts": True}},       # 布尔不算整数
+            {"retry": {"max_attempts": "2"}},
+            {"retry": {"max_attempts": 2, "backoff_seconds": -1}},
+            {"retry": {"max_attempts": 2, "backoff_seconds": 31}},  # 超退避护栏
+            {"retry": {"max_attempts": 2, "backoff_seconds": True}},
+            {"retry": {"max_attempts": 2, "unknown": 1}},           # 未知键拒绝
+        ]
+        for extra in bad:
+            with self.assertRaises(WorkflowError):
+                parse_dsl(self.retry_dsl(retry=extra["retry"]))
+
+    def test_retry_on_irreversible_node_rejected_at_definition_level(self):
+        # tool_step irreversible + retry：定义级拒绝（P2 显式失败）。
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(self.retry_dsl(retry={"max_attempts": 2}, irreversible=True))
+        self.assertIn("定义级拒绝", str(ctx.exception))
+        # 非工具节点也可声明 irreversible（运行期哨兵对任意节点生效）——
+        # 定义级拒绝必须镜像同一语义，不留旁路。
+        dsl = self.retry_dsl(retry={"max_attempts": 2})
+        dsl["nodes"][0] = {"id": "flaky", "type": "llm_step",
+                           "prompt": "x", "irreversible": True,
+                           "retry": {"max_attempts": 2}}
+        with self.assertRaises(WorkflowError) as ctx:
+            parse_dsl(dsl)
+        self.assertIn("irreversible", str(ctx.exception))
+        # 对照：不带 retry 的 irreversible 节点仍照常解析（默认行为零变化）。
+        # 用 llm_step 携带 irreversible（无 gate 前置要求，运行期哨兵同样生效）。
+        dsl = self.retry_dsl()
+        dsl["nodes"][0] = {"id": "flaky", "type": "llm_step",
+                           "prompt": "x", "irreversible": True}
+        spec = parse_dsl(dsl)
+        self.assertTrue(spec.node_map["flaky"].params.get("irreversible"))
+        self.assertNotIn("retry", spec.node_map["flaky"].params)
+
+    def test_retry_disabled_by_default_zero_behavior_change(self):
+        """不写 retry 的既有 workflow 零感知：首败即实例失败，无重试事件。"""
+        self.seed_user()
+        self.tools = self.flaky_tools(fail_times=1)
+        engine = self.engine()
+        definition = self.approved_definition(engine, self.retry_dsl())
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(self.flaky_calls(), 1, "默认关：一次失败即止，不自动重试")
+        journal = engine.list_journal(summary["instance_id"])
+        self.assertEqual([e.status for e in journal], ["failed"])
+        events = [e["event_type"] for e in engine.list_events(summary["instance_id"])]
+        self.assertNotIn("node_retry_scheduled", events)
+        self.assertNotIn("node_retry_exhausted", events)
+        self.assertIn("node_failed", events)
+
+    def test_retry_succeeds_after_transient_failure(self):
+        self.seed_user()
+        self.tools = self.flaky_tools(fail_times=1)
+        engine = self.engine()
+        definition = self.approved_definition(
+            engine, self.retry_dsl(retry={"max_attempts": 3, "backoff_seconds": 0})
+        )
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(self.flaky_calls(), 2, "瞬态失败后第 2 次尝试成功")
+        journal = engine.list_journal(instance_id)
+        self.assertEqual([e.status for e in journal if e.node_id == "flaky"],
+                         ["failed", "done"], "失败条目保持 append-only，成功条目紧随")
+        retries = [e for e in engine.list_events(instance_id)
+                   if e["event_type"] == "node_retry_scheduled"]
+        self.assertEqual(len(retries), 1)
+        self.assertEqual(retries[0]["payload"]["attempt"], 1)
+        self.assertEqual(retries[0]["payload"]["max_attempts"], 3)
+        starts = [e for e in engine.list_events(instance_id)
+                  if e["event_type"] == "node_started" and e["payload"]["node_id"] == "flaky"]
+        self.assertEqual([e["payload"]["attempt"] for e in starts], [1, 2],
+                         "每次真实尝试都留 node_started 审计（含 attempt 序号）")
+        self.assertNotIn("node_retry_exhausted",
+                         [e["event_type"] for e in engine.list_events(instance_id)])
+
+    def test_retry_exhaustion_fails_with_audit_trail(self):
+        self.seed_user()
+        self.tools = self.flaky_tools(fail_times=999)
+        engine = self.engine()
+        definition = self.approved_definition(
+            engine, self.retry_dsl(retry={"max_attempts": 2, "backoff_seconds": 0})
+        )
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(self.flaky_calls(), 2, "恰好执行 max_attempts 次，不超限")
+        journal = engine.list_journal(instance_id)
+        self.assertEqual([e.status for e in journal], ["failed", "failed"],
+                         "每次尝试各留一条 failed 条目（P5 真相层）")
+        exhausted = [e for e in engine.list_events(instance_id)
+                     if e["event_type"] == "node_retry_exhausted"]
+        self.assertEqual(len(exhausted), 1)
+        self.assertEqual(exhausted[0]["payload"]["attempts"], 2)
+        self.assertEqual(exhausted[0]["payload"]["max_attempts"], 2)
+        self.assertIn("node_failed", [e["event_type"] for e in engine.list_events(instance_id)])
+
+    def test_retry_backoff_sleeps_between_attempts(self):
+        self.seed_user()
+        self.tools = self.flaky_tools(fail_times=1)
+        engine = self.engine()
+        definition = self.approved_definition(
+            engine, self.retry_dsl(retry={"max_attempts": 3, "backoff_seconds": 7})
+        )
+        with patch("webchat.workflow.time.sleep") as fake_sleep:
+            summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "completed")
+        fake_sleep.assert_called_once_with(7)
+
+    def test_retry_input_hash_reuse_and_manual_resume_paths(self):
+        """坑④：retry 入 params 改变 input_hash——本地复用路径全盖。
+
+        flaky（带 retry，瞬态失败一次）→ check（llm）→ submit（持续失败）。
+        纵跨：自动重试成功后的复用、耗尽后 resume(type='retry') 真实重执行、
+        崩溃重入全部复用（失败条目透明跳过 + 同哈希 done 条目复用）。
+        """
+        self.seed_user()
+        dsl = self.retry_dsl(retry={"max_attempts": 2, "backoff_seconds": 0})
+        dsl["nodes"].extend([
+            {"id": "check", "type": "llm_step", "prompt": "核对 {flaky}"},
+            {"id": "submit", "type": "tool_step", "tool": "test.submit"},
+        ])
+        dsl["edges"].extend([{"from": "end", "to": "check"},
+                             {"from": "check", "to": "submit"}])
+        self.tools = self.flaky_tools(fail_times=1)
+        self.tools.fail.add("test.submit")
+        engine = self.engine()
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertEqual(summary["status"], "failed")  # submit 持续失败
+        self.assertEqual([e.status for e in engine.list_journal(instance_id)],
+                         ["failed", "done", "done", "done", "failed"],
+                         "flaky 重试成功（failed+done）→ end done → check done → submit failed")
+        chat_calls, tool_calls = self.chat.calls, len(self.tools.calls)
+
+        # 修复 submit 后 resume(type='retry')：flaky 的 done 条目按 retry-入-
+        # params 后的同一 input_hash 复用（不重跑），submit 真实重执行。
+        self.tools.fail.discard("test.submit")
+        summary = engine.resume(instance_id, {"type": "retry"})
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(self.chat.calls, chat_calls, "check 步不得重跑")
+        self.assertEqual(self.flaky_calls(), 2, "flaky 成功条目复用，不得第三次执行")
+        self.assertEqual(sum(1 for name, _ in self.tools.calls if name == "test.submit"), 2)
+
+        # 崩溃重入：journal 前缀重放跨过中间 failed 条目，零新调用。
+        chat_calls, tool_calls = self.chat.calls, len(self.tools.calls)
+        self.simulate_crash(instance_id)
+        self.assertEqual(engine.run(instance_id)["status"], "completed")
+        self.assertEqual(self.chat.calls, chat_calls)
+        self.assertEqual(len(self.tools.calls), tool_calls)
+
+    def test_retry_never_applies_to_suspend_paths(self):
+        """挂起（审批/预算）不是失败：retry 不介入等待外部事件的路径。"""
+        self.seed_user()
+        dsl = {
+            "name": "retry-suspend",
+            "budget": {"max_llm_calls": 1},
+            "nodes": [
+                {"id": "gate", "type": "approval_gate", "approvers": "manager(scope)",
+                 "retry": {"max_attempts": 3}},
+                {"id": "one", "type": "llm_step", "prompt": "第一步"},
+                {"id": "two", "type": "llm_step", "prompt": "第二步",
+                 "retry": {"max_attempts": 3}},
+            ],
+            "edges": [{"from": "gate", "to": "one"}, {"from": "one", "to": "two"}],
+        }
+        engine = self.engine()
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "approval_pending")
+        events = [e["event_type"] for e in engine.list_events(summary["instance_id"])]
+        self.assertNotIn("node_retry_scheduled", events)
+        # 审批通过后：预算耗尽同样不重试（预算是墙，P8）。
+        summary = engine.resume(summary["instance_id"], {
+            "type": "approval", "node_id": "gate", "decision": "approved",
+            "actor": MANAGER,
+        })
+        self.assertEqual(summary["status"], "suspended")
+        self.assertEqual(summary["suspend_reason"], "budget_exhausted")
+        events = [e["event_type"] for e in engine.list_events(summary["instance_id"])]
+        self.assertNotIn("node_retry_scheduled", events)
 
 
 def Decimalish(value):

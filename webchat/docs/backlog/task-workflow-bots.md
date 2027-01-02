@@ -117,6 +117,18 @@
 `webchat/runtime/plugins.py` 的 register_capability 注册（同 hooks/tools 的既有形状）。
 新增节点类型 = 新注册一个 capability，引擎只面向 `kind="workflow_node"` 协议编程。
 
+**节点级 retry（Item 23，L4 feedback 欠层）**：节点可选携带
+`"retry": {"max_attempts": 1-3, "backoff_seconds": 0-30}`——两个上限是定义级硬顶
+（P8 预算面，无配置开关）；退避为进程内 sleep。**缺省 = 不重试，既有 workflow 零感知**。
+约束：① 只适用于可逆节点——`irreversible: true` 节点声明 retry 在定义级拒绝
+（P2 显式失败；不可逆步骤的人工重试走 `resume(type='retry', force_side_effect=true)`）；
+② journal 语义零改动：每次尝试写 journal `failed` 条目（append-only，前缀重放透明
+跳过），成功条目同哈希紧随其后；③ 重试留审计痕迹：`node_started(attempt)` /
+`node_retry_scheduled`（attempt/max_attempts/error）/ `node_retry_exhausted`
+（最终失败）事件；④ 挂起路径（审批/补槽/预算/bot_wait）不是失败，retry 不介入；
+⑤ retry 入 params 后该节点 input_hash 变化——同一定义内自洽，跨恢复复用按同一
+哈希命中（测试覆盖）。
+
 **引擎本体为内置模块，不做插件**——理由：执行面开放、信任边界收紧的既定中间态。
 节点 handler 是可插拔的开放面（第三方/新类型可扩展）；调度器、journal 重放器、状态机
 是 P1/P9 核心面，进 webchat 进程内置（trusted in-process，与 webchat/plugins 的

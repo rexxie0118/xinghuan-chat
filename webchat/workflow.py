@@ -38,6 +38,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -95,6 +96,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_nodes": 200,
     "default_budget": {"max_llm_calls": 40, "max_total_tokens": 200000},
 }
+
+#: L4 节点级 retry 硬顶（P8 预算面）：重试次数与进程内退避秒数的定义级上限。
+#: 不设配置开关——护栏必须是「模型错了也依然成立的墙」（#23 L2 判据）。
+RETRY_MAX_ATTEMPTS_CAP = 3
+RETRY_BACKOFF_CAP_SECONDS = 30
+_RETRY_PARAM_KEYS = frozenset({"max_attempts", "backoff_seconds"})
 
 _SAFE_NODE_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _PLACEHOLDER_RE = re.compile(
@@ -606,7 +613,51 @@ def _validate_node(raw: Any) -> NodeSpec:
     elif node_type == "bot_step":
         bot = str(params.get("bot") or "").strip()
         _require(bot, f"节点 {node_id}（bot_step）缺少 bot（目标 bot 的 id 或名称）")
+    # L4 节点级 retry（Item 23）：可选字段，缺省 = 单次尝试，行为零变化。
+    retry_raw = params.get("retry")
+    if retry_raw is not None:
+        _require(
+            isinstance(retry_raw, dict) and "max_attempts" in retry_raw
+            and set(retry_raw) <= _RETRY_PARAM_KEYS,
+            f"节点 {node_id} 的 retry 必须是对象：max_attempts（必填）与 "
+            f"backoff_seconds（可选）两个键，得到 {retry_raw!r}",
+        )
+        max_attempts = retry_raw["max_attempts"]
+        _require(
+            isinstance(max_attempts, int) and not isinstance(max_attempts, bool)
+            and 1 <= max_attempts <= RETRY_MAX_ATTEMPTS_CAP,
+            f"节点 {node_id} 的 retry.max_attempts 必须是 1-{RETRY_MAX_ATTEMPTS_CAP}"
+            f" 的整数（P8 次数硬顶 {RETRY_MAX_ATTEMPTS_CAP}），得到 {max_attempts!r}",
+        )
+        backoff_seconds = retry_raw.get("backoff_seconds", 0)
+        _require(
+            isinstance(backoff_seconds, int) and not isinstance(backoff_seconds, bool)
+            and 0 <= backoff_seconds <= RETRY_BACKOFF_CAP_SECONDS,
+            f"节点 {node_id} 的 retry.backoff_seconds 必须是 0-{RETRY_BACKOFF_CAP_SECONDS}"
+            f" 的整数（进程内退避护栏），得到 {backoff_seconds!r}",
+        )
+        # retry 只适用于可逆节点：不可逆副作用与自动重试语义冲突——副作用
+        # 一旦执行即不可撤销，写前哨兵只防重复执行、不提供撤销（no-undo
+        # 只有「人签字」，重试分数不存在）。P2 显式失败：定义级拒绝，不是
+        # 静默忽略；确需人工重试走 resume(type='retry', force_side_effect=true)。
+        _require(
+            not bool(params.get("irreversible")),
+            f"节点 {node_id}（irreversible=true）声明 retry 被定义级拒绝："
+            "不可逆副作用不可自动重试（写前哨兵/no-undo 语义）；确需人工重试，"
+            "用 resume(type='retry', force_side_effect=true) 显式接管",
+        )
     return NodeSpec(id=node_id, type=node_type, params=params)
+
+
+def _node_retry_policy(node: NodeSpec) -> dict[str, int] | None:
+    """读取节点 retry 字段（定义级已校验形状）；缺省返回 None = 行为零变化。"""
+    raw = node.params.get("retry")
+    if raw is None:
+        return None
+    return {
+        "max_attempts": int(raw["max_attempts"]),
+        "backoff_seconds": int(raw.get("backoff_seconds") or 0),
+    }
 
 
 def parse_dsl(data: Any, *, max_nodes: int = 200) -> WorkflowSpec:
@@ -3271,143 +3322,203 @@ class WorkflowEngine:
                                 status="started",
                             )
                             next_position += 1
-                    events = self._load_events(conn, instance_id)
-                    scope_snapshot = instance.get("scope_snapshot") or {}
-                    ctx = NodeContext(
-                        engine=self,
-                        instance=instance,
-                        spec=spec,
-                        node=node,
-                        inputs=inputs,
-                        slots=slots,
-                        input_hash=input_hash,
-                        events=events,
-                        budget=budget,
-                        tool_whitelist=frozenset(
-                            str(tool) for tool in (scope_snapshot.get("tools") or [])
-                        ),
-                        bot_snapshots=dict(scope_snapshot.get("bots") or {}),
-                        conn=conn,
+                    # L4 节点级 retry（Item 23）：仅在节点声明 retry 字段时启用
+                    #（缺省 = 单次尝试，行为零变化）；只对可逆节点开放——
+                    # irreversible + retry 已在定义级被 _validate_node 拒绝，
+                    # 故本循环不与写前哨兵/force 接管路径交叉。中间失败写
+                    # journal failed 条目（P5 真相层，重放透明跳过，语义零改动），
+                    # 重试留审计痕迹（attempt 次数/最终失败），退避为进程内 sleep。
+                    retry_policy = _node_retry_policy(node)
+                    max_attempts = int(retry_policy["max_attempts"]) if retry_policy else 1
+                    backoff_seconds = (
+                        int(retry_policy.get("backoff_seconds") or 0) if retry_policy else 0
                     )
-                    with conn:
-                        self._append_event(
-                            conn, instance_id, "node_started",
-                            {"node_id": node.id, "node_type": node.type,
-                             "input_hash": input_hash[:8]},
+                    attempt = 0
+                    while True:
+                        attempt += 1
+                        events = self._load_events(conn, instance_id)
+                        scope_snapshot = instance.get("scope_snapshot") or {}
+                        ctx = NodeContext(
+                            engine=self,
+                            instance=instance,
+                            spec=spec,
+                            node=node,
+                            inputs=inputs,
+                            slots=slots,
+                            input_hash=input_hash,
+                            events=events,
+                            budget=budget,
+                            tool_whitelist=frozenset(
+                                str(tool) for tool in (scope_snapshot.get("tools") or [])
+                            ),
+                            bot_snapshots=dict(scope_snapshot.get("bots") or {}),
+                            conn=conn,
                         )
-                    try:
-                        result = self._dispatch(node, ctx)
-                    except WorkflowBudgetExceeded as exc:
                         with conn:
-                            node_states[node.id] = "pending"
-                            self._save_instance(
-                                conn, instance_id, node_states=node_states,
-                                status="suspended",
-                                suspend_reason="budget_exhausted",
-                                current_node_id=node.id, usage=budget.usage_dict(),
-                            )
                             self._append_event(
-                                conn, instance_id, "budget_exhausted",
-                                {
-                                    "node_id": node.id,
-                                    "message": str(exc),
-                                    "usage": budget.usage_dict(),
-                                },
+                                conn, instance_id, "node_started",
+                                {"node_id": node.id, "node_type": node.type,
+                                 "input_hash": input_hash[:8], "attempt": attempt},
                             )
-                        self._post_progress(instance, f"工作流挂起：实例预算耗尽（{exc}）")
-                        instance["status"] = "suspended"
-                        instance["suspend_reason"] = "budget_exhausted"
-                        instance["node_states"] = node_states
-                        instance["current_node_id"] = node.id
-                        return _instance_summary(instance)
-                    except WorkflowError as exc:
-                        result = NodeResult(status="failed", error=str(exc))
-                    except Exception as exc:  # noqa: BLE001 — P5：失败也要进 journal 真相层
-                        LOG.warning("workflow node %s crashed: %s", node.id, exc)
-                        result = NodeResult(status="failed", error=f"{type(exc).__name__}: {exc}")
+                        try:
+                            result = self._dispatch(node, ctx)
+                        except WorkflowBudgetExceeded as exc:
+                            # 预算是墙不是可重试失败（P8）：重试不得烧穿预算面。
+                            with conn:
+                                node_states[node.id] = "pending"
+                                self._save_instance(
+                                    conn, instance_id, node_states=node_states,
+                                    status="suspended",
+                                    suspend_reason="budget_exhausted",
+                                    current_node_id=node.id, usage=budget.usage_dict(),
+                                )
+                                self._append_event(
+                                    conn, instance_id, "budget_exhausted",
+                                    {
+                                        "node_id": node.id,
+                                        "message": str(exc),
+                                        "usage": budget.usage_dict(),
+                                    },
+                                )
+                            self._post_progress(instance, f"工作流挂起：实例预算耗尽（{exc}）")
+                            instance["status"] = "suspended"
+                            instance["suspend_reason"] = "budget_exhausted"
+                            instance["node_states"] = node_states
+                            instance["current_node_id"] = node.id
+                            return _instance_summary(instance)
+                        except WorkflowError as exc:
+                            result = NodeResult(status="failed", error=str(exc))
+                        except Exception as exc:  # noqa: BLE001 — P5：失败也要进 journal 真相层
+                            LOG.warning("workflow node %s crashed: %s", node.id, exc)
+                            result = NodeResult(status="failed", error=f"{type(exc).__name__}: {exc}")
 
-                    if result.status == "done":
-                        with conn:
-                            journal.append(
-                                instance_id,
-                                position=next_position,
-                                node_id=node.id,
-                                input_hash=input_hash,
-                                output=result.output,
-                                status="done",
+                        if result.status == "done":
+                            with conn:
+                                journal.append(
+                                    instance_id,
+                                    position=next_position,
+                                    node_id=node.id,
+                                    input_hash=input_hash,
+                                    output=result.output,
+                                    status="done",
+                                )
+                                next_position += 1
+                                outputs[node.id] = result.output
+                                node_states[node.id] = "done"
+                                if node.type == "condition":
+                                    # 声明式路由：未选中的分支目标全部剪枝
+                                    #（含无匹配时 fallthrough 的全量剪枝）。
+                                    for branch in node.params.get("branches") or []:
+                                        target = str(branch.get("to") or "")
+                                        if target and target != result.route:
+                                            if node_states.get(target) == "pending":
+                                                node_states[target] = "skipped"
+                                self._save_instance(
+                                    conn, instance_id, node_states=node_states,
+                                    current_node_id=node.id, usage=budget.usage_dict(),
+                                )
+                                self._append_event(
+                                    conn, instance_id, "node_output",
+                                    {
+                                        "node_id": node.id,
+                                        "input_hash": input_hash[:8],
+                                        "route": result.route,
+                                    },
+                                )
+                            self._post_progress(
+                                instance,
+                                f"第 {sum(1 for s in node_states.values() if s == 'done')}"
+                                f"/{len(node_states)} 步「{node.id}」（{node.type}）完成",
                             )
-                            next_position += 1
-                            outputs[node.id] = result.output
-                            node_states[node.id] = "done"
-                            if node.type == "condition":
-                                # 声明式路由：未选中的分支目标全部剪枝
-                                #（含无匹配时 fallthrough 的全量剪枝）。
-                                for branch in node.params.get("branches") or []:
-                                    target = str(branch.get("to") or "")
-                                    if target and target != result.route:
-                                        if node_states.get(target) == "pending":
-                                            node_states[target] = "skipped"
-                            self._save_instance(
-                                conn, instance_id, node_states=node_states,
-                                current_node_id=node.id, usage=budget.usage_dict(),
+                            break
+                        elif result.status == "suspend":
+                            _require(
+                                result.suspend_reason in VALID_SUSPEND_REASONS,
+                                f"节点 {node.id} 返回未知挂起原因 {result.suspend_reason!r}",
                             )
-                            self._append_event(
-                                conn, instance_id, "node_output",
-                                {
-                                    "node_id": node.id,
-                                    "input_hash": input_hash[:8],
-                                    "route": result.route,
-                                },
+                            # 挂起不是失败：等待外部事件的重试无意义，retry 不介入。
+                            with conn:
+                                node_states[node.id] = "pending"
+                                self._save_instance(
+                                    conn, instance_id, node_states=node_states,
+                                    status="suspended",
+                                    suspend_reason=result.suspend_reason,
+                                    current_node_id=node.id, usage=budget.usage_dict(),
+                                )
+                                self._append_event(
+                                    conn, instance_id, "instance_suspended",
+                                    {
+                                        "node_id": node.id,
+                                        "reason": result.suspend_reason,
+                                        "detail": _jsonable(result.output or {}),
+                                    },
+                                )
+                            self._post_progress(
+                                instance,
+                                f"工作流挂起（{result.suspend_reason}，节点 {node.id}），等待外部事件恢复",
                             )
-                        self._post_progress(
-                            instance,
-                            f"第 {sum(1 for s in node_states.values() if s == 'done')}"
-                            f"/{len(node_states)} 步「{node.id}」（{node.type}）完成",
-                        )
-                    elif result.status == "suspend":
-                        _require(
-                            result.suspend_reason in VALID_SUSPEND_REASONS,
-                            f"节点 {node.id} 返回未知挂起原因 {result.suspend_reason!r}",
-                        )
-                        with conn:
-                            node_states[node.id] = "pending"
-                            self._save_instance(
-                                conn, instance_id, node_states=node_states,
-                                status="suspended",
-                                suspend_reason=result.suspend_reason,
-                                current_node_id=node.id, usage=budget.usage_dict(),
+                            if result.suspend_reason == "bot_wait":
+                                # bot_step 已派发事件入真相层，这里补发队列任务
+                                #（best-effort，P4）；丢失由 run() 重派发兑底。
+                                self._dispatch_bot_step_job(
+                                    instance, node.id, str((result.output or {}).get("input_hash") or "")
+                                )
+                            instance["status"] = "suspended"
+                            instance["suspend_reason"] = result.suspend_reason
+                            instance["node_states"] = node_states
+                            instance["current_node_id"] = node.id
+                            summary = _instance_summary(instance)
+                            summary["suspend_detail"] = _jsonable(result.output or {})
+                            return summary
+                        else:
+                            error_text = str(result.error or "unknown failure")
+                            if attempt < max_attempts:
+                                # 中间失败：journal failed 条目（重放透明跳过，
+                                # 语义零改动）+ 重试审计事件（P5 真相层）。
+                                with conn:
+                                    WorkflowJournal(conn).mark_failed(
+                                        instance_id,
+                                        position=next_position,
+                                        node_id=node.id,
+                                        input_hash=input_hash,
+                                        error=error_text,
+                                    )
+                                    next_position += 1
+                                    self._append_event(
+                                        conn, instance_id, "node_retry_scheduled",
+                                        {
+                                            "node_id": node.id,
+                                            "attempt": attempt,
+                                            "max_attempts": max_attempts,
+                                            "input_hash": input_hash[:8],
+                                            "error": error_text[:300],
+                                        },
+                                    )
+                                self._post_progress(
+                                    instance,
+                                    f"节点 {node.id} 第 {attempt}/{max_attempts} 次尝试失败，"
+                                    f"安排重试（退避 {backoff_seconds}s）：{error_text[:120]}",
+                                )
+                                if backoff_seconds > 0:
+                                    time.sleep(backoff_seconds)
+                                continue
+                            if retry_policy:
+                                # 重试耗尽：留 attempt 次数/最终失败审计痕迹（P5）。
+                                with conn:
+                                    self._append_event(
+                                        conn, instance_id, "node_retry_exhausted",
+                                        {
+                                            "node_id": node.id,
+                                            "attempts": attempt,
+                                            "max_attempts": max_attempts,
+                                            "input_hash": input_hash[:8],
+                                        },
+                                    )
+                            return self._fail_instance(
+                                conn, instance, node_states, node.id,
+                                error_text, budget,
+                                input_hash=input_hash, position=next_position,
                             )
-                            self._append_event(
-                                conn, instance_id, "instance_suspended",
-                                {
-                                    "node_id": node.id,
-                                    "reason": result.suspend_reason,
-                                    "detail": _jsonable(result.output or {}),
-                                },
-                            )
-                        self._post_progress(
-                            instance,
-                            f"工作流挂起（{result.suspend_reason}，节点 {node.id}），等待外部事件恢复",
-                        )
-                        if result.suspend_reason == "bot_wait":
-                            # bot_step 已派发事件入真相层，这里补发队列任务
-                            #（best-effort，P4）；丢失由 run() 重派发兑底。
-                            self._dispatch_bot_step_job(
-                                instance, node.id, str((result.output or {}).get("input_hash") or "")
-                            )
-                        instance["status"] = "suspended"
-                        instance["suspend_reason"] = result.suspend_reason
-                        instance["node_states"] = node_states
-                        instance["current_node_id"] = node.id
-                        summary = _instance_summary(instance)
-                        summary["suspend_detail"] = _jsonable(result.output or {})
-                        return summary
-                    else:
-                        return self._fail_instance(
-                            conn, instance, node_states, node.id,
-                            str(result.error or "unknown failure"), budget,
-                            input_hash=input_hash, position=next_position,
-                        )
         finally:
             conn.close()
 
