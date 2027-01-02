@@ -799,6 +799,13 @@
   ],
   "architecture": [
     {
+      "id": "2027-01-02-workflow-handoff",
+      "label": "2027-01-02 · 工作流节点级委托 handoff（Item 28）",
+      "date": "2027-01-02",
+      "src": "architecture/2027-01-02-workflow-handoff.svg",
+      "note": "handoff 标记节点把后续节点段（有效图下游闭包，静态可算）的执行身份移交给被委托 bot：控制权仍在引擎（P1），移交 persona/记忆/KB/分账归属（与 bot_step 同源不串）；段内 llm_step 走 kernel.run + P8 by_bot 分账，kernel 缺失 fail-closed；一跳为限（≤1 handoff、段内无 bot_step，定义级结构保证）；dark launch 双门禁默认关（settings.workflow_handoff_enabled AND kb.cfg workflow.handoff_enabled，守定义面+新建实例，运行中实例钉住版本）；input_hash/journal 写序零变化，handoff_started 事件按节点幂等去重；不新增队列任务/挂起原因/API，不做 UI 编排器（8.5）。测试 +10 例（DSL 解析/双门禁/归属/失败路径/崩溃重放/队列形态），既有 44 例零改（capability 注册集断言补 handoff）。"
+    },
+    {
       "id": "2027-01-01-workflow-engine",
       "label": "2027-01-01 · Workflow Engine（新增组件框 + 四表）",
       "date": "2027-01-01",

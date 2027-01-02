@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="820" viewBox="0 0 1240 820">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#566276"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6ee7a0"/>
+    </marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0 L0 0 L0 28" fill="none" stroke="#1a2230"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0b0e14"/>
+  <rect width="100%" height="100%" fill="url(#grid)" opacity=".55"/>
+
+  <text x="40" y="45" fill="#e6ebf4" font-size="22" font-weight="600">工作流节点级委托 handoff · 执行身份段级移交（Item 28，引擎串行链首件）</text>
+  <text x="40" y="64" fill="#657187" font-size="10">2027-01-02 · dark launch 双门禁默认关 · 一跳为限 · journal/事件零写序变化 · 只做引擎契约不做 UI 编排器（8.5）· 上游图 2027-01-02-workflow-bot-biz.svg 只追加不覆盖</text>
+
+  <!-- Row 1 · 定义面 → 引擎移交 → 被委托执行面 -->
+  <g>
+    <rect x="40" y="90" width="350" height="150" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="117" fill="#e6ebf4" font-size="15" font-weight="600">DSL 定义面 · handoff 标记节点</text>
+    <text x="56" y="138" fill="#7c899d" font-size="10">{"id":"delegate","type":"handoff","bot":"…"}</text>
+    <text x="56" y="156" fill="#7c899d" font-size="10">定义级校验：≤1 个 handoff、段内无 bot_step、</text>
+    <text x="56" y="174" fill="#7c899d" font-size="10">不支持 irreversible（标记节点无副作用）</text>
+    <text x="56" y="192" fill="#7c899d" font-size="10">被委托段 = 有效图下游闭包（静态可算，重放确定）</text>
+    <text x="56" y="210" fill="#7c899d" font-size="10">双门禁：settings.workflow_handoff_enabled AND</text>
+    <text x="56" y="228" fill="#7c899d" font-size="10">kb.cfg workflow.handoff_enabled（默认关，守定义面+新建实例）</text>
+    <text x="56" y="246" fill="#657187" font-size="10">缺省 = 无 handoff 节点，既有 workflow 零行为变化</text>
+  </g>
+  <g>
+    <rect x="430" y="90" width="350" height="150" rx="12" fill="#111722" stroke="#f4c47a" stroke-opacity=".62"/>
+    <text x="446" y="117" fill="#e6ebf4" font-size="15" font-weight="600">引擎 · 执行身份移交（控制权不离开引擎）</text>
+    <text x="446" y="138" fill="#7c899d" font-size="10">handoff done → handoff_started 事件（按节点幂等去重）</text>
+    <text x="446" y="156" fill="#7c899d" font-size="10">+ journal done 条目（委托发生的真相层证据，P5）</text>
+    <text x="446" y="174" fill="#7c899d" font-size="10">_run_loop 静态算段 → NodeContext.executor</text>
+    <text x="446" y="192" fill="#7c899d" font-size="10">scope 取实例冻结快照（与 bot_step 同一规则，不漂移）</text>
+    <text x="446" y="210" fill="#7c899d" font-size="10">被委托 bot 失联/停用 → 标记节点失败，段内零执行</text>
+    <text x="446" y="228" fill="#7c899d" font-size="10">（P2 显式失败，不烧 token）</text>
+    <text x="446" y="246" fill="#657187" font-size="10">P1 可信核：bot 不能驱动引擎，移交的是归属不是控制权</text>
+  </g>
+  <g>
+    <rect x="820" y="90" width="380" height="150" rx="12" fill="#111722" stroke="#6ee7a0" stroke-opacity=".62"/>
+    <text x="836" y="117" fill="#e6ebf4" font-size="15" font-weight="600">委托段 llm_step → 被委托 bot 执行面</text>
+    <text x="836" y="138" fill="#7c899d" font-size="10">kernel.run：bot: 前缀 user · persona 注入 ·</text>
+    <text x="836" y="156" fill="#7c899d" font-size="10">按 bot 自身可见性解析 KB · 不写 bot 跨会话现场</text>
+    <text x="836" y="174" fill="#7c899d" font-size="10">归属与 bot_step 同源不串（persona/记忆/budget）</text>
+    <text x="836" y="192" fill="#7c899d" font-size="10">P8 分账记到被委托 bot（usage.by_bot + 流水 bot_id）</text>
+    <text x="836" y="210" fill="#7c899d" font-size="10">kernel 缺失 → fail-closed（拒绝静默降级裸 chat）</text>
+    <text x="836" y="228" fill="#7c899d" font-size="10">llm_step 的 system/max_tokens 委托段内不生效</text>
+    <text x="836" y="246" fill="#657187" font-size="10">段内仍内联同步执行：不新增队列任务/挂起原因/API</text>
+  </g>
+
+  <!-- Row 2 · journal/事件 → 权限面 → 边界 -->
+  <g>
+    <rect x="40" y="280" width="350" height="128" rx="12" fill="#111722" stroke="#c4a7ff" stroke-opacity=".62"/>
+    <text x="56" y="307" fill="#e6ebf4" font-size="15" font-weight="600">journal / 事件零写序变化（P5/P9）</text>
+    <text x="56" y="328" fill="#7c899d" font-size="10">input_hash 公式不变（身份随 definition_id+版本钉住）</text>
+    <text x="56" y="346" fill="#7c899d" font-size="10">恢复/重放按同一 DSL 静态重算，执行身份不变</text>
+    <text x="56" y="364" fill="#7c899d" font-size="10">node_started 增 executor_bot_id（additive 审计键）</text>
+    <text x="56" y="382" fill="#7c899d" font-size="10">崩溃重放：handoff 不重复发事件/不重复落 done</text>
+    <text x="56" y="400" fill="#657187" font-size="10">段内审批卡点照常挂起/恢复（approvers 不变）</text>
+  </g>
+  <g>
+    <rect x="430" y="280" width="350" height="128" rx="12" fill="#111722" stroke="#f4a3a3" stroke-opacity=".62"/>
+    <text x="446" y="307" fill="#e6ebf4" font-size="15" font-weight="600">权限面不随委托扩大（P1）</text>
+    <text x="446" y="328" fill="#7c899d" font-size="10">工具白名单/审批人随实例冻结，移交不改变</text>
+    <text x="446" y="346" fill="#7c899d" font-size="10">tool_step/script_step/transform/condition/</text>
+    <text x="446" y="364" fill="#7c899d" font-size="10">form_slot/approval_gate 执行语义零变化</text>
+    <text x="446" y="382" fill="#7c899d" font-size="10">一跳为限：段内 bot_step 定义级拒绝</text>
+    <text x="446" y="400" fill="#657187" font-size="10">（被委托 bot 不得再转发：防预算传染/责任链模糊）</text>
+  </g>
+  <g>
+    <rect x="820" y="280" width="380" height="128" rx="12" fill="#111722" stroke="#67e8d5" stroke-opacity=".62"/>
+    <text x="836" y="307" fill="#e6ebf4" font-size="15" font-weight="600">边界（8.5 清单思维）</text>
+    <text x="836" y="328" fill="#7c899d" font-size="10">只做引擎契约，不做 UI 编排器/画布/可视化</text>
+    <text x="836" y="346" fill="#7c899d" font-size="10">与 §5.2 会话内 handoff 工具（consult 一次性任务，</text>
+    <text x="836" y="364" fill="#7c899d" font-size="10">handoff_brief）是两个面，该工具仍未接线</text>
+    <text x="836" y="382" fill="#7c899d" font-size="10">测试钉子 10 例：DSL 解析/双门禁默认关/归属断言/</text>
+    <text x="836" y="400" fill="#657187" font-size="10">失败路径（失联·停用·崩溃·retry）/崩溃重放幂等/队列形态</text>
+  </g>
+
+  <!-- Row 3 · 执行序列（段级移交示意） -->
+  <g>
+    <rect x="40" y="448" width="1160" height="118" rx="12" fill="#111722" stroke="#566276" stroke-opacity=".7"/>
+    <text x="56" y="474" fill="#e6ebf4" font-size="15" font-weight="600">执行序列示例：collect → draft（默认身份 · chat 面）→ delegate（handoff）→ polish/echo（被委托段 · bot-review 身份）</text>
+    <text x="56" y="497" fill="#7c899d" font-size="10">默认身份节点：llm_step 走 engine.chat.complete（现状不变） · handoff 节点：无 LLM 无预算，仅事件+journal 留痕 · 被委托段节点：llm_step 走 kernel.run（persona/KB/记忆按 bot），</text>
+    <text x="56" y="515" fill="#7c899d" font-size="10">usage.by_bot 记到被委托 bot · 挂起/恢复/重试/哨兵等引擎机制全段通用（retry 仍只对可逆节点，挂起不重试）</text>
+    <text x="56" y="537" fill="#657187" font-size="10">门禁翻转语义：关掉 handoff 门禁后，已批准定义不可新建实例（显式报错），运行中实例按钉住版本跑完不受影响</text>
+    <text x="56" y="556" fill="#657187" font-size="10">failed 路径：被委托执行崩溃 → journal failed 条目（规则 2，失败永不重放为成功）→ 声明 retry 时重试留痕后耗尽</text>
+  </g>
+
+  <!-- Row 4 · 模块内改动清单 -->
+  <g>
+    <rect x="40" y="606" width="560" height="96" rx="12" fill="#111722" stroke="#8ca6ff" stroke-opacity=".62"/>
+    <text x="56" y="632" fill="#e6ebf4" font-size="14" font-weight="600">webchat/workflow.py（引擎内，单文件）</text>
+    <text x="56" y="653" fill="#7c899d" font-size="10">NODE_TYPES + handoff · DEFAULT_CONFIG.handoff_enabled=false ·</text>
+    <text x="56" y="671" fill="#7c899d" font-size="10">_validate_node/parse_dsl 结构校验 · _delegated_segment 闭包 ·</text>
+    <text x="56" y="689" fill="#7c899d" font-size="10">_handle_handoff + _run_llm_step_as_bot · NodeContext.executor ·</text>
+    <text x="56" y="707" fill="#657187" font-size="10">scope_snapshot 含 handoff bot 条目 · 门禁守 create/new_version/create_instance</text>
+  </g>
+  <g>
+    <rect x="640" y="606" width="560" height="96" rx="12" fill="#111722" stroke="#566276" stroke-opacity=".7"/>
+    <text x="656" y="632" fill="#e6ebf4" font-size="14" font-weight="600">不动的面（零回归）</text>
+    <text x="656" y="653" fill="#7c899d" font-size="10">main.py / worker.py / 前端 / DB schema / journal 写序：零改动</text>
+    <text x="656" y="671" fill="#7c899d" font-size="10">既有 44 例 workflow 测试 + 多 bot 接力/eval 场景集全绿零改（除</text>
+    <text x="656" y="689" fill="#7c899d" font-size="10">capability 注册集断言补 handoff 一项）；零 kb/ 检索层改动</text>
+    <text x="656" y="707" fill="#657187" font-size="10">（evals 按域规则豁免，附 diff --stat）</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="390" y1="165" x2="430" y2="165" stroke="#6ee7a0" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="392" y="157" fill="#6ee7a0" font-size="9">门禁全开才可建</text>
+  <line x1="780" y1="165" x2="820" y2="165" stroke="#6ee7a0" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="782" y="157" fill="#6ee7a0" font-size="9">executor 注入</text>
+  <line x1="620" y1="240" x2="620" y2="280" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="215" y1="240" x2="215" y2="280" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="1010" y1="240" x2="1010" y2="280" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="408" x2="620" y2="448" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="320" y1="566" x2="320" y2="606" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="920" y1="566" x2="920" y2="606" stroke="#566276" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <text x="40" y="748" fill="#657187" font-size="10">solid = 已实现并测试   green = 本次新增数据流（执行身份注入）   ·   历史图只追加不覆盖</text>
+  <text x="40" y="770" fill="#657187" font-size="10">dark launch 语义：workflow_engine_enabled AND workflow.handoff_enabled（引擎门禁 AND 特性门禁，各自默认 false）；缺省 DSL 无 handoff 节点 = 引擎零感知</text>
+  <text x="40" y="792" fill="#657187" font-size="10">已知边界：委托只换执行身份不换调度权（引擎串行链后续件：subgraph / 会话内 handoff 工具 / eval 场景门禁全量接入另派）；多 worker 部署前 DB 级实例租约仍列主账</text>
+</svg>

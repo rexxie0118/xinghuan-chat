@@ -45,7 +45,7 @@
         <tr><td>DeepSeek API</td><td>外部 HTTPS</td><td>回答模型；本地 hash embedding</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Tavily / Web</td><td>外部 HTTPS</td><td>web_search / web_fetch</td><td><span class="status done">已配置</span></td></tr>
         <tr><td>Corporate SSO</td><td>OIDC</td><td>企业身份源；内置开发 IdP 可本地演练</td><td><span class="status done">已接入</span></td></tr>
-        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat/worker 同工厂接线）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表 · bot_step 平台队列二段式（证据入 journal）· 审批 UI 闭环 · 多 bot 接力 · per-bot 成本记账</td><td><span class="status pending">已接线 · gate 默认关</span></td></tr>
+        <tr><td>工作流引擎</td><td><code>webchat/workflow.py</code>（webchat/worker 同工厂接线）</td><td>版本化 DSL · journal 前缀重放 · 审批挂起/恢复 · 四表 · bot_step 平台队列二段式（证据入 journal）· 审批 UI 闭环 · 多 bot 接力 · per-bot 成本记账 · 节点级 retry DSL（Item 23）· 节点级委托 handoff（Item 28，handoff_enabled 默认关）</td><td><span class="status pending">已接线 · gate 默认关</span></td></tr>
       </tbody>
     </table>
   </section>
@@ -100,7 +100,14 @@ Workflow（阶段一已接线 · workflow_engine_enabled 默认 false，dark lau
   → 审批卡点接 UI：GET /api/workflows/approvals 列待批卡点（可见性=发起人/admin，
     can_approve 按事件快照 scope 分级）→ 批准/驳回走 resume 写回 journal + 触发恢复
   → 全部状态流转 append-only 写 workflow_events（seq 进程内串行 + 唯一索引兑底）
-  → 实例成本记账（P8）：usage_json 含 by_node/by_bot 分账 + 逐笔流水带 bot_id</pre>
+  → 实例成本记账（P8）：usage_json 含 by_node/by_bot 分账 + 逐笔流水带 bot_id
+  → 节点级 retry DSL（Item 23）：节点可选 retry 字段（缺省单次尝试零行为变化；
+    irreversible+retry 定义级拒绝；中间失败写 journal failed 条目，重试留痕）
+  → 节点级委托 handoff（Item 28 · handoff_enabled 默认关）：handoff 标记节点完成即把
+    后续节点段（有效图下游闭包，静态可算）的执行身份移交给被委托 bot——控制权仍在引擎，
+    移交的是 persona/记忆/KB/分账归属（与 bot_step 同源不串）；段内 llm_step 走 kernel.run
+    + by_bot 分账；一跳为限（≤1 handoff、段内无 bot_step）；input_hash/journal 写序零变化；
+    不新增队列任务/挂起原因/API，不做 UI 编排器（详见 architecture/2027-01-02-workflow-handoff.svg）</pre>
   </section>
 
   <section>
@@ -165,7 +172,9 @@ pg_isready -h 127.0.0.1 -p 5432</pre>
           + 审批恢复端到端 + tool 白名单随审批冻结 + 实例级输入哈希幂等键 + 不可逆节点写前哨兵
           + 事件 seq 唯一约束（见 architecture/2027-01-02-workflow-wiring.svg）；bot 业务化批次已落地：
           bot_step 平台队列二段式（证据入 journal 可回放）+ 审批卡点 UI + 多 bot 接力 + per-bot 成本记账
-          （见 architecture/2027-01-02-workflow-bot-biz.svg）；会话内 pi 插件层（workflow_tools.ts）、
+          （见 architecture/2027-01-02-workflow-bot-biz.svg）；节点级 retry DSL（Item 23）与节点级委托
+          handoff（Item 28，双门禁默认关，执行身份段级移交，见 architecture/2027-01-02-workflow-handoff.svg）
+          已落地；会话内 pi 插件层（workflow_tools.ts）、
           委托 handoff、subgraph、eval 场景门禁尚未实施；PG 两新列为 owner-led ALTER，部署前须手工执行。</li>
     </ul>
   </section>
