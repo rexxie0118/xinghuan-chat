@@ -29,7 +29,6 @@ from uuid import uuid4
 
 from .sandbox import CALLBACK_MARKER, CodeModeSpec, RunRequest, build_sandbox_runner
 from .tools import ToolRegistry, ToolResult
-from .tools import ToolRegistry, ToolResult
 
 #: stdout 尾部结果段的分隔标记；其后内容作为返回给模型的聚合结果。
 RESULT_MARKER = "## RESULT"
