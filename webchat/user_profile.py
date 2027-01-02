@@ -19,7 +19,7 @@ from typing import Any
 
 from .db import connect
 from .util import iso
-from .user_memory import PREFERENCE_DIMENSIONS
+from .user_memory import PREFERENCE_DIMENSIONS, STATUS_TRANSITIONS  # noqa: F401 - U2 contract
 
 LOG = logging.getLogger("webchat.profile")
 

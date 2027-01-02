@@ -9,7 +9,14 @@ from pathlib import Path
 
 from webchat import repository as repo
 from webchat.db import connect, init_db
-from webchat.user_memory import MemoryConflict, UserMemoryService, extract_candidates
+from webchat.user_memory import (
+    STATUS_TRANSITIONS,
+    VALID_STATUSES,
+    MemoryConflict,
+    UserMemoryService,
+    extract_candidates,
+    validate_transition,
+)
 
 
 class UserMemoryTest(unittest.TestCase):
@@ -555,6 +562,36 @@ class UserMemoryTest(unittest.TestCase):
         self.assertIn("李四", current[0]["content"])
         self.assertTrue(self.service.forget(self.user["id"], current[0]["id"]))
         self.assertEqual(self.service.list(self.user["id"]), [])
+
+
+class RowSemanticsContractTest(unittest.TestCase):
+    """U2: centralized status transition whitelist and validator (no behavior change)."""
+
+    def test_whitelist_matches_valid_statuses_and_terminal_deleted(self):
+        self.assertEqual(set(STATUS_TRANSITIONS), VALID_STATUSES)
+        self.assertEqual(STATUS_TRANSITIONS["deleted"], frozenset())
+
+    def test_legal_transitions_pass(self):
+        validate_transition("pending", "active", via="approve")
+        validate_transition("pending", "rejected", via="reject")
+        validate_transition("active", "disputed", via="dispute")
+        validate_transition("active", "archived", via="archive", valid_to="2026-12-01T00:00:00+00:00")
+        validate_transition("active", "deleted", via="forget", valid_to="2026-12-01T00:00:00+00:00", superseded_by="tombstone:umem_1")
+        validate_transition("active", "pending", via="undo")
+
+    def test_illegal_transitions_and_missing_supersede_fields_raise(self):
+        with self.assertRaises(ValueError):
+            validate_transition("deleted", "active", via="undo")
+        with self.assertRaises(ValueError):
+            validate_transition("archived", "active", via="approve")
+        with self.assertRaises(ValueError):
+            validate_transition("bogus", "active")
+        with self.assertRaises(ValueError):
+            validate_transition("active", "archived", via="archive")
+        with self.assertRaises(ValueError):
+            validate_transition("active", "deleted", via="forget", valid_to="2026-12-01T00:00:00+00:00")
+        with self.assertRaises(ValueError):
+            validate_transition("active", "archived", via="supersede", superseded_by="umem_2")
 
 
 if __name__ == "__main__":

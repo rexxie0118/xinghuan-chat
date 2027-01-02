@@ -25,6 +25,66 @@ LOG = logging.getLogger("webchat.memory")
 VALID_KINDS = {"fact", "preference", "task"}
 VALID_SCOPES = {"personal", "department", "org"}
 VALID_STATUSES = {"active", "pending", "rejected", "archived", "disputed", "deleted"}
+
+# U2: centralized row-semantics contract for ``user_memories`` (declarative,
+# zero behavior change in this step). All three writers (user_memory,
+# memory_curator, user_profile) must obey this single table once U1 converges
+# their write surfaces on UserMemoryService:
+#
+#   from  -> to        via           required row fields
+#   -----   ----------  ------------  -------------------------
+#   pending -> active   approve       approved_by, approved_at
+#   pending -> rejected reject        approved_by, approved_at
+#   *live* -> disputed  dispute       equal source_ts + same slot
+#   *live* -> archived  archive       valid_to (curator also sets
+#                                     superseded_by="curator:<reason>")
+#   *live* -> deleted   forget        valid_to + superseded_by tombstone
+#   active -> supersede (valid_to IS NULL on the successor) requires
+#                                     superseded_by + valid_to on the old row
+#   active/rejected -> pending undo   audit snapshot restore
+#
+# ``*live*`` = active / pending / disputed with valid_to IS NULL. Terminal
+# ``deleted`` has no outgoing transition; undo of a delete re-inserts the
+# snapshot instead of flipping status.
+STATUS_TRANSITIONS: dict[str, frozenset[str]] = {
+    "pending": frozenset({"active", "rejected", "disputed", "archived", "deleted"}),
+    "active": frozenset({"pending", "disputed", "archived", "deleted"}),
+    "rejected": frozenset({"pending", "deleted"}),
+    "disputed": frozenset({"archived", "deleted"}),
+    "archived": frozenset({"deleted"}),
+    "deleted": frozenset(),
+}
+SUPERSEDE_REQUIRED_FIELDS = ("superseded_by", "valid_to")
+
+
+def validate_transition(
+    current: str,
+    target: str,
+    *,
+    via: str = "",
+    superseded_by: str = "",
+    valid_to: str | None = None,
+) -> None:
+    """Validate one status transition against :data:`STATUS_TRANSITIONS`.
+
+    Pure declaration for U2; no existing write path calls it yet, so runtime
+    behavior is unchanged. U1's ``UserMemoryService`` methods will assert
+    through it before issuing UPDATE.
+    """
+    if current not in VALID_STATUSES or target not in VALID_STATUSES:
+        raise ValueError(f"unknown memory status: {current!r} -> {target!r}")
+    if target not in STATUS_TRANSITIONS[current]:
+        raise ValueError(
+            f"illegal memory status transition: {current} -> {target} (via {via or 'unknown'})"
+        )
+    if via == "supersede" and (not superseded_by or not valid_to):
+        raise ValueError("supersede requires both superseded_by and valid_to")
+    if via in {"archive", "forget"} and not valid_to:
+        raise ValueError(f"{via} requires valid_to")
+    if via == "forget" and not superseded_by:
+        raise ValueError("forget requires a tombstone superseded_by")
+
+
 VALID_SOURCE_CATEGORIES = {"user_stated", "observed", "inferred"}
 PREFERENCE_DIMENSIONS = frozenset(
     {

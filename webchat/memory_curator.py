@@ -70,6 +70,7 @@ from .util import dump_json, iso, load_json, new_id
 from .user_memory import (
     MAX_CONTENT_CHARS,
     PREFERENCE_DIMENSIONS,
+    STATUS_TRANSITIONS,  # noqa: F401 - U2 row-semantics contract reference
     _preference_dimension,
     _similarity,
 )
