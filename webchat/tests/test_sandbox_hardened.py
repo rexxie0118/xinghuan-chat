@@ -163,10 +163,15 @@ class CredentialParamsTest(unittest.TestCase):
         params = credential_deny_params("/Users/someone")
         self.assertEqual(
             sorted(params),
-            sorted(["P_SSH", "P_GNUPG", "P_AWS", "P_GCLOUD", "P_KUBE", "P_NETRC"]),
+            sorted([
+                "P_SSH", "P_GNUPG", "P_AWS", "P_GCLOUD", "P_KUBE", "P_NETRC",
+                "P_GITCREDENTIALS", "P_GHCONFIG",
+            ]),
         )
         self.assertEqual(params["P_SSH"], "/Users/someone/.ssh")
         self.assertEqual(params["P_GCLOUD"], "/Users/someone/.config/gcloud")
+        self.assertEqual(params["P_GITCREDENTIALS"], "/Users/someone/.git-credentials")
+        self.assertEqual(params["P_GHCONFIG"], "/Users/someone/.config/gh")
 
     def test_canonical_resolves_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,6 +357,55 @@ class SeatbeltLiveTest(unittest.TestCase):
         self.assertTrue(result.ran, result.reason)
         self.assertIn("CRED_READ_DENIED", result.stdout)
         self.assertNotIn("CRED_READ_ALLOWED_BAD", result.stdout)
+
+    def test_git_and_gh_credentials_denied(self):
+        """P1：~/.git-credentials 与 ~/.config/gh 在两份 profile 下都不可读（确定性临时 HOME）。"""
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="wc_hardened_cred_") as cred_home:
+            cred_file = Path(cred_home) / ".git-credentials"
+            gh_config = Path(cred_home) / ".config" / "gh" / "hosts.yml"
+            gh_config.parent.mkdir(parents=True)
+            cred_file.write_text("https://user:token@example.com\n", encoding="utf-8")
+            gh_config.write_text("github.com:\n  oauth_token: ghp_test\n", encoding="utf-8")
+            probe = (
+                "for target in (" + repr(str(cred_file)) + ", " + repr(str(gh_config)) + "):\n"
+                "    try:\n"
+                "        open(target).read()\n"
+                "        print('CRED_READ_ALLOWED_BAD')\n"
+                "    except PermissionError:\n"
+                "        print('CRED_READ_DENIED')\n"
+            )
+            self._script("main.py", probe)
+            backend = self.runner._ensure_backend()
+            assert backend is not None
+            orig_deny = hardened_mod.credential_deny_params
+            for profile_name in ("seatbelt-hardened.sb", "seatbelt-hardened-net.sb"):
+                self.assertTrue((hardened_mod._profiles_dir() / profile_name).is_file())
+                with mock.patch.object(hardened_mod, "credential_deny_params", lambda: orig_deny(cred_home)):
+                    argv = hardened_mod.backend_command(
+                        backend=backend,
+                        command=[sys_executable(), "-I", "-B", "main.py"],
+                        workspace=_canon(self.tmp),
+                        tmp=_canon(self.tmp),
+                        data=_canon(self.tmp),
+                        network=False,
+                        chdir=_canon(Path(self.tmp, "in")),
+                    )
+                env = {
+                    "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+                    "HOME": cred_home,
+                    "TMPDIR": self.tmp,
+                    "LANG": "C.UTF-8",
+                }
+                proc = subprocess.run(
+                    argv, cwd=str(Path(self.tmp, "in")), env=env,
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.count("CRED_READ_DENIED"), 2, proc.stdout)
+                self.assertNotIn("CRED_READ_ALLOWED_BAD", proc.stdout)
 
     def test_net_variant_outbound_allowed_loopback(self):
         """net 变体（pi 档）：出站放行；脚本档对照（同请求在 net 档下可连）。"""

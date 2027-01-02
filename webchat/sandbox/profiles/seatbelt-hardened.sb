@@ -35,5 +35,7 @@
 (deny file-read* (subpath (param "P_GCLOUD")))
 (deny file-read* (subpath (param "P_KUBE")))
 (deny file-read* (literal (param "P_NETRC")))
+(deny file-read* (literal (param "P_GITCREDENTIALS")))
+(deny file-read* (subpath (param "P_GHCONFIG")))
 
 ;; 网络：无 allow 规则 → (deny default) 全断（含 inbound/outbound/bind）

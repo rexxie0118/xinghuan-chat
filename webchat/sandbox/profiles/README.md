@@ -7,7 +7,8 @@ seatbelt SBPL profile。语义对齐借用清单
 
 - **可写面**：三个参数路径 `WORKSPACE` / `TMPSPACE` / `DATASPACE`
 - **只读面**：其余全盘可读；宿主凭据路径（`~/.ssh` `~/.gnupg` `~/.aws`
-  `~/.config/gcloud` `~/.kube` `~/.netrc`）显式不可读（P1）
+  `~/.config/gcloud` `~/.kube` `~/.netrc` `~/.git-credentials`
+  `~/.config/gh`）显式不可读（P1）
 - **网络**：脚本档默认断；net 变体（仅 pi 进程工厂用）只放出站
 - **fail-closed**：二进制/profile 缺失、参数不全、平台不支持 → 拒绝执行，
   绝不静默回退到无沙箱的 `local`（显式回退开关 `WEBCHAT_SANDBOX=local`，仅限开发机）
@@ -62,5 +63,5 @@ fail-closed 链路已在 `_select_backend` 预留（新增 key 即可，协议�
 | 偏差 | 原因 |
 |---|---|
 | pi 档（net 变体）放行「系统临时目录可写」+ 出站网络 | pi 子进程要调 LLM API（网络）；unittest/pytest 在 worktree 外写临时文件是运行测试的硬需求 |
-| 凭据路径 deny 列表是清单制（6 项）而非全 home 不可见 | OS 原语档无法做「不可见」（那是容器/VM 档）；deny 已覆盖最敏感的凭据存储 |
+| 凭据路径 deny 列表是清单制（8 项）而非全 home 不可见 | OS 原语档无法做「不可见」（那是容器/VM 档）；deny 已覆盖最敏感的凭据存储（含 `.git-credentials` 与 `.config/gh`） |
 | 脚本档 `HOME`/`TMPDIR` 由 local 契约钉在运行根内 | 与 LocalRunner/DockerRunner 的 in/out 语义兼容（换 runner 不改调用方，P6） |

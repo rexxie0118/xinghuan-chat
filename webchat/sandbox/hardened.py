@@ -7,7 +7,8 @@ code_mode 回调，只在子进程命令外面包一层 OS 沙箱原语。语义
 
 - 可写面：运行根（``in/`` + ``out/``；``HOME``/``TMPDIR`` 已由 local 契约钉在运行根内）
 - 只读面：其余全盘可读；宿主凭据路径（``~/.ssh`` ``~/.gnupg`` ``~/.aws``
-  ``~/.config/gcloud`` ``~/.kube`` ``~/.netrc``）显式不可读（P1）
+  ``~/.config/gcloud`` ``~/.kube`` ``~/.netrc`` ``~/.git-credentials``
+  ``~/.config/gh``）显式不可读（P1）
 - 网络：脚本档默认断；net 变体仅供 pi 进程工厂（出站放行，见 ``hardened_pi.py``）
 - fail-closed：后端二进制 / profile 缺失或平台不支持 → 拒绝执行并在 ``reason``
   说明，绝不静默回退到无沙箱的 ``local``（回退是显式开关 ``WEBCHAT_SANDBOX=local``，
@@ -46,7 +47,16 @@ def _canonical(path: Path | str) -> str:
     return str(Path(path).expanduser().resolve())
 
 
-_CREDENTIAL_PARAM_KEYS = ("P_SSH", "P_GNUPG", "P_AWS", "P_GCLOUD", "P_KUBE", "P_NETRC")
+_CREDENTIAL_PARAM_KEYS = (
+    "P_SSH",
+    "P_GNUPG",
+    "P_AWS",
+    "P_GCLOUD",
+    "P_KUBE",
+    "P_NETRC",
+    "P_GITCREDENTIALS",
+    "P_GHCONFIG",
+)
 
 
 def credential_deny_params(home: Path | str | None = None) -> dict[str, str]:
@@ -63,6 +73,8 @@ def credential_deny_params(home: Path | str | None = None) -> dict[str, str]:
         "P_GCLOUD": str(base / ".config" / "gcloud"),
         "P_KUBE": str(base / ".kube"),
         "P_NETRC": str(base / ".netrc"),
+        "P_GITCREDENTIALS": str(base / ".git-credentials"),
+        "P_GHCONFIG": str(base / ".config" / "gh"),
     }
 
 

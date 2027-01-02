@@ -35,6 +35,8 @@
 (deny file-read* (subpath (param "P_GCLOUD")))
 (deny file-read* (subpath (param "P_KUBE")))
 (deny file-read* (literal (param "P_NETRC")))
+(deny file-read* (literal (param "P_GITCREDENTIALS")))
+(deny file-read* (subpath (param "P_GHCONFIG")))
 
 ;; 5) 出站网络放行（pi 调 LLM API / git 只读操作需要 DNS + TCP）
 (allow network-outbound)
