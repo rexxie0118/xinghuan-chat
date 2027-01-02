@@ -155,6 +155,14 @@ def _age_days(moment: datetime | None, now: datetime) -> float:
 def _digest(text: Any) -> str:
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:12]
 
+
+# C2: relative-time adverbs in a live memory are suspect once the anchoring
+# conversation date is gone (C1 prevents new ones at write/merge time).
+_RELATIVE_TIME_RE = re.compile(
+    r"今天|昨天|前天|明天|后天|本周|这周|上周|下周|本月|这个月|上个月|下个月"
+    r"|最近|近日|刚刚|刚才|前不久|这两天|这几天"
+)
+
 _SYSTEM = """你是记忆整理器（Memory Curator）。阅读一段会话，把其中有长期价值的内容摘成候选记忆。
 只输出 JSON：{"items": [{"segment": "transient|session|longterm", "kind": "fact|preference|task",
 "content": "≤80字的记忆内容", "subject": "主体，缺省为 用户", "predicate": "维度键或关系",
@@ -1576,6 +1584,133 @@ class MemoryCurator:
             return {}
         finally:
             conn.close()
+
+    def memory_health_report(self, user_id: str) -> dict[str, Any]:
+        """Read-only doctor view: four lists of entries worth a human look.
+
+        C2: disputed undecided groups, active low-confidence entries, live
+        entries carrying relative time, and supersede chains longer than two
+        links. Uses ``_digest`` instead of raw content (no private text in
+        admin/API surfaces), performs zero writes, and soft-fails like the
+        other reports.
+        """
+        if not user_id or not self.db_path:
+            return {}
+        conn = connect(self.db_path)
+        try:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, kind, subject, predicate, content, confidence,"
+                    " status, scope, scope_id, source_ts, created_at, superseded_by,"
+                    " valid_to FROM user_memories WHERE user_id=?",
+                    (user_id,),
+                ).fetchall()
+            ]
+        except Exception as exc:  # noqa: BLE001 - report is optional
+            LOG.debug("memory curator: health report failed (%s)", exc)
+            return {}
+        finally:
+            conn.close()
+
+        def item(row: dict[str, Any], **extra: Any) -> dict[str, Any]:
+            return {
+                "id": row["id"],
+                "digest": _digest(row["content"]),
+                "kind": row["kind"],
+                "confidence": float(row["confidence"] or 0),
+                "created_at": row["created_at"],
+                **extra,
+            }
+
+        live = [r for r in rows if r["valid_to"] is None]
+        active = [r for r in live if r["status"] == "active"]
+        visible = [r for r in live if r["status"] in {"active", "pending", "disputed"}]
+
+        # 1. Undecided disputed groups (same conflict slot and source timestamp).
+        groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for row in visible:
+            if row["status"] == "disputed":
+                key = (
+                    row["scope"], row["scope_id"], row["subject"],
+                    row["predicate"], row["source_ts"],
+                )
+                groups.setdefault(key, []).append(row)
+        disputed_groups = [
+            {
+                "slot": {
+                    "scope": key[0], "scope_id": key[1], "subject": key[2],
+                    "predicate": key[3], "source_ts": key[4],
+                },
+                "size": len(group),
+                "items": [item(r) for r in sorted(group, key=lambda x: x["id"])],
+            }
+            for key, group in sorted(groups.items(), key=lambda kv: str(kv[0]))
+        ]
+
+        # 2. Active but low-confidence entries (candidates for human review).
+        low_confidence = [
+            item(r) for r in sorted(
+                (r for r in active if float(r["confidence"] or 0) < 0.5),
+                key=lambda x: (float(x["confidence"] or 0), x["id"]),
+            )
+        ]
+
+        # 3. Live entries still expressing relative time.
+        relative_time: list[dict[str, Any]] = []
+        for row in sorted(visible, key=lambda x: x["id"]):
+            matches = _RELATIVE_TIME_RE.findall(str(row["content"] or ""))
+            if matches:
+                relative_time.append(
+                    item(row, expressions=sorted(set(matches)))
+                )
+
+        # 4. Supersede clusters with more than two links. Links are treated
+        # undirected because remember() points old->new while sweep merge
+        # points later->earlier; both forms describe one lineage.
+        by_id = {r["id"]: r for r in rows}
+        links = {
+            r["id"]: target
+            for r in rows
+            for target in [str(r.get("superseded_by") or "")]
+            if target and target in by_id and target != r["id"]
+        }
+        neighbours: dict[str, set[str]] = {}
+        for src, dst in links.items():
+            neighbours.setdefault(src, set()).add(dst)
+            neighbours.setdefault(dst, set()).add(src)
+        seen: set[str] = set()
+        supersede_chains: list[dict[str, Any]] = []
+        for node in sorted(by_id):
+            if node in seen:
+                continue
+            seen.add(node)
+            stack = [node]
+            component: list[str] = []
+            while stack:
+                current = stack.pop()
+                component.append(current)
+                for nb in neighbours.get(current, ()):
+                    if nb not in seen:
+                        seen.add(nb)
+                        stack.append(nb)
+            comp_set = set(component)
+            length = sum(1 for src, dst in links.items() if src in comp_set and dst in comp_set)
+            if length > 2:
+                ids = sorted(component)
+                supersede_chains.append({
+                    "root": ids[0],
+                    "length": length,
+                    "items": [{"id": rid, "digest": _digest(by_id[rid]["content"])} for rid in ids],
+                })
+        supersede_chains.sort(key=lambda c: (-c["length"], c["root"]))
+
+        return {
+            "disputed_groups": disputed_groups,
+            "low_confidence": low_confidence,
+            "relative_time": relative_time,
+            "supersede_chains": supersede_chains,
+        }
 
     def _audit_sweep(
         self, report: SweepReport, status: str, *, failure_class: str = ""

@@ -857,5 +857,93 @@ class RawLogIsolationTest(CuratorTestBase):
         self.assertEqual(len(after), len(pairs))
 
 
+class MemoryHealthReportTest(CuratorTestBase):
+    """C2: read-only doctor view with four actionable lists, zero writes."""
+
+    def insert_memory(self, mid: str, **overrides) -> None:
+        row = {
+            "id": mid,
+            "user_id": self.user["id"],
+            "kind": "fact",
+            "content": "2026-12-01 升级了节点",
+            "subject": "用户",
+            "predicate": "工具",
+            "object_text": "",
+            "importance": 0.6,
+            "confidence": 0.8,
+            "created_at": "2026-12-01T00:00:00+00:00",
+            "updated_at": "2026-12-01T00:00:00+00:00",
+            "last_used_at": "2026-12-01T00:00:00+00:00",
+            "status": "active",
+            "source_ts": "2026-12-01T00:00:00+00:00",
+        }
+        row.update(overrides)
+        cols = ",".join(row)
+        marks = ",".join("?" for _ in row)
+        conn = connect(self.db)
+        try:
+            with conn:
+                conn.execute(
+                    f"INSERT INTO user_memories({cols}) VALUES({marks})",
+                    tuple(row.values()),
+                )
+        finally:
+            conn.close()
+
+    def snapshot(self) -> tuple[list[dict], list[dict]]:
+        conn = connect(self.db)
+        try:
+            return (
+                [dict(r) for r in conn.execute("SELECT * FROM user_memories ORDER BY id")],
+                [dict(r) for r in conn.execute("SELECT * FROM audit_events ORDER BY id")],
+            )
+        finally:
+            conn.close()
+
+    def test_four_lists_digest_only_and_zero_writes(self):
+        self.insert_memory("d1", content="预算 100 万", status="disputed", predicate="预算")
+        self.insert_memory("d2", content="预算 60 万", status="disputed", predicate="预算")
+        self.insert_memory("low", content="低置信内容", confidence=0.3)
+        self.insert_memory("rel", content="最近在用 X 工具")
+        self.insert_memory("c1")
+        self.insert_memory("c2", superseded_by="c3", valid_to="2026-12-02T00:00:00+00:00")
+        self.insert_memory("c3", superseded_by="c4", valid_to="2026-12-03T00:00:00+00:00")
+        self.insert_memory("c4", superseded_by="c5", valid_to="2026-12-04T00:00:00+00:00")
+        self.insert_memory("c5")
+
+        before = self.snapshot()
+        report = self.curator(FakeLLM("{}")).memory_health_report(self.user["id"])
+        after = self.snapshot()
+        self.assertEqual(before, after, "health report must never write")
+
+        self.assertEqual(len(report["disputed_groups"]), 1)
+        self.assertEqual(report["disputed_groups"][0]["size"], 2)
+        self.assertEqual(
+            [i["id"] for i in report["disputed_groups"][0]["items"]], ["d1", "d2"]
+        )
+        self.assertEqual([i["id"] for i in report["low_confidence"]], ["low"])
+        self.assertEqual([i["id"] for i in report["relative_time"]], ["rel"])
+        self.assertEqual(report["relative_time"][0]["expressions"], ["最近"])
+        self.assertEqual(len(report["supersede_chains"]), 1)
+        self.assertEqual(report["supersede_chains"][0]["length"], 3)
+        self.assertEqual(
+            [i["id"] for i in report["supersede_chains"][0]["items"]],
+            ["c2", "c3", "c4", "c5"],
+        )
+        for secret in ("预算 100 万", "预算 60 万", "低置信内容", "最近在用 X 工具"):
+            self.assertNotIn(secret, json.dumps(report, ensure_ascii=False))
+
+    def test_two_link_chain_and_empty_user(self):
+        self.insert_memory("a", superseded_by="b", valid_to="2026-12-02T00:00:00+00:00")
+        self.insert_memory("b", superseded_by="c", valid_to="2026-12-03T00:00:00+00:00")
+        self.insert_memory("c")
+        report = self.curator(FakeLLM("{}")).memory_health_report(self.user["id"])
+        self.assertEqual(report["supersede_chains"], [])
+        self.assertEqual(report["disputed_groups"], [])
+        self.assertEqual(report["low_confidence"], [])
+        self.assertEqual(report["relative_time"], [])
+        self.assertEqual(self.curator(FakeLLM("{}")).memory_health_report(""), {})
+
+
 if __name__ == "__main__":
     unittest.main()
