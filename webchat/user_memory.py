@@ -1537,3 +1537,128 @@ class UserMemoryService:
             LOG.warning("memory derived cleanup failed: %s", exc)
         finally:
             conn.close()
+
+    # ------------------------------------------------- U1 converged write surface
+
+    def archive(
+        self,
+        memory_id: str,
+        *,
+        now: str = "",
+        user_id: str = "",
+        scope: str = "",
+        superseded_by: str = "",
+        touch_last_used: bool = False,
+    ) -> dict[str, Any] | None:
+        """Single archive surface for ``user_memories`` (U1).
+
+        Replaces direct ``UPDATE user_memories SET status='archived'`` in
+        UserProfiler.delete_memory and MemoryCurator._expire_row. Audit rows
+        stay at the API/sweep boundary so event provenance is single-sourced.
+        """
+        if not memory_id:
+            return None
+        now = now or iso()
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM user_memories WHERE id=?", (memory_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            rec = dict(row)
+            if user_id and str(rec["user_id"]) != user_id:
+                return None
+            if scope and str(rec.get("scope") or "") != scope:
+                return None
+            if str(rec.get("valid_to") or ""):
+                return None
+            validate_transition(str(rec["status"]), "archived", via="archive", valid_to=now)
+            sets = ["status='archived'", "valid_to=?", "updated_at=?"]
+            params: list[Any] = [now, now]
+            if superseded_by:
+                sets.append("superseded_by=?")
+                params.append(superseded_by)
+            if touch_last_used:
+                sets.append("last_used_at=?")
+                params.append(now)
+            params.append(memory_id)
+            with conn:
+                updated = conn.execute(
+                    "UPDATE user_memories SET " + ", ".join(sets)
+                    + " WHERE id=? AND status IN ('active','pending','disputed')"
+                    " AND valid_to IS NULL",
+                    tuple(params),
+                )
+                if int(updated.rowcount) == 0:
+                    return None
+            rec.update({"status": "archived", "valid_to": now, "updated_at": now})
+            if superseded_by:
+                rec["superseded_by"] = superseded_by
+            if touch_last_used:
+                rec["last_used_at"] = now
+            return rec
+        finally:
+            conn.close()
+
+    def merge_supersede(
+        self,
+        superseded_id: str,
+        kept_row: dict[str, Any],
+        *,
+        now: str = "",
+        evidence: str = "",
+    ) -> bool:
+        """Supersede one sweep-merged row in favour of ``kept_row``.
+
+        Both ``superseded_by`` and ``valid_to`` are always written (U2 contract).
+        """
+        now = now or iso()
+        conn = self._conn()
+        try:
+            with conn:
+                updated = conn.execute(
+                    "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
+                    " WHERE id=? AND valid_to IS NULL AND status='active'",
+                    (now, kept_row["id"], now, superseded_id),
+                )
+                if int(updated.rowcount) == 0:
+                    return False
+                if evidence and evidence != str(kept_row.get("evidence_snippet") or ""):
+                    conn.execute(
+                        "UPDATE user_memories SET evidence_snippet=? WHERE id=?",
+                        (evidence, kept_row["id"]),
+                    )
+            return True
+        finally:
+            conn.close()
+
+    def hard_delete(
+        self,
+        memory_id: str,
+        *,
+        expected_status: str = "archived",
+    ) -> bool:
+        """Hard delete one row and its attachments (sweep / user-initiated)."""
+        if not memory_id:
+            return False
+        conn = self._conn()
+        try:
+            with conn:
+                sql = "DELETE FROM user_memories WHERE id=?"
+                params: list[Any] = [memory_id]
+                if expected_status:
+                    sql += " AND status=?"
+                    params.append(expected_status)
+                deleted = conn.execute(sql, tuple(params))
+                if int(deleted.rowcount) == 0:
+                    return False
+                try:
+                    conn.execute(
+                        "DELETE FROM memory_attachments WHERE memory_id=?", (memory_id,)
+                    )
+                except Exception:  # noqa: BLE001 - attachments table optional
+                    pass
+            return True
+        finally:
+            conn.close()

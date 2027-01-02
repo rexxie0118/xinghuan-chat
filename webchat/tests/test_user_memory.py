@@ -1,6 +1,7 @@
 """Tests for per-user long-term memory."""
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from webchat import repository as repo
 from webchat.db import connect, init_db
+from webchat.user_profile import UserProfiler
 from webchat.user_memory import (
     STATUS_TRANSITIONS,
     VALID_STATUSES,
@@ -592,6 +594,95 @@ class RowSemanticsContractTest(unittest.TestCase):
             validate_transition("active", "deleted", via="forget", valid_to="2026-12-01T00:00:00+00:00")
         with self.assertRaises(ValueError):
             validate_transition("active", "archived", via="supersede", superseded_by="umem_2")
+
+
+class U1WriteSurfaceTest(unittest.TestCase):
+    """U1: user_profile + curator write surfaces converge on UserMemoryService."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="umem-u1-"))
+        self.db = self.tmp / "webchat.sqlite3"
+        init_db(self.db)
+        conn = connect(self.db)
+        try:
+            self.user = repo.create_user(
+                conn, username="u1", display_name="U1", password_hash="x"
+            )
+            self.other = repo.create_user(
+                conn, username="u1other", display_name="U1 Other", password_hash="x"
+            )
+        finally:
+            conn.close()
+        self.service = UserMemoryService(self.db)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_profile_delete_routes_through_service_archive(self):
+        own = self.service.remember(self.user["id"], kind="fact", content="我的偏好 A")
+        foreign = self.service.remember(self.other["id"], kind="fact", content="他人的偏好 B")
+        profiler = UserProfiler(self.db, memory_service=self.service)
+        self.assertIsNone(profiler.delete_memory(self.user["id"], foreign["id"]))
+        snapshot = profiler.delete_memory(self.user["id"], own["id"])
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot["status"], "archived")
+        self.assertTrue(snapshot["valid_to"])
+        self.assertIsNone(profiler.delete_memory(self.user["id"], own["id"]))
+        self.assertEqual(self.service.snapshot(foreign["id"])["status"], "active")
+
+        curator_row = self.service.remember(self.user["id"], kind="fact", content="任务 C")
+        archived = self.service.archive(
+            curator_row["id"],
+            now="2026-12-10T00:00:00+00:00",
+            superseded_by="curator:ttl",
+            touch_last_used=True,
+        )
+        self.assertEqual(archived["superseded_by"], "curator:ttl")
+        self.assertEqual(archived["last_used_at"], "2026-12-10T00:00:00+00:00")
+
+    def test_merge_supersede_and_hard_delete(self):
+        earlier = self.service.remember(
+            self.user["id"], kind="fact", content="旧说法", predicate="主题"
+        )
+        later = self.service.remember(
+            self.user["id"], kind="fact", content="新说法", predicate="主题"
+        )
+        # remember() supersedes earlier via valid_to; use explicit ids for merge.
+        conn = connect(self.db)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE user_memories SET valid_to=NULL, superseded_by='' WHERE id=?",
+                    (earlier["id"],),
+                )
+        finally:
+            conn.close()
+        self.assertTrue(
+            self.service.merge_supersede(
+                later["id"], earlier, now="2026-12-10T00:00:00+00:00", evidence="证据片段"
+            )
+        )
+        row = self.service.snapshot(later["id"])
+        self.assertEqual(row["superseded_by"], earlier["id"])
+        self.assertEqual(row["valid_to"], "2026-12-10T00:00:00+00:00")
+        self.assertEqual(self.service.snapshot(earlier["id"])["evidence_snippet"], "证据片段")
+
+        self.assertFalse(self.service.hard_delete(earlier["id"], expected_status="archived"))
+        self.assertIsNotNone(
+            self.service.archive(earlier["id"], now="2026-12-11T00:00:00+00:00")
+        )
+        self.assertTrue(self.service.hard_delete(earlier["id"], expected_status="archived"))
+        self.assertIsNone(self.service.snapshot(earlier["id"]))
+        self.assertFalse(self.service.hard_delete(earlier["id"], expected_status="archived"))
+
+    def test_curator_and_profile_have_no_direct_user_memories_writes(self):
+        root = Path(__file__).resolve().parents[2]
+        pattern = re.compile(
+            r"""(?im)^\s*["']?(UPDATE|DELETE FROM|INSERT INTO)\s+user_memories\b"""
+        )
+        for rel in ("webchat/memory_curator.py", "webchat/user_profile.py"):
+            source = (root / rel).read_text(encoding="utf-8")
+            self.assertIsNone(pattern.search(source), f"direct user_memories write in {rel}")
 
 
 if __name__ == "__main__":

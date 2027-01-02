@@ -19,7 +19,7 @@ from typing import Any
 
 from .db import connect
 from .util import iso
-from .user_memory import PREFERENCE_DIMENSIONS, STATUS_TRANSITIONS  # noqa: F401 - U2 contract
+from .user_memory import PREFERENCE_DIMENSIONS
 
 LOG = logging.getLogger("webchat.profile")
 
@@ -542,30 +542,14 @@ class UserProfiler:
         return bool(enabled)
 
     def delete_memory(self, user_id: str, memory_id: str) -> dict[str, Any] | None:
-        """Soft-delete a personal memory used by this user's profile."""
-        now = iso()
-        conn = connect(self.db_path)
-        try:
-            row = conn.execute(
-                "SELECT * FROM user_memories WHERE id=?", (memory_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            if str(row["user_id"]) != user_id or str(row["scope"] or "") != "personal":
-                return None
-            if str(row["valid_to"] or ""):
-                return None
-            with conn:
-                conn.execute(
-                    "UPDATE user_memories SET status='archived', valid_to=?,"
-                    " updated_at=? WHERE id=?",
-                    (now, now, memory_id),
-                )
-            snapshot = dict(row)
-            snapshot.update({"status": "archived", "valid_to": now, "updated_at": now})
-            return snapshot
-        finally:
-            conn.close()
+        """Soft-delete a personal memory used by this user's profile.
+
+        U1: the direct ``UPDATE user_memories`` is gone; archiving goes through
+        the single ``UserMemoryService.archive`` write surface.
+        """
+        return self.memory_service.archive(
+            memory_id, user_id=user_id, scope="personal"
+        )
 
     def memory_entries(self, user_id: str, memory_ids: list[str]) -> list[dict[str, Any]]:
         if not memory_ids:

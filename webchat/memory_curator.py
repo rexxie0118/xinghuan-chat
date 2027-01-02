@@ -1032,20 +1032,17 @@ class MemoryCurator:
     def _expire_row(
         self, row: dict[str, Any], now_iso: str, reason: str
     ) -> bool:
-        """Soft expire one active row: archived + valid_to; the row stays for audit."""
-        conn = connect(self.db_path)
-        try:
-            with conn:
-                updated = conn.execute(
-                    "UPDATE user_memories SET status='archived', valid_to=?,"
-                    " superseded_by=?, updated_at=?, last_used_at=?"
-                    " WHERE id=? AND status IN ('active','disputed','pending')"
-                    " AND valid_to IS NULL",
-                    (now_iso, f"curator:{reason}", now_iso, now_iso, row["id"]),
-                )
-                return int(updated.rowcount) > 0
-        finally:
-            conn.close()
+        """Soft expire one active row: archived + valid_to; the row stays for audit.
+
+        U1: goes through ``UserMemoryService.archive`` instead of a second
+        direct ``UPDATE user_memories``.
+        """
+        return self.memory_store.archive(
+            row["id"],
+            now=now_iso,
+            superseded_by=f"curator:{reason}",
+            touch_last_used=True,
+        ) is not None
 
     def _sweep_ttl(self, report: SweepReport, user_id: str, now: datetime) -> None:
         """TTL: kind=task defaults to 30 days; ``expires_at`` is an explicit TTL."""
@@ -1218,24 +1215,15 @@ class MemoryCurator:
         combined = earlier_evidence
         if not combined:
             combined = later_evidence
+        # U1: the user_memories write goes through the single service surface;
+        # the merge audit stays here to preserve its exact metadata contract.
+        if not self.memory_store.merge_supersede(
+            later["id"], earlier, now=now_iso, evidence=combined
+        ):
+            return False
         conn = connect(self.db_path)
         try:
             with conn:
-                updated = conn.execute(
-                    "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
-                    " WHERE id=? AND valid_to IS NULL AND status='active'",
-                    (now_iso, earlier["id"], now_iso, later["id"]),
-                )
-                if int(updated.rowcount) == 0:
-                    return False
-                if combined and combined != earlier_evidence:
-                    # Only fills an empty earlier snippet: an existing snippet
-                    # is never overwritten, so both evidences remain readable
-                    # (earlier row + superseded later row).
-                    conn.execute(
-                        "UPDATE user_memories SET evidence_snippet=? WHERE id=?",
-                        (combined, earlier["id"]),
-                    )
                 self._record_audit_row(
                     conn,
                     event_type="memory_curator",
@@ -1326,34 +1314,24 @@ class MemoryCurator:
         Attachments are removed explicitly (FK cascade is PostgreSQL-only in
         the SQLite schema)."""
         user_id = str(row.get("user_id") or "")
+        if user is not None:
+            # Explicit deletion semantics: a non-admin user may only
+            # hard delete their own personal rows (department/org rows
+            # need the admin role).
+            role = str(user.get("role") or "member")
+            scope = str(row.get("scope") or "personal")
+            if scope == "personal" and user_id != str(user.get("id") or ""):
+                return False
+            if scope == "department" and role not in {"admin", "manager"}:
+                return False
+            if scope == "org" and role != "admin":
+                return False
+        # U1: the deletion goes through the single service write surface.
+        if not self.memory_store.hard_delete(row["id"], expected_status="archived"):
+            return False
         conn = connect(self.db_path)
         try:
             with conn:
-                if user is not None:
-                    # Explicit deletion semantics: a non-admin user may only
-                    # hard delete their own personal rows (department/org rows
-                    # need the admin role).
-                    role = str(user.get("role") or "member")
-                    scope = str(row.get("scope") or "personal")
-                    if scope == "personal" and user_id != str(user.get("id") or ""):
-                        return False
-                    if scope == "department" and role not in {"admin", "manager"}:
-                        return False
-                    if scope == "org" and role != "admin":
-                        return False
-                deleted = conn.execute(
-                    "DELETE FROM user_memories WHERE id=? AND status='archived'",
-                    (row["id"],),
-                )
-                if int(deleted.rowcount) == 0:
-                    return False
-                try:
-                    conn.execute(
-                        "DELETE FROM memory_attachments WHERE memory_id=?",
-                        (row["id"],),
-                    )
-                except Exception:  # noqa: BLE001 - attachments table optional
-                    pass
                 self._record_audit_row(
                     conn,
                     event_type="memory_delete",
@@ -1410,21 +1388,12 @@ class MemoryCurator:
                 return False
             if scope == "department" and role not in {"admin", "manager"}:
                 return False
+        # U1: same service write surface as sweep hard-delete.
+        if not self.memory_store.hard_delete(memory_id, expected_status=""):
+            return False
         conn = connect(self.db_path)
         try:
             with conn:
-                deleted = conn.execute(
-                    "DELETE FROM user_memories WHERE id=? AND user_id=?",
-                    (memory_id, user_id),
-                )
-                if int(deleted.rowcount) == 0:
-                    return False
-                try:
-                    conn.execute(
-                        "DELETE FROM memory_attachments WHERE memory_id=?", (memory_id,)
-                    )
-                except Exception:  # noqa: BLE001 - attachments table optional
-                    pass
                 self._record_audit_row(
                     conn,
                     event_type="memory_delete",
