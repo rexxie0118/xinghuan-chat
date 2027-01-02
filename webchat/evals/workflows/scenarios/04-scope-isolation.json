@@ -3,7 +3,7 @@
   "title": "scope 隔离：另一部门的 bot/用户不可见本实例审批项与票据（visible=发起人/admin）",
   "workflow": "expense-3hop",
   "mode": "queue",
-  "locked_behavior": "审批挂起时 pending_approvals 可见性矩阵：发起人可见不可批（member）、admin 可见可批、另一部门 manager/member 完全不可见、同部门 manager 亦不在列表可见面内（规格 visible=发起人/admin；manager 的审批操作权限由 _can_approve_event 按事件快照在引擎层校验，approve step 即以 manager 身份成功通过）；定义可见性同 scope 规则（销售部不可见财务部的 department 定义）；实例 scope 快照只含链路三 bot，foreign-sales-bot（销售部）从不进入快照、从不被派发、且每跳 kernel 以 bot 自身身份（bot:{id}，部门=财务部）执行——发起人权限不传导给 bot。API 边界（实例详情 visible=发起人/admin 的 404 契约）由 tests_slow/test_workflow_eval_set_api.py 补充锁定。已知产品观察（不修，另派单）：审批人（非发起人的 manager）不在 pending_approvals/实例详情可见面内，发现待办依赖发起人回帖/通知。",
+  "locked_behavior": "审批挂起时 pending_approvals 可见性矩阵：发起人可见不可批（member）、admin 可见可批、另一部门 manager/member 完全不可见；Item 19 起按事件快照 scope 分级扩展到当前卡点审批人（与 _can_approve_event 同源，同部门 manager 审批人可见可批，can_approve 规则零变化），他部门/非审批人边界不放开；定义可见性同 scope 规则（销售部不可见财务部的 department 定义）；实例 scope 快照只含链路三 bot，foreign-sales-bot（销售部）从不进入快照、从不被派发、且每跳 kernel 以 bot 自身身份（bot:{id}，部门=财务部）执行——发起人权限不传导给 bot。API 边界（他部门/非审批人实例详情/事件/恢复 404 契约，非发起人审批人可见面）由 tests_slow/test_workflow_eval_set_api.py 补充锁定。原产品观察（审批人非发起人 manager 不在可见面内，发现待办依赖发起人回帖/通知）已由 Item 19 修复。",
   "dsl_patch": {},
   "variants": [
     {

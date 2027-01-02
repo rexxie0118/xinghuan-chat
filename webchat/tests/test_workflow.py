@@ -518,9 +518,11 @@ class WorkflowTest(unittest.TestCase):
 
     def test_pending_approvals_visibility_and_permission(self):
         """审批 UI 数据源：只列挂起在 approval_pending 的实例卡点；可见性 =
-        发起人/admin；can_approve 按事件快照 scope 分级；驳回后不再列出。"""
+        发起人/admin/当前卡点审批人（按事件快照 scope 分级，与 can_approve 同源）；
+        can_approve 规则零变化；驳回后不再列出。"""
         self.seed_user()
         self.seed_user(MANAGER)
+        self.seed_user(OTHER_MANAGER)
         engine = self.engine()
         definition = self.approved_definition(engine)
         summary = engine.start_instance(definition["id"], user=MEMBER)
@@ -529,7 +531,8 @@ class WorkflowTest(unittest.TestCase):
             "type": "slot_fill", "node_id": "collect",
             "values": {"invoice_no": "INV-002", "amount": "1200.00"},
         })
-        # 发起人可见，但 manager(scope) 卡点成员不可批；本部门 manager 可批
+        instance = engine.get_instance(instance_id)
+        # 发起人可见，但 manager(scope) 卡点成员不可批；本部门 manager 可见可批
         own = engine.pending_approvals(MEMBER)
         self.assertEqual(len(own), 1)
         self.assertEqual(own[0]["instance_id"], instance_id)
@@ -537,16 +540,63 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(own[0]["definition_name"], definition["name"])
         self.assertFalse(own[0]["can_approve"])
         mgr_view = engine.pending_approvals(MANAGER)
-        self.assertEqual(len(mgr_view), 0, "非发起人非 admin 不可见")
+        self.assertEqual(len(mgr_view), 1, "非发起人本部门 manager 作为审批人可见")
+        self.assertEqual(mgr_view[0]["instance_id"], instance_id)
+        self.assertTrue(mgr_view[0]["can_approve"])
+        self.assertEqual(engine.pending_approvals(OTHER_MANAGER), [], "他部门 manager 不可见")
         admin_view = engine.pending_approvals(ADMIN)
         self.assertEqual(len(admin_view), 1)
         self.assertTrue(admin_view[0]["can_approve"], "admin 可批任意卡点")
-        # 驳回后卡点消失（不再列出）
+        # 实例详情/事件可见面与 pending_approvals 一致
+        self.assertTrue(engine.can_view_instance(instance, MEMBER))
+        self.assertTrue(engine.can_view_instance(instance, MANAGER))
+        self.assertTrue(engine.can_view_instance(instance, ADMIN))
+        self.assertFalse(engine.can_view_instance(instance, OTHER_MANAGER))
+        # can_approve 规则零变化（审批人权限面不放开）
+        conn = engine._conn()
+        try:
+            requirement = engine._pending_requirements(conn, instance_id)[0]
+        finally:
+            conn.close()
+        self.assertTrue(engine._can_approve_event(requirement, MANAGER))
+        self.assertFalse(engine._can_approve_event(requirement, OTHER_MANAGER))
+        self.assertFalse(engine._can_approve_event(requirement, MEMBER))
+        self.assertTrue(engine._can_approve_event(requirement, ADMIN))
+        # 驳回后卡点与实例可见面消失
         engine.resume(instance_id, {
             "type": "approval", "node_id": "gate", "decision": "rejected",
             "actor": MANAGER, "reason": "超标",
         })
         self.assertEqual(engine.pending_approvals(ADMIN), [])
+        self.assertFalse(engine.can_view_instance(engine.get_instance(instance_id), MANAGER))
+
+    def test_approver_visibility_follows_event_snapshot(self):
+        """可见面与 can_approve 同源按事件快照 scope 分级：admin-only 卡点对 manager
+        不可见，非审批挂起态也不对 manager 开放。"""
+        self.seed_user()
+        self.seed_user(MANAGER)
+        engine = self.engine()
+        dsl = demo_dsl()
+        dsl["nodes"][1] = {"id": "gate", "type": "approval_gate", "approvers": "admin"}
+        definition = self.approved_definition(engine, dsl)
+        summary = engine.start_instance(definition["id"], user=MEMBER)
+        instance_id = summary["instance_id"]
+        self.assertFalse(engine.can_view_instance(engine.get_instance(instance_id), MANAGER))
+        engine.resume(instance_id, {
+            "type": "slot_fill", "node_id": "collect",
+            "values": {"invoice_no": "INV-009", "amount": "900.00"},
+        })
+        instance = engine.get_instance(instance_id)
+        self.assertEqual(len(engine.pending_approvals(MEMBER)), 1)
+        self.assertEqual(engine.pending_approvals(MANAGER), [], "admin-only 卡点 manager 非审批人")
+        self.assertEqual(len(engine.pending_approvals(ADMIN)), 1)
+        self.assertTrue(engine.can_view_instance(instance, ADMIN))
+        self.assertFalse(engine.can_view_instance(instance, MANAGER))
+        with self.assertRaises(WorkflowError):
+            engine.resume(instance_id, {
+                "type": "approval", "node_id": "gate", "decision": "approved",
+                "actor": MANAGER,
+            })
 
     def test_pending_approvals_requires_enabled(self):
         engine = self.engine(workflow_engine_enabled=False)

@@ -2193,13 +2193,63 @@ class WorkflowEngine:
         fresh = self.get_instance(instance_id)
         return _instance_summary(fresh or instance)
 
+    def _pending_requirements(
+        self, conn: Any, instance_id: str
+    ) -> list[dict[str, Any]]:
+        """实例未决审批要求（approval_requested 事件快照，approval_decided 后移除）。"""
+        requested: dict[str, dict[str, Any]] = {}
+        decided: set[str] = set()
+        for event in self._load_events(conn, instance_id):
+            event_type = str(event.get("event_type"))
+            payload = event.get("payload") or {}
+            node_id = str(payload.get("node_id") or "")
+            if event_type == "approval_requested":
+                requested[node_id] = {**payload, "requested_at": str(event.get("ts") or "")}
+            elif event_type == "approval_decided":
+                decided.add(node_id)
+        return [p for node_id, p in requested.items() if node_id not in decided]
+
+    def _can_view_instance(
+        self,
+        conn: Any,
+        instance: dict[str, Any],
+        user: dict[str, Any],
+        *,
+        requirements: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        """实例可见面：发起人、admin，或该实例当前卡点的审批人。
+
+        审批人判定与 can_approve 同源（_can_approve_event 按事件快照 scope 分级），
+        不另造第二套判定；非审批人/他部门可见面不扩大。
+        """
+        if str(instance.get("created_by") or "") == str(user.get("id") or ""):
+            return True
+        if str(user.get("role") or "") == "admin":
+            return True
+        if (
+            str(instance.get("status") or "") != "suspended"
+            or str(instance.get("suspend_reason") or "") != "approval_pending"
+        ):
+            return False
+        if requirements is None:
+            requirements = self._pending_requirements(conn, str(instance.get("id") or ""))
+        return any(self._can_approve_event(req, user) for req in requirements)
+
+    def can_view_instance(self, instance: dict[str, Any], user: dict[str, Any]) -> bool:
+        """供 API 层复用的实例可见面判定（与 pending_approvals 同源）。"""
+        conn = self._conn()
+        try:
+            return self._can_view_instance(conn, instance, user)
+        finally:
+            conn.close()
+
     def pending_approvals(self, user: dict[str, Any]) -> list[dict[str, Any]]:
         """当前用户可看到的待审批门列表（审批 UI 数据源）。
 
-        可见性 = 实例发起人本人或 admin（与实例详情接口同一套规则）；
-        ``can_approve`` 按 approval_requested 事件快照上的 scope 分级规则
-        （_can_approve_event）判定——无权限的卡点也展示（发起人需要知道
-        自己的流程卡在哪），但不可操作。
+        可见性 = 实例发起人 / admin / 当前卡点的审批人（与 can_approve 同源，
+        按 approval_requested 事件快照 scope 分级）；can_approve 校验规则零变化——
+        发起人与 admin 可见无权限卡点（知道自己流程卡在哪），审批人只见自己
+        可批的卡点。
         """
         self._ensure_enabled()
         user_id = str(user.get("id") or "")
@@ -2215,23 +2265,17 @@ class WorkflowEngine:
             for row in rows:
                 instance = _row_to_instance(row)
                 is_owner = str(instance.get("created_by") or "") == user_id
-                if not is_owner and role != "admin":
+                is_admin = role == "admin"
+                requirements = self._pending_requirements(conn, instance["id"])
+                if not requirements or not self._can_view_instance(
+                    conn, instance, user, requirements=requirements
+                ):
                     continue
-                events = self._load_events(conn, instance["id"])
-                requested: dict[str, dict[str, Any]] = {}
-                decided: set[str] = set()
-                for event in events:
-                    event_type = str(event.get("event_type"))
-                    payload = event.get("payload") or {}
-                    node_id = str(payload.get("node_id") or "")
-                    if event_type == "approval_requested":
-                        requested[node_id] = event
-                    elif event_type == "approval_decided":
-                        decided.add(node_id)
-                for node_id, event in requested.items():
-                    if node_id in decided:
+                for requirement in requirements:
+                    can_approve = self._can_approve_event(requirement, user)
+                    if not (is_owner or is_admin or can_approve):
                         continue
-                    requirement = event.get("payload") or {}
+                    node_id = str(requirement.get("node_id") or "")
                     definition_id = str(instance.get("definition_id") or "")
                     if definition_id not in definition_names:
                         definition = self.get_definition(definition_id)
@@ -2244,9 +2288,9 @@ class WorkflowEngine:
                             "node_id": node_id,
                             "approvers": str(requirement.get("approvers") or ""),
                             "department": str(requirement.get("department") or ""),
-                            "requested_at": str(event.get("ts") or ""),
+                            "requested_at": str(requirement.get("requested_at") or ""),
                             "input_hash": str(requirement.get("input_hash") or ""),
-                            "can_approve": self._can_approve_event(requirement, user),
+                            "can_approve": can_approve,
                             "created_by": str(instance.get("created_by") or ""),
                             "conversation_id": str(instance.get("conversation_id") or ""),
                         }

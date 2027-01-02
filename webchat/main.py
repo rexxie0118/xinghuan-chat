@@ -3145,13 +3145,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="工作流不存在")
         return definition
 
-    def _instance_visible_or_404(instance_id: str, user: dict[str, Any]) -> dict[str, Any]:
+    def _instance_visible_or_404(
+        instance_id: str, user: dict[str, Any], *, approver_visible: bool = False
+    ) -> dict[str, Any]:
         instance = workflow_engine.get_instance(instance_id)
         if instance is None:
             raise HTTPException(status_code=404, detail="工作流实例不存在")
         is_owner = str(instance.get("created_by") or "") == str(user.get("id") or "")
         if not is_owner and str(user.get("role") or "") != "admin":
-            raise HTTPException(status_code=404, detail="工作流实例不存在")
+            # 可见面扩展到当前卡点的审批人（与 pending_approvals / can_approve
+            # 同源判定）；写面仅 approval 事件可借这一可见面进入，其余恢复类型
+            # 仍限发起人/admin，权限面不放开。
+            if not approver_visible or not workflow_engine.can_view_instance(instance, user):
+                raise HTTPException(status_code=404, detail="工作流实例不存在")
         return instance
 
     def _enqueue_workflow_run(instance: dict[str, Any], user: dict[str, Any]) -> dict[str, Any] | None:
@@ -3194,7 +3200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         instance_id: str, user: dict[str, Any] = User
     ) -> dict[str, Any]:
         _require_workflow_enabled()
-        instance = _instance_visible_or_404(instance_id, user)
+        instance = _instance_visible_or_404(instance_id, user, approver_visible=True)
         return {"instance": workflow_engine.instance_summary(instance)}
 
     @app.get("/api/workflows/instances/{instance_id}/events")
@@ -3202,7 +3208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         instance_id: str, user: dict[str, Any] = User
     ) -> dict[str, Any]:
         _require_workflow_enabled()
-        _instance_visible_or_404(instance_id, user)
+        _instance_visible_or_404(instance_id, user, approver_visible=True)
         return {"events": _workflow_call(lambda: workflow_engine.list_events(instance_id))}
 
     @app.post("/api/workflows/instances/{instance_id}/resume")
@@ -3211,7 +3217,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         """审批 / 补槽位 / 预算追加 / 重试 / 取消。审批人权限由引擎按事件快照校验。"""
         _require_workflow_enabled()
-        _instance_visible_or_404(instance_id, user)
+        _instance_visible_or_404(
+            instance_id, user, approver_visible=(payload.type.strip().lower() == "approval")
+        )
         event = {
             "type": payload.type,
             "node_id": payload.node_id,
@@ -3282,9 +3290,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_workflow_approvals(user: dict[str, Any] = User) -> dict[str, Any]:
         """待审批门列表（审批 UI 数据源）：挂起在 approval_pending 的实例卡点。
 
-        可见性 = 实例发起人或 admin；can_approve 按事件快照上的 scope 分级
-        规则判定，无权限的卡点展示但不可操作（审批写回走 resume 接口，
-        服务端二次校验）。
+        可见性 = 实例发起人 / admin / 当前卡点审批人（与 can_approve 同源，
+        按事件快照上的 scope 分级规则判定）；can_approve 校验零变化，无权限的
+        卡点展示但不可操作（审批写回走 resume 接口，服务端二次校验）。
         """
         _require_workflow_enabled()
         return {"approvals": _workflow_call(lambda: workflow_engine.pending_approvals(user))}

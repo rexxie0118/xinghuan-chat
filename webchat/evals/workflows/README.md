@@ -73,15 +73,17 @@ failed 条目（含「审批被拒绝」）；实例终态 `failed`；submit（i
 ### 04 scope 隔离（`04-scope-isolation.json` + slow API 补充）
 
 审批挂起时 `pending_approvals` 可见性矩阵：发起人可见不可批（member）、admin 可见
-可批、另一部门 manager/member 完全不可见、同部门 manager 亦不在列表可见面内
-（**规格 visible=发起人/admin**）；他部门对定义也不可见；实例 scope 快照只含链路
+可批、另一部门 manager/member 完全不可见；**Item 19 起可见性按事件快照 scope 分级
+扩展到当前卡点审批人（与 can_approve 同源）**，故同部门 manager 审批人可见可批，
+权限面（can_approve 规则）零变化；他部门对定义也不可见；实例 scope 快照只含链路
 三 bot，`foreign-sales-bot`（销售部）从不进入快照、从不被派发；每跳 kernel 以 bot
 自身身份执行（发起人权限不传导）。
-`tests_slow/test_workflow_eval_set_api.py` 把同一规则锁到 HTTP 边界：他部门用户对
-实例详情/事件/恢复入口一律 404。
+`tests_slow/test_workflow_eval_set_api.py` 把同一规则锁到 HTTP 边界：他部门/非审批人
+用户对实例详情/事件/恢复入口一律 404；非发起人同部门 manager 能见待办+详情+事件。
 
-> 已知产品观察（本评测按规格锁定，不修，另派单裁决）：审批人（非发起人的 manager）
-> 不在 pending_approvals / 实例详情可见面内，发现待办依赖发起人回帖/通知。
+> 原产品观察①（审批人非发起人 manager 不在 pending_approvals / 实例详情可见面内，
+> 发现待办依赖发起人回帖/通知）已由 Item 19 修复，本场景断言未放开他部门/非审批人
+> 边界（他部门 sales_manager/sales_member 仍 count=0）。
 
 ### 05 幂等（`05-idempotent-rerun.json`）
 
