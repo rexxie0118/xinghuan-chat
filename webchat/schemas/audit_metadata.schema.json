@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "J2 audit_events.metadata_json",
+  "description": "Audit metadata contract consumed by undo_event. schema_ver is stamped by webchat.contracts.audit_metadata on every write path; undo consumes the versioned snapshot/op/previous_status keys.",
+  "type": "object",
+  "required": ["schema_ver"],
+  "properties": {
+    "schema_ver": {"const": 1},
+    "op": {"enum": ["create", "noop", "approve", "reject", "delete"]},
+    "memory_id": {"type": "string"},
+    "snapshot": {
+      "anyOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/memory_snapshot"}
+      ]
+    },
+    "superseded_snapshots": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {"$ref": "#/$defs/memory_snapshot"}
+    },
+    "previous_status": {
+      "enum": ["active", "pending", "rejected", "archived", "disputed", "deleted"]
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "memory_snapshot": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["active", "pending", "rejected", "archived", "disputed", "deleted"]},
+        "valid_to": {"type": ["string", "null"]},
+        "superseded_by": {"type": "string"}
+      },
+      "additionalProperties": true
+    }
+  }
+}

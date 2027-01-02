@@ -45,6 +45,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from .contracts import validate_contract
 from .db import connect, is_integrity_error
 from .util import dump_json, iso, load_json, new_id, utcnow
 
@@ -1645,7 +1646,8 @@ class WorkflowEngine:
             scope_id = scope_id or str(owner.get("department") or "")
         else:
             scope_id = ""
-        scenarios = _jsonable(eval_scenarios or [])
+        # J7: eval_scenarios is a persisted contract consumed by promote/dry-run.
+        scenarios = validate_contract("eval_scenarios", _jsonable(eval_scenarios or []))
         now = iso()
         definition_id = new_id("wfd")
         conn = self._conn()

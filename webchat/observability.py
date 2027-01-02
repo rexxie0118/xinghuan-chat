@@ -17,6 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from .contracts import audit_metadata
 from .db import connect
 from .util import iso, new_id, utcnow
 
@@ -77,6 +78,9 @@ class AuditLog:
         run_id: str = "",
         request_id: str | None = None,
     ) -> None:
+        # J2: validate and stamp schema_ver before the soft-fail try block so
+        # an invalid metadata blob fails explicitly instead of being logged (P2).
+        metadata_blob = audit_metadata(metadata)
         try:
             event_id = new_id("evt")
             conn = self._conn()
@@ -101,7 +105,7 @@ class AuditLog:
                             status,
                             max(0, int(duration_ms)),
                             failure_class[:80],
-                            json.dumps(metadata or {}, ensure_ascii=False)[:8000],
+                            json.dumps(metadata_blob, ensure_ascii=False)[:8000],
                             iso(),
                         ),
                     )

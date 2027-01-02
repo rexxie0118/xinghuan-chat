@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "J7 workflow_definitions.eval_scenarios",
+  "description": "Definition-level eval scenario list consumed by the promote gate and the upcoming dry-run gate (three-hop eval set is already live).",
+  "type": "array",
+  "maxItems": 100,
+  "items": {
+    "type": "object",
+    "required": ["input", "expect_nodes"],
+    "properties": {
+      "id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]+$"},
+      "input": {"type": "object"},
+      "expect_nodes": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 200,
+        "items": {"type": "string", "minLength": 1}
+      },
+      "expect_terminal": {"enum": ["completed", "failed", "cancelled"]},
+      "scenario_file": {"type": "string", "minLength": 1},
+      "expect": {"type": "object"},
+      "assertions": {"type": "array", "maxItems": 100, "items": {"type": "object"}}
+    },
+    "additionalProperties": false
+  }
+}

@@ -17,6 +17,7 @@ from typing import Any
 
 from kb.textutil import embed_tokens
 
+from .contracts import audit_metadata, validate_contract
 from .db import connect, is_integrity_error
 from .util import dump_json, iso, new_id
 
@@ -283,6 +284,7 @@ def _record_audit(
     metadata: dict[str, Any],
 ) -> None:
     """Persist a lifecycle event in the caller's transaction."""
+    metadata_blob = audit_metadata({**metadata, "memory_id": memory_id})
     conn.execute(
         """
         INSERT INTO audit_events(
@@ -296,7 +298,7 @@ def _record_audit(
             "memory",
             action,
             status,
-            dump_json({**metadata, "memory_id": memory_id}),
+            dump_json(metadata_blob),
             iso(),
         ),
     )
@@ -321,6 +323,40 @@ class UserMemoryService:
 
     def _conn(self) -> sqlite3.Connection:
         return connect(self.db_path)
+
+    def _validate_row(
+        self,
+        row: dict[str, Any],
+        *,
+        previous_status: str = "",
+        via: str = "",
+        superseded_by: str = "",
+        valid_to: str | None = None,
+    ) -> None:
+        """Single J20 validation entry on the U1-converged write surface.
+
+        Field-level semantics come from ``user_memory_row.schema.json``; status
+        transitions delegate to U2's ``validate_transition`` (no duplicated
+        state machine). Invalid rows raise ``ContractValidationError`` (P2).
+        """
+        validate_contract("user_memory_row", row)
+        if via == "supersede":
+            # U2 declares supersede as an in-place valid_to/superseded_by
+            # transition on an active row; enforce its required fields from the
+            # same SUPERSEDE_REQUIRED_FIELDS declaration (no new state machine).
+            missing = [f for f in SUPERSEDE_REQUIRED_FIELDS if not row.get(f)]
+            if missing:
+                raise ContractValidationError(
+                    f"contract {row.get('id', '')}: supersede requires {'/'.join(missing)}"
+                )
+        elif previous_status:
+            validate_transition(
+                previous_status,
+                str(row["status"]),
+                via=via,
+                superseded_by=superseded_by or str(row.get("superseded_by") or ""),
+                valid_to=valid_to if valid_to is not None else row.get("valid_to"),
+            )
 
     def _semantically_same(self, left: str, right: str, kind: str) -> bool:
         if self.semantic_judge is None:
@@ -663,6 +699,9 @@ class UserMemoryService:
                         inserted = conn.execute(
                             "SELECT * FROM user_memories WHERE id=?", (memory_id,)
                         ).fetchone()
+                        # J20: validate the persisted row before commit; a
+                        # violation rolls back the transaction (P2).
+                        self._validate_row(dict(inserted))
                         if stale_write:
                             old = superseded_snapshots or [dict(item) for item in matching]
                             _record_audit(
@@ -902,6 +941,7 @@ class UserMemoryService:
             conn.close()
 
     def _restore_snapshot(self, snapshot: dict[str, Any]) -> None:
+        validate_contract("user_memory_row", snapshot)
         columns = [
             "id", "user_id", "kind", "content", "subject", "predicate",
             "object_text", "importance", "confidence", "hits",
@@ -984,6 +1024,18 @@ class UserMemoryService:
                         " WHERE id=? AND updated_at=?",
                         (now, memory_id, now, conflict["id"], conflict["updated_at"]),
                     )
+                self._validate_row(
+                    {
+                        **dict(row),
+                        "status": "active",
+                        "approved_by": approver,
+                        "approved_at": now,
+                        "authority": authority,
+                        "updated_at": now,
+                    },
+                    previous_status=str(row["status"]),
+                    via="approve",
+                )
                 conn.execute(
                         "UPDATE user_memories SET status='active', approved_by=?,"
                         " approved_at=?, authority=?, updated_at=? WHERE id=?"
@@ -1015,6 +1067,18 @@ class UserMemoryService:
                 return None
             now = iso()
             with conn:
+                self._validate_row(
+                    {
+                        **dict(row),
+                        "status": "rejected",
+                        "approved_by": approver,
+                        "approved_at": now,
+                        "authority": 0,
+                        "updated_at": now,
+                    },
+                    previous_status=str(row["status"]),
+                    via="reject",
+                )
                 conn.execute(
                     "UPDATE user_memories SET status='rejected', approved_by=?,"
                     " approved_at=?, authority=0, updated_at=? WHERE id=?"
@@ -1573,7 +1637,18 @@ class UserMemoryService:
                 return None
             if str(rec.get("valid_to") or ""):
                 return None
-            validate_transition(str(rec["status"]), "archived", via="archive", valid_to=now)
+            self._validate_row(
+                {
+                    **rec,
+                    "status": "archived",
+                    "valid_to": now,
+                    "updated_at": now,
+                    **({"superseded_by": superseded_by} if superseded_by else {}),
+                },
+                previous_status=str(rec["status"]),
+                via="archive",
+                valid_to=now,
+            )
             sets = ["status='archived'", "valid_to=?", "updated_at=?"]
             params: list[Any] = [now, now]
             if superseded_by:
@@ -1617,6 +1692,29 @@ class UserMemoryService:
         conn = self._conn()
         try:
             with conn:
+                # kept_row may be a remember() result dict; validate the real
+                # stored successor row on the U1 surface (J20).
+                kept = conn.execute(
+                    "SELECT * FROM user_memories WHERE id=?", (kept_row["id"],)
+                ).fetchone()
+                if kept is not None:
+                    self._validate_row(dict(kept))
+                old = conn.execute(
+                    "SELECT * FROM user_memories WHERE id=? AND valid_to IS NULL"
+                    " AND status='active'",
+                    (superseded_id,),
+                ).fetchone()
+                if old is not None:
+                    self._validate_row(
+                        {
+                            **dict(old),
+                            "status": "active",
+                            "valid_to": now,
+                            "superseded_by": kept_row["id"],
+                            "updated_at": now,
+                        },
+                        via="supersede",
+                    )
                 updated = conn.execute(
                     "UPDATE user_memories SET valid_to=?, superseded_by=?, updated_at=?"
                     " WHERE id=? AND valid_to IS NULL AND status='active'",

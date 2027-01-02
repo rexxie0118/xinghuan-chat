@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent_defs import SAFE_NAME, _frontmatter
+from .contracts import ContractValidationError, validate_contract
 from .db import connect
 from .util import dump_json, iso, load_json, new_id
 
@@ -162,6 +163,8 @@ def refresh_bot_state(
         parsed = parse_state_json(raw)
         if parsed is not None:
             bot_store.set_state(bot_id, parsed)
+    except ContractValidationError:
+        raise  # J5: invalid LLM state must fail explicitly at the write path (P2)
     except Exception as exc:  # noqa: BLE001 - state refresh is optional
         LOG.warning("bot state refresh failed: %s", exc)
 
@@ -346,6 +349,8 @@ class BotStore:
     # --------------------------------------------------------------- state
 
     def set_state(self, bot_id: str, state: dict[str, Any]) -> None:
+        # J5: LLM-produced state is a persisted contract, validate before write.
+        validate_contract("bot_state", state or {})
         conn = self._conn()
         try:
             with conn:

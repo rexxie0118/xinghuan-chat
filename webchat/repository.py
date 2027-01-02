@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
+from .contracts import validate_contract
 from .util import conversation_title, dump_json, iso, load_json, new_id, utcnow
 
 
@@ -300,6 +301,8 @@ def add_message(
     # skip straight to completing the queue entry.
     resolved_id = message_id or new_id("msg")
     created = iso()
+    # J1: reject unregistered meta keys before the insert (P2, no silent drift).
+    validate_contract("message_meta", meta or {})
     with conn:
         conn.execute(
             "INSERT INTO messages(id, conversation_id, user_id, role, content,"

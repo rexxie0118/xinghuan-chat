@@ -19,6 +19,7 @@ from uuid import uuid4
 from kb.rag import enabled
 from kb.textutil import split_sentences
 from kb.util import truncate
+from webchat.contracts import audit_metadata
 from webchat.observability import request_id_var, user_id_var
 
 _MARK = "（模型扩展）"
@@ -220,19 +221,22 @@ def record_grounding_check(
     request_id: str = "",
     duration_ms: int = 0,
 ) -> int:
-    """Persist one count-only grounding event; failures never bubble up."""
+    """Persist one count-only grounding event; DB failures never bubble up.
+
+    J2 schema validation runs before the soft-fail block and raises explicitly.
+    """
     if not enabled("WEBCHAT_RAG_AUDIT", True):
         return 0
     user_id = user_id or user_id_var.get()
     request_id = request_id or request_id_var.get()
-    metadata = {
+    metadata = audit_metadata({
         "status": str(report.get("status") or "ok"),
         "sentence_count": int(report.get("sentence_count") or 0),
         "supported_count": int(report.get("supported_count") or 0),
         "supported_ratio": report.get("ratio"),
         "marked": bool(report.get("marked")),
         "regenerated": bool(report.get("regenerated")),
-    }
+    })
     status = "ok" if str(report.get("status")) == "ok" else "failed"
     try:
         conn = _connect(db_path)

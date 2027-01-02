@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "J5 bots.state_json",
+  "description": "LLM-generated bot 现场 state. Free-form keys (Chinese or ASCII) are allowed, but shape/size/nesting depth are bounded; invalid LLM output is rejected at BotStore.set_state (P2).",
+  "type": "object",
+  "maxProperties": 32,
+  "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64},
+  "additionalProperties": {"$ref": "#/$defs/level1"},
+  "$defs": {
+    "scalar": {
+      "anyOf": [
+        {"type": "string", "maxLength": 2000},
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "null"}
+      ]
+    },
+    "level1": {
+      "anyOf": [
+        {"$ref": "#/$defs/scalar"},
+        {
+          "type": "object",
+          "maxProperties": 24,
+          "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64},
+          "additionalProperties": {"$ref": "#/$defs/level2"}
+        },
+        {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/level2"}}
+      ]
+    },
+    "level2": {
+      "anyOf": [
+        {"$ref": "#/$defs/scalar"},
+        {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64},
+          "additionalProperties": {"$ref": "#/$defs/level3"}
+        },
+        {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/level3"}}
+      ]
+    },
+    "level3": {
+      "anyOf": [
+        {"$ref": "#/$defs/scalar"},
+        {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64},
+          "additionalProperties": {"$ref": "#/$defs/level4"}
+        },
+        {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/level4"}}
+      ]
+    },
+    "level4": {"$ref": "#/$defs/scalar"}
+  }
+}

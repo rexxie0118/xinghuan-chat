@@ -64,6 +64,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from .contracts import audit_metadata
 from .cost_guard import TokenBudget, TokenBudgetExceeded
 from .db import connect
 from .util import dump_json, iso, load_json, new_id
@@ -1506,6 +1507,7 @@ class MemoryCurator:
         conversation_id: str = "",
     ) -> None:
         """Insert one audit row inside an existing transaction."""
+        metadata_blob = audit_metadata(metadata)
         conn.execute(
             """
             INSERT INTO audit_events(id, request_id, user_id, conversation_id,
@@ -1525,7 +1527,7 @@ class MemoryCurator:
                 status,
                 0,
                 "",
-                dump_json(metadata)[:8000],
+                dump_json(metadata_blob)[:8000],
                 iso(),
             ),
         )
@@ -1762,6 +1764,7 @@ class MemoryCurator:
         message_ids = [value for value in message_ids if value]
         if not message_ids:
             return
+        ledger_metadata = audit_metadata({"message_ids": message_ids})
         try:
             conn = connect(self.db_path)
             try:
@@ -1785,7 +1788,7 @@ class MemoryCurator:
                             "ok",
                             0,
                             "",
-                            dump_json({"message_ids": message_ids}),
+                            dump_json(ledger_metadata),
                             iso(),
                         ),
                     )
